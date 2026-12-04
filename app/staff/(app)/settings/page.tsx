@@ -1,0 +1,61 @@
+import { Download, ExternalLink } from "lucide-react";
+import Image from "next/image";
+import Link from "next/link";
+import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
+import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
+import { SettingsForm } from "@/components/staff/settings/settings-form";
+import { Button } from "@/components/ui/button";
+import { requireStaff } from "@/lib/server/auth";
+import { getSettings } from "@/lib/server/settings";
+
+export const metadata = { title: "Settings | Avant Parking" };
+
+export default async function SettingsPage() {
+  await requireStaff();
+  const [settings, qr] = await Promise.all([getSettings(), getGuestQrCode()]);
+  const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
+
+  return (
+    <main className="mx-auto max-w-3xl space-y-6">
+      <h1 className="text-3xl font-semibold tracking-tight">Settings</h1>
+      <SettingsForm settings={settings} timezones={timezones} qrSection={
+        <section aria-labelledby="qr-heading" className="space-y-5 rounded-xl border bg-card p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="qr-heading" className="text-lg font-semibold">QR code</h2>
+            <Button asChild variant="outline">
+              <Link href="/staff/signage">View signage <ExternalLink aria-hidden="true" /></Link>
+            </Button>
+          </div>
+          {qr ? (
+            <div className="flex flex-wrap items-center gap-5 sm:flex-nowrap">
+              <Image
+                src={qr.png}
+                unoptimized
+                alt="QR code for the guest parking portal"
+                width={132}
+                height={132}
+                className="size-[132px] shrink-0 rounded-md border bg-white"
+              />
+              <div className="min-w-0 space-y-3">
+                <p className="break-all text-sm font-medium">{qr.url}</p>
+                <div className="flex flex-wrap gap-2">
+                  <CopyPortalUrl url={qr.url} />
+                  <Button asChild variant="outline">
+                    <a href={qr.png} download="guest-parking-qr.png">
+                      <Download aria-hidden="true" />
+                      Download PNG
+                    </a>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">
+              {qrConfigurationWarning}
+            </p>
+          )}
+        </section>
+      } />
+    </main>
+  );
+}

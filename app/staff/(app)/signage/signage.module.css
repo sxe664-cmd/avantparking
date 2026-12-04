@@ -1,0 +1,76 @@
+.sign {
+  background: #fff;
+  color: #171717;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  text-align: center;
+  padding: clamp(1rem, 5vw, 3.25rem);
+}
+
+.property {
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.title {
+  font-size: clamp(2rem, 6vw, 3.25rem);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -0.045em;
+  margin-top: 0.5rem;
+}
+
+.qr {
+  display: block;
+  width: min(100%, 340px);
+  height: auto;
+  margin: 0.85rem auto;
+}
+
+.steps {
+  display: table;
+  list-style: decimal outside;
+  margin: 0 auto;
+  padding-left: 1.5em;
+  text-align: left;
+  font-size: 1.125rem;
+  font-weight: 550;
+  line-height: 1.65;
+}
+
+.url {
+  margin-top: 1.25rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+@page parking-sign {
+  size: auto;
+  margin: 14mm;
+}
+
+@media print {
+  :global(body):has(.sign) {
+    background: #fff;
+  }
+
+  :global(body):has(.sign) > :global(header) {
+    display: none;
+  }
+
+  .sign {
+    page: parking-sign;
+    break-inside: avoid;
+    padding: 8mm 0 0;
+    border: 0;
+    border-radius: 0;
+    color: #000;
+  }
+
+  .property { font-size: 16pt; }
+  .title { font-size: 38pt; }
+  .qr { width: 100mm; margin: 5mm auto; }
+  .steps { font-size: 15pt; }
+  .url { font-size: 12pt; margin-top: 7mm; }
+}

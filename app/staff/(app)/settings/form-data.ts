@@ -1,0 +1,73 @@
+import { z } from "zod";
+import { settingsSchema } from "@/lib/validation";
+
+const maxDbInteger = 2_147_483_647;
+
+function wholeNumber(value: string) {
+  return /^\d+$/.test(value) ? Number(value) : Number.NaN;
+}
+
+function dollarCents(value: string) {
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return Number.NaN;
+  const [dollars, fraction = ""] = value.split(".");
+  return Number(dollars + fraction.padEnd(2, "0"));
+}
+
+function durationList(value: string) {
+  return value ? value.split(",").map((part) => wholeNumber(part.trim())) : [];
+}
+
+export function parseSettingsForm(form: FormData) {
+  const read = (key: string) => {
+    const value = form.get(key);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const input = {
+    propertyName: read("propertyName"),
+    capacity: wholeNumber(read("capacity")),
+    timezone: read("timezone"),
+    checkoutTime: read("checkoutTime"),
+    hourlyRateCents: dollarCents(read("hourlyRateCents")),
+    nightlyRateCents: dollarCents(read("nightlyRateCents")),
+    hourlyEnabled: read("hourlyEnabled") === "on",
+    overnightEnabled: read("overnightEnabled") === "on",
+    hourlyDurations: durationList(read("hourlyDurations")),
+    overnightDurations: durationList(read("overnightDurations")),
+    reminderMinutes: wholeNumber(read("reminderMinutes")),
+    notifyExpiring: read("notifyExpiring") === "on",
+    notifyExpired: read("notifyExpired") === "on",
+  };
+
+  const parsed = settingsSchema.safeParse(input);
+  const fieldErrors = parsed.success ? {} : z.flattenError(parsed.error).fieldErrors;
+  const messages: Record<string, string> = {
+    propertyName: "Enter a property name of 160 characters or fewer.",
+    capacity: "Enter the capacity as a non-negative whole number.",
+    hourlyRateCents: "Enter a dollar amount with up to two decimal places.",
+    nightlyRateCents: "Enter a dollar amount with up to two decimal places.",
+    hourlyDurations: "Enter positive whole hours separated by commas.",
+    overnightDurations: "Enter positive whole nights separated by commas.",
+    reminderMinutes: "Enter the lead time as a non-negative whole number.",
+  };
+  for (const issue of parsed.success ? [] : parsed.error.issues) {
+    const field = issue.path[0];
+    if (issue.code !== "custom" && typeof field === "string" && Object.hasOwn(messages, field)) {
+      Object.assign(fieldErrors, { [field]: [messages[field]] });
+    }
+  }
+  for (const field of ["capacity", "hourlyRateCents", "nightlyRateCents", "reminderMinutes"] as const) {
+    if (input[field] > maxDbInteger) {
+      fieldErrors[field] = [field.endsWith("Cents") ? "Enter $21,474,836.47 or less." : "Enter 2,147,483,647 or less."];
+    }
+  }
+  for (const field of ["hourlyDurations", "overnightDurations"] as const) {
+    if (!input[field].length) {
+      fieldErrors[field] ??= ["Keep at least one permitted duration."];
+    } else if (input[field].some((value) => value > maxDbInteger)) {
+      fieldErrors[field] = ["Enter durations of 2,147,483,647 or less."];
+    }
+  }
+
+  if (parsed.success && Object.keys(fieldErrors).length === 0) return parsed;
+  return { success: false as const, fieldErrors };
+}

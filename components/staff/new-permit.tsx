@@ -1,0 +1,131 @@
+"use client";
+
+import { useEffect, useId, useState, type FormEvent } from "react";
+import { Plus } from "lucide-react";
+import { toast } from "sonner";
+import { createPermit } from "@/app/staff/actions";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { formatDateTime, formatDuration } from "@/lib/format";
+import { quote } from "@/lib/pricing";
+import type { ParkingMode, Settings } from "@/lib/types";
+import { staffCreateSchema } from "@/lib/validation";
+import { AmountField, selectClass, usdToCents, VehicleFields } from "./permit-fields";
+
+export function NewPermit({ settings }: { settings: Settings }) {
+  const defaultMode = settings.hourlyEnabled ? "hourly" : "overnight";
+  const durationsFor = (mode: ParkingMode) => mode === "hourly" ? settings.hourlyDurations : settings.overnightDurations;
+  const formId = useId();
+  const [open, setOpen] = useState(false);
+  const [source, setSource] = useState<"manual" | "complimentary">("manual");
+  const [mode, setMode] = useState<ParkingMode>(defaultMode);
+  const [quantity, setQuantity] = useState(durationsFor(defaultMode)[0] ?? 0);
+  const [now, setNow] = useState<Date | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const durations = durationsFor(mode);
+  const expiry = now && durations.includes(quantity)
+    ? formatDateTime(quote(settings, mode, quantity, now).endsAt, settings.timezone)
+    : null;
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setInterval(() => setNow(new Date()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  function changeOpen(next: boolean) {
+    if (pending) return;
+    if (next) {
+      setSource("manual");
+      setMode(defaultMode);
+      setQuantity(durationsFor(defaultMode)[0] ?? 0);
+      setNow(new Date());
+      setError("");
+    }
+    setOpen(next);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const parsed = staffCreateSchema.safeParse({
+      ...Object.fromEntries(fields), source, mode, quantity,
+      amountCents: source === "manual" ? usdToCents(fields.get("amount")) : 0,
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? "Check the permit details.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    try {
+      const result = await createPermit(parsed.data);
+      if (!result.ok) {
+        setError(result.error);
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Permit created.", {
+        description: result.data ? `Valid until ${formatDateTime(result.data.endsAt, settings.timezone)}` : undefined,
+      });
+      setOpen(false);
+    } catch {
+      setError("Could not confirm the permit was created. Refresh before retrying.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogTrigger asChild><Button><Plus aria-hidden="true" />New permit</Button></DialogTrigger>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>New permit</DialogTitle>
+          <DialogDescription>Issue a permit at the front desk.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit}>
+          <fieldset disabled={pending} className="grid min-w-0 gap-3">
+            <Label htmlFor={`${formId}-source`} className="grid gap-1.5">Permit type
+              <select id={`${formId}-source`} className={selectClass} value={source} onChange={(event) => setSource(event.target.value === "manual" ? "manual" : "complimentary")}>
+                <option value="manual">Manual (paid at desk)</option><option value="complimentary">Complimentary</option>
+              </select>
+            </Label>
+            <div className="grid grid-cols-[1fr_2fr] gap-2">
+              <Label className="grid gap-1.5">Room<Input name="room" required maxLength={30} /></Label>
+              <Label className="grid gap-1.5">Guest email<Input name="email" type="email" required maxLength={254} /></Label>
+            </div>
+            <VehicleFields />
+            <div className="grid grid-cols-2 gap-2">
+              <Label className="grid gap-1.5">Parking type
+                <select className={selectClass} value={mode} onChange={(event) => {
+                  const nextMode = event.target.value === "overnight" ? "overnight" : "hourly";
+                  setMode(nextMode);
+                  setQuantity(durationsFor(nextMode)[0] ?? 0);
+                }}>
+                  {settings.hourlyEnabled && <option value="hourly">Hourly</option>}
+                  {settings.overnightEnabled && <option value="overnight">Overnight</option>}
+                </select>
+              </Label>
+              <Label className="grid gap-1.5">Duration
+                <select className={selectClass} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))}>
+                  {durations.map((duration) => <option key={duration} value={duration}>{formatDuration(duration, mode)}</option>)}
+                </select>
+              </Label>
+            </div>
+            {source === "manual" && <AmountField />}
+            <div className="rounded-md bg-muted px-3 py-2 text-sm">
+              <span className="text-muted-foreground">Valid until</span>
+              <p className="font-medium">{expiry ?? "Choose a parking duration."}</p>
+            </div>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <Button type="submit" disabled={!expiry || pending}>{pending ? "Creating…" : "Create permit"}</Button>
+          </fieldset>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

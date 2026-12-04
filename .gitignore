@@ -11,3 +11,7 @@
 /test-results/
 *.tsbuildinfo
 npm-debug.log*
+
+# verification worktrees and artifacts
+.worktrees/
+artifacts/

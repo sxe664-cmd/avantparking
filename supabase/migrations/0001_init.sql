@@ -3,8 +3,8 @@ CREATE TABLE settings (
  id integer PRIMARY KEY CHECK (id=1), property_name text NOT NULL DEFAULT 'Avant Parking',
  capacity integer NOT NULL CHECK(capacity>=0), hourly_rate_cents integer NOT NULL CHECK(hourly_rate_cents>=0),
  nightly_rate_cents integer NOT NULL CHECK(nightly_rate_cents>=0), hourly_enabled boolean NOT NULL DEFAULT true,
- overnight_enabled boolean NOT NULL DEFAULT true, hourly_durations integer[] NOT NULL CHECK(cardinality(hourly_durations)>0 AND 0<ALL(hourly_durations)),
- overnight_durations integer[] NOT NULL CHECK(cardinality(overnight_durations)>0 AND 0<ALL(overnight_durations)),
+ overnight_enabled boolean NOT NULL DEFAULT true, hourly_durations integer[] NOT NULL CHECK((NOT hourly_enabled OR cardinality(hourly_durations)>0) AND 0<ALL(hourly_durations)),
+ overnight_durations integer[] NOT NULL CHECK((NOT overnight_enabled OR cardinality(overnight_durations)>0) AND 0<ALL(overnight_durations)),
  checkout_time time NOT NULL CHECK(checkout_time BETWEEN '06:00' AND '23:59'), timezone text NOT NULL,
  reminder_minutes integer NOT NULL CHECK(reminder_minutes>=0), notify_expiring boolean NOT NULL DEFAULT true,
  notify_expired boolean NOT NULL DEFAULT true
@@ -61,6 +61,23 @@ CREATE INDEX audit_events_permit_idx ON audit_events(permit_id,created_at);
 CREATE INDEX notifications_due_idx ON notifications(status,next_attempt_at,locked_at);
 CREATE INDEX notifications_permit_idx ON notifications(permit_id);
 
+CREATE FUNCTION permit_occupies(p_permit_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public AS $$
+ SELECT EXISTS(
+  SELECT 1 FROM permits p WHERE p.id=p_permit_id AND (
+   (p.status='active' AND p.ends_at>now()) OR EXISTS(
+    SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>now()
+    AND (p.status='pending' OR o.kind='extension')
+   )
+  )
+ )
+$$;
+
+CREATE FUNCTION occupied_count() RETURNS integer
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=public AS $$
+ SELECT count(*)::integer FROM permits p WHERE permit_occupies(p.id)
+$$;
+
 CREATE FUNCTION reserve_permit(p_room text,p_plate text,p_make text,p_color text,p_email text,p_mode text,p_quantity integer,p_unit_rate integer,p_amount integer,p_starts_at timestamptz,p_ends_at timestamptz,p_hold_until timestamptz)
 RETURNS TABLE(permit_id uuid,order_id uuid,replaced_session_ids text[]) LANGUAGE plpgsql SECURITY INVOKER SET search_path=public AS $$
 DECLARE cap integer; used integer; pid uuid; oid uuid; sessions text[];
@@ -70,8 +87,7 @@ BEGIN
  FROM orders o JOIN permits p ON p.id=o.permit_id WHERE p.plate=p_plate AND p.email=p_email AND p.status='pending' AND o.status='pending';
  UPDATE orders o SET status='void' FROM permits p WHERE p.id=o.permit_id AND p.plate=p_plate AND p.email=p_email AND p.status='pending' AND o.status='pending';
  UPDATE permits SET status='void' WHERE plate=p_plate AND email=p_email AND status='pending';
- SELECT count(*) INTO used FROM permits p WHERE (p.status='active' AND p.ends_at>now()) OR EXISTS
- (SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>now() AND (p.status='pending' OR o.kind='extension'));
+ used:=occupied_count();
  IF used>=cap THEN RAISE EXCEPTION 'capacity_full'; END IF;
  INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at)
  VALUES(p_room,p_plate,p_make,p_color,p_email,p_mode,'pending','online',p_starts_at,p_ends_at) RETURNING id INTO pid;
@@ -108,9 +124,8 @@ BEGIN
  IF o.status='paid' THEN RETURN 'already_settled'; END IF;
  IF o.status='refund_due' THEN RETURN 'refund_due'; END IF;
  SELECT * INTO p FROM permits WHERE id=o.permit_id FOR UPDATE;
- SELECT (p.status='active' AND p.ends_at>now()) OR EXISTS(SELECT 1 FROM orders x WHERE x.permit_id=p.id AND x.status='pending' AND x.hold_expires_at>now() AND (p.status='pending' OR x.kind='extension')) INTO occupies;
- SELECT count(*) INTO used FROM permits x WHERE (x.status='active' AND x.ends_at>now()) OR EXISTS
- (SELECT 1 FROM orders y WHERE y.permit_id=x.id AND y.status='pending' AND y.hold_expires_at>now() AND (x.status='pending' OR y.kind='extension'));
+ occupies:=permit_occupies(p.id);
+ used:=occupied_count();
  IF p.status='cancelled' OR (NOT occupies AND used>=cap) THEN
   UPDATE orders SET status='refund_due',stripe_payment_intent_id=p_payment_intent_id,paid_at=now() WHERE id=o.id;
   RETURN 'refund_due';
@@ -145,8 +160,7 @@ DECLARE cap integer; used integer; pid uuid;
 BEGIN
  SELECT capacity INTO cap FROM settings WHERE id=1 FOR UPDATE;
  IF p_source NOT IN ('manual','complimentary') OR (p_source='complimentary' AND p_amount_cents<>0) THEN RAISE EXCEPTION 'settlement_mismatch'; END IF;
- SELECT count(*) INTO used FROM permits p WHERE (p.status='active' AND p.ends_at>now()) OR EXISTS
- (SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>now() AND (p.status='pending' OR o.kind='extension'));
+ used:=occupied_count();
  IF used>=cap THEN RAISE EXCEPTION 'capacity_full'; END IF;
  INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at,created_by)
  VALUES(p_room,p_plate,p_make,p_color,p_email,p_mode,'active',p_source,p_starts_at,p_ends_at,p_staff_id) RETURNING id INTO pid;
@@ -165,9 +179,8 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'not_found'; END IF;
  IF p.status<>'active' OR p_new_ends_at<=p.ends_at OR p_amount_cents<0 THEN RAISE EXCEPTION 'not_extendable'; END IF;
  IF p.ends_at IS DISTINCT FROM p_expected_ends_at THEN RAISE EXCEPTION 'stale_quote'; END IF;
- IF p.ends_at<=now() AND NOT EXISTS(SELECT 1 FROM orders WHERE permit_id=p.id AND kind='extension' AND status='pending' AND hold_expires_at>now()) THEN
-  SELECT count(*) INTO used FROM permits x WHERE (x.status='active' AND x.ends_at>now()) OR EXISTS
-  (SELECT 1 FROM orders o WHERE o.permit_id=x.id AND o.status='pending' AND o.hold_expires_at>now() AND (x.status='pending' OR o.kind='extension'));
+ IF NOT permit_occupies(p.id) THEN
+  used:=occupied_count();
   IF used>=cap THEN RAISE EXCEPTION 'capacity_full'; END IF;
  END IF;
  UPDATE permits SET ends_at=p_new_ends_at WHERE id=p.id;
@@ -202,6 +215,22 @@ BEGIN
  INSERT INTO audit_events(permit_id,actor,action,details) VALUES(o.permit_id,coalesce(p_staff_id::text,'system'),'refund',jsonb_build_object('refund_id',rid,'amount_cents',p_amount_cents,'reason',p_reason));
  RETURN rid;
 END $$;
+CREATE FUNCTION ensure_auto_refund(p_order_id uuid) RETURNS refunds
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=public AS $$
+DECLARE o orders; r refunds; rid uuid; refund_reason constant text:='Late payment could not be applied';
+BEGIN
+ PERFORM 1 FROM settings WHERE id=1 FOR UPDATE;
+ SELECT * INTO o FROM orders WHERE id=p_order_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'not_found'; END IF;
+ IF o.status<>'refund_due' THEN RAISE EXCEPTION 'settlement_mismatch'; END IF;
+ SELECT * INTO r FROM refunds WHERE order_id=o.id AND staff_id IS NULL AND reason=refund_reason;
+ IF NOT FOUND THEN
+  rid:=request_refund(o.id,o.amount_cents,refund_reason,NULL);
+  SELECT * INTO r FROM refunds WHERE id=rid;
+ END IF;
+ RETURN r;
+END $$;
+
 CREATE FUNCTION finish_refund(p_refund_id uuid,p_status text,p_stripe_refund_id text) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=public AS $$
 DECLARE oid uuid;
 BEGIN
@@ -254,7 +283,7 @@ BEGIN
    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=r) THEN EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I',t,r); END IF;
   END LOOP;
  END LOOP;
- FOR f IN SELECT oid::regprocedure AS signature FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname=ANY(ARRAY['reserve_permit','reserve_extension','settle_order','void_order','create_staff_permit','staff_extend','cancel_permit','request_refund','finish_refund','enqueue_due_notifications','claim_notifications','finish_notification']) LOOP
+ FOR f IN SELECT oid::regprocedure AS signature FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname=ANY(ARRAY['permit_occupies','occupied_count','ensure_auto_refund','reserve_permit','reserve_extension','settle_order','void_order','create_staff_permit','staff_extend','cancel_permit','request_refund','finish_refund','enqueue_due_notifications','claim_notifications','finish_notification']) LOOP
   EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',f.signature);
   FOREACH r IN ARRAY ARRAY['anon','authenticated'] LOOP
    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=r) THEN EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',f.signature,r); END IF;

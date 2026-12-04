@@ -1,10 +1,10 @@
 import EmbeddedPostgres from 'embedded-postgres';
 import { Pool } from 'pg';
 import { createServer } from 'node:net';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 export async function startDatabase() {
@@ -18,25 +18,53 @@ export async function startDatabase() {
     });
   });
   const directory = await mkdtemp(join(tmpdir(), 'avant-db-'));
+  const data = join(directory, 'data');
+  const exec = promisify(execFile);
+  const windows = process.platform === 'win32' ? await import('@embedded-postgres/windows-x64') : undefined;
   let database: EmbeddedPostgres | undefined;
+  let windowsStarted = false;
   const pool = new Pool({ host: '127.0.0.1', port, user: 'postgres', password: 'test-only', database: 'postgres', max: 40 });
   const stop = async () => {
     await pool.end();
     try {
-      const stopping = database?.stop();
-      // Windows taskkill can hang in restricted shells; pg_ctl shuts down this cluster directly.
-      if (database && process.platform === 'win32') {
-        const { pg_ctl } = await import('@embedded-postgres/windows-x64');
-        await promisify(execFile)(pg_ctl, ['stop', '-D', join(directory, 'data'), '-m', 'immediate', '-w']).catch(() => {});
+      if (windows && windowsStarted) {
+        await exec(windows.pg_ctl, ['stop', '-D', data, '-m', 'immediate', '-w']);
+      } else {
+        await database?.stop();
       }
-      await stopping;
     } finally { await rm(directory, { recursive: true, force: true }); }
   };
   try {
-    database = new EmbeddedPostgres({ databaseDir: join(directory, 'data'), port,
-      user: 'postgres', password: 'test-only', persistent: false, onLog: () => {} });
-    await database.initialise();
-    await database.start();
+    if (windows) {
+      // The wrapper's Unix root probe needs an OS user lookup unavailable in restricted Windows shells.
+      const passwordFile = join(directory, 'password');
+      await writeFile(passwordFile, 'test-only\n');
+      await exec(windows.initdb, ['-D', data, '-U', 'postgres', '-A', 'password', '--pwfile', passwordFile, '--locale=C']);
+      await rm(passwordFile);
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(windows.postgres, ['-D', data, '-h', '127.0.0.1', '-p', String(port)], {
+          stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+        });
+        let startupLog = '';
+        const onStartup = (chunk: Buffer) => {
+          startupLog += chunk.toString();
+          if (startupLog.includes('database system is ready to accept connections')) {
+            child.stderr.off('data', onStartup);
+            child.stderr.resume();
+            resolve();
+          }
+        };
+        child.stderr.on('data', onStartup);
+        child.once('error', reject);
+        child.once('close', (code) => reject(new Error(`Embedded Postgres exited (${code}): ${startupLog}`)));
+      });
+      windowsStarted = true;
+    } else {
+      database = new EmbeddedPostgres({ databaseDir: data, port,
+        user: 'postgres', password: 'test-only', persistent: false, onLog: () => {} });
+      await database.initialise();
+      await database.start();
+    }
     const migrations = join(process.cwd(), 'supabase', 'migrations');
     for (const file of (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()) {
       await pool.query(await readFile(join(migrations, file), 'utf8'));
