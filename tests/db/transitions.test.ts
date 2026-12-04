@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { setTimeout as delay } from 'node:timers/promises';
 import { startDatabase } from './harness';
 let db: Awaited<ReturnType<typeof startDatabase>>;
 beforeAll(async () => { db = await startDatabase(); }, 120000);
@@ -7,11 +8,8 @@ beforeEach(async () => {
   await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
-async function reserve(plate = 'ABC1', email = 'guest@example.com') {
-  const client = await db.pool.connect();
-  try {
-    return (await client.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',1,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
-  } finally { client.release(); }
+async function reserve(plate = 'ABC1', email = 'guest@example.com', dbConnection: Pick<typeof db.pool, 'query'> = db.pool) {
+  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',1,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
 }
 async function session(order: string) {
   const id = `cs_${order}`;
@@ -29,6 +27,39 @@ test('many separate connections cannot reserve beyond capacity', async () => {
   expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(3);
   for (const result of results) if (result.status === 'rejected') expect(result.reason.message).toBe('capacity_full');
   expect((await db.pool.query("SELECT count(*)::int n FROM permits WHERE status='pending'")).rows[0].n).toBe(3);
+});
+test('a competing hold cannot take the last space while a reservation is committing', async () => {
+  await db.pool.query('UPDATE settings SET capacity=1');
+  const first = await db.pool.connect();
+  const second = await db.pool.connect();
+  try {
+    const { rows: [{ pid }] } = await second.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await first.query('BEGIN');
+    await reserve('FIRST', 'first@example.com', first);
+
+    let finished = false;
+    const competing = reserve('SECOND', 'second@example.com', second).then(
+      () => { finished = true; return 'reserved'; },
+      (error: Error) => { finished = true; return error.message; },
+    );
+    // Observe the overlap before committing, whether the contender blocks or slips through.
+    const deadline = Date.now() + 3000;
+    while (!finished) {
+      const { rows: [{ blocked }] } = await db.pool.query<{ blocked: boolean }>(
+        'SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked', [pid],
+      );
+      if (blocked || finished) break;
+      if (Date.now() > deadline) throw new Error('The competing reservation did not reach the database');
+      await delay(10);
+    }
+    await first.query('COMMIT');
+    expect(await competing).toBe('capacity_full');
+    expect((await db.pool.query('SELECT occupied_count() AS occupied')).rows[0].occupied).toBe(1);
+  } finally {
+    await first.query('ROLLBACK');
+    first.release();
+    second.release();
+  }
 });
 test('lapsed holds release slots; same identity replaces hold and returns session', async () => {
   await db.pool.query('UPDATE settings SET capacity=1');
@@ -82,7 +113,7 @@ test('expired permit with pending extension still occupies exactly one slot', as
   const a = await reserve(); await session(a.order_id); await settle(a.order_id);
   const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at;
   const e = await extension(a.permit_id,base,new Date(base.getTime()+3600000)); await session(e.order_id);
-  await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1",[a.permit_id]);
+  await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 minute' WHERE id=$1",[a.permit_id]);
   await expect(reserve('OTHER')).rejects.toThrow('capacity_full');
   expect(await settle(e.order_id)).toBe('extended');
 });

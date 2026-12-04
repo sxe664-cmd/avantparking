@@ -5,6 +5,8 @@ import { StaffNav } from "@/components/staff/staff-nav";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
 
+export const dynamic = "force-dynamic";
+
 export default async function StaffLayout({ children }: { children: React.ReactNode }) {
   await requireStaff();
   const { propertyName } = await getSettings();

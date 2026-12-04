@@ -1,6 +1,7 @@
 ﻿import type Stripe from "stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
+import { reconcileStripeRefund } from "@/lib/server/refunds";
 import { getStripe } from "@/lib/server/stripe";
 
 export const runtime = "nodejs";
@@ -26,6 +27,8 @@ export async function POST(request: Request): Promise<Response> {
       await settleCheckoutSession(event.data.object.id);
     } else if (event.type === "checkout.session.expired") {
       await query("SELECT void_order(id) FROM orders WHERE stripe_session_id=$1", [event.data.object.id]);
+    } else if (event.type === "refund.updated" || event.type === "refund.failed" || event.type === "charge.refund.updated") {
+      await reconcileStripeRefund(event.data.object);
     }
     return new Response(null, { status: 200 });
   } catch (error) {

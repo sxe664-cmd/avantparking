@@ -18,6 +18,8 @@
   - hourly: `endsAt = start + quantity hours` (elapsed time, DST safe).
   - overnight: quantity = nights. Let d = local date of `start` in property timezone; if local
     time is before 06:00, d = d - 1. `endsAt = (d + quantity days) at checkout_time` local.
+    While the elapsed coverage is less than 60 minutes, advance `endsAt` by one local calendar
+    day at the same checkout time. The billed quantity stays the same.
   - amount = quantity * unit rate. Reject disabled mode or quantity not in permitted list.
 - `checkout_time` must be 06:00..23:59.
 - Extension: `quote` with `start` = current `endsAt` of the permit and **current** rates.
@@ -38,7 +40,8 @@
   new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
   stripe_payment_intent_id, paid_at, created_at.
 - `refunds`: id, order_id, amount_cents >0, status `pending|succeeded|failed`, stripe_refund_id
-  unique, reason, staff_id (null = automatic), created_at.
+  unique, reason, staff_id (null = automatic), created_at, and stripe_idempotency_key for
+  automatic requests interrupted before the refund reconciliation migration.
 - `audit_events`: id, permit_id, actor (staff uuid text | 'system' | 'guest'), action,
   details jsonb, created_at. Every cancel, refund, manual/complimentary create, staff
   extension and vehicle correction writes one.
@@ -63,7 +66,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 - `settle_order(order_id, stripe_session_id, payment_intent_id, amount_cents)` -> outcome
   `activated|extended|already_settled|refund_due`. Idempotent. Amount and session must match
   (raise otherwise). A pending or void order that was paid late is activated only if the permit
-  is not cancelled and (it still occupies or capacity is free); else `refund_due`.
+  is not cancelled, the resulting coverage is still valid, and (it still occupies or capacity
+  is free); else `refund_due`.
   Extension applies `new_ends_at` if permit.ends_at = previous_ends_at, else adds
   (new_ends_at - previous_ends_at) to ends_at. Enqueues `confirmation:{order_id}` or
   `extension:{order_id}` in the same transaction. A superseded order can never apply twice.
@@ -74,7 +78,11 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
   amount > 0 records a paid offline order. Capacity checked if the permit had expired.
 - `cancel_permit(permit_id, reason, staff_id)`: audit; idempotent.
 - `request_refund(order_id, amount_cents, reason, staff_id)` -> refund_id; locks order; raises
-  `over_refund` if pending+succeeded+new > order amount. `finish_refund(refund_id, status, stripe_refund_id)`.
+  `over_refund` if pending+succeeded+new > order amount. `ensure_auto_refund(order_id)` resumes
+  an automatic refund awaiting a Stripe ID or reserves only the unreserved remainder. Returns null
+  when pending and succeeded refunds cover the payment and no Stripe request needs retrying.
+  `finish_refund(refund_id, status, stripe_refund_id)`
+  stores the provider ID even while pending and ignores duplicate or stale refund updates.
 - `enqueue_due_notifications()`: `expiring:{permit_id}:{epoch ends_at}` when active and
   now < ends_at <= now + reminder_minutes; `expired:{permit_id}:{epoch ends_at}` when active and
   ends_at in (now - 24h, now]. Respects the settings toggles. Also voids lapsed holds.
@@ -86,21 +94,28 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 Permit link is `/p/{token}`, token = `{permitId}.{base64url HMAC-SHA256(permitId, PERMIT_LINK_SECRET)}`.
 Nothing stored. Verify with constant-time compare. Invalid token = 404. No lookup by plate, room
 or email is exposed to guests.
+Guest orders expose `refundedCents`, the sum of succeeded refunds for that order. Unapplied
+payments show “Refund in progress” until the succeeded refunds cover the full amount.
 
 ## Payments
 - Stripe session: `expires_at` = now + 31 min; hold_until = expires_at + 5 min. `client_reference_id`
   and metadata carry order_id. Line item description includes the exact "valid until" local time.
 - One function `settleCheckoutSession(sessionId)` retrieves the session from Stripe, requires
   `payment_status === 'paid'`, calls `settle_order`; on `refund_due` issues the Stripe refund with
-  idempotency key `auto-refund:{order_id}`. Used by the webhook and by the return page.
+  idempotency key `auto-refund:{refund_id}` for new reservations. Used by the webhook and by
+  the return page, which first verifies the permit token and checks that the stored session
+  belongs to one of the permit’s orders.
 - Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
-  `checkout.session.completed` (settle) and `checkout.session.expired` (void). Non-2xx on failure.
+  `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.updated`,
+  `refund.failed`, and `charge.refund.updated` (reconcile the local staff or automatic refund).
+  Non-2xx on processing errors.
 - Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".
 
 ## Notifications
 `/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Resend with
 idempotency key = dedupe_key, finish. Also called best-effort after a settlement. Skip (mark
-sent with last_error='skipped: stale') an `expiring` notice whose permit was extended or cancelled.
+sent with last_error='skipped: stale') an `expiring` notice whose permit was extended, cancelled,
+or has already expired.
 
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,

@@ -21,9 +21,10 @@ type SyntheticSession = {
   form: URLSearchParams;
 };
 const sessions = new Map<string, SyntheticSession>();
-const refundCalls: { key?: string; amount: number; paymentIntent: string | null }[] = [];
+const refundCalls: { key?: string; amount: number; paymentIntent: string | null; localId: string | null }[] = [];
 const confirmationKeys: string[] = [];
 let declineCreation = false;
+let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
 
 const fake = createServer(async (request, response) => {
@@ -65,8 +66,9 @@ const fake = createServer(async (request, response) => {
       key: request.headers["idempotency-key"]?.toString(),
       amount: Number(form.get("amount")),
       paymentIntent: form.get("payment_intent"),
+      localId: form.get("metadata[parking_refund_id]"),
     });
-    return send(200, { id: "re_synthetic", status: "succeeded" });
+    return send(200, { id: "re_synthetic", status: refundStatus });
   }
   if (request.url === "/emails" && request.method === "POST") {
     confirmationKeys.push(String(request.headers["idempotency-key"]));
@@ -105,6 +107,7 @@ beforeEach(async () => {
   refundCalls.length = 0;
   confirmationKeys.length = 0;
   declineCreation = false;
+  refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
   await db.pool.query("UPDATE settings SET capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
 });
@@ -122,11 +125,11 @@ function markPaid(session: SyntheticSession) {
   session.payment_status = "paid";
 }
 
-function deliver(session: SyntheticSession, options?: { valid?: boolean; type?: string }) {
+function deliver(object: { id: string; status?: string }, options?: { valid?: boolean; type?: string }) {
   const payload = JSON.stringify({
-    id: "evt_" + session.id,
+    id: "evt_" + object.id,
     type: options?.type ?? "checkout.session.completed",
-    data: { object: { id: session.id } },
+    data: { object },
   }, null, 2);
   const signature = signer.webhooks.generateTestHeaderString({
     payload,
@@ -185,6 +188,7 @@ describe("synthetic checkout against embedded Postgres", () => {
   });
 
   it("refunds a late payment exactly once after replaying an interrupted settlement with a full lot", async () => {
+    refundStatus = "pending";
     await db.pool.query("UPDATE settings SET capacity=1");
     const { session, token } = await open();
     const orderId = session.metadata.order_id;
@@ -199,11 +203,38 @@ describe("synthetic checkout against embedded Postgres", () => {
 
     expect((await deliver(session)).status).toBe(200);
     expect((await deliver(session)).status).toBe(200);
-    expect(await getPermitByToken(token)).toMatchObject({ status: "void", orders: [{ status: "refund_due" }] });
-    expect(refundCalls).toEqual([{ key: "auto-refund:" + orderId, amount: 300, paymentIntent: session.payment_intent }]);
-    expect((await db.pool.query("SELECT amount_cents, status, stripe_refund_id, staff_id FROM refunds")).rows)
-      .toEqual([{ amount_cents: 300, status: "succeeded", stripe_refund_id: "re_synthetic", staff_id: null }]);
+    expect(await getPermitByToken(token)).toMatchObject({ status: "void", orders: [{ status: "refund_due", refundedCents: 0 }] });
+    const { rows: refunds } = await db.pool.query("SELECT id, amount_cents, status, stripe_refund_id, staff_id FROM refunds");
+    expect(refunds).toEqual([{
+      id: expect.any(String), amount_cents: 300, status: "pending", stripe_refund_id: "re_synthetic", staff_id: null,
+    }]);
+    expect(refundCalls).toEqual([{
+      key: "auto-refund:" + refunds[0].id, amount: 300, paymentIntent: session.payment_intent, localId: refunds[0].id,
+    }]);
+    const refund = { id: "re_synthetic", status: "succeeded" };
+    expect((await deliver(refund, { type: "refund.updated" })).status).toBe(200);
+    expect((await deliver(refund, { type: "charge.refund.updated" })).status).toBe(200);
+    expect((await deliver({ ...refund, status: "pending" }, { type: "refund.updated" })).status).toBe(200);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 300 }] });
+    expect((await deliver(session)).status).toBe(200);
+    expect(refundCalls).toHaveLength(1);
     expect(confirmationKeys).toEqual([]);
+  });
+
+  it("reconciles a failed refund event before the create response saves the Stripe ID", async () => {
+    const { session, token } = await open();
+    markPaid(session);
+    expect((await deliver(session)).status).toBe(200);
+    const { rows: [{ id }] } = await db.pool.query("SELECT request_refund($1,300,'Desk correction',NULL) AS id", [session.metadata.order_id]);
+    const refund = {
+      id: "re_failed", status: "failed", amount: 300, payment_intent: session.payment_intent,
+      metadata: { parking_refund_id: id },
+    };
+    expect((await deliver(refund, { type: "refund.failed" })).status).toBe(200);
+    expect((await deliver({ ...refund, status: "succeeded" }, { type: "refund.updated" })).status).toBe(200);
+    expect((await db.pool.query("SELECT status,stripe_refund_id FROM refunds WHERE id=$1", [id])).rows)
+      .toEqual([{ status: "failed", stripe_refund_id: "re_failed" }]);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0 }] });
   });
 
   it("settles an already paid session when release loses the race", async () => {

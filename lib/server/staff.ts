@@ -4,6 +4,7 @@ import { quote } from "../pricing";
 import type { AuditEvent, Dashboard, Notification, Order, PaymentRecord, Permit, PermitDetail, PermitListFilters, PermitListItem, Refund, StaffCreateInput, StaffExtendInput, VehicleUpdateInput } from "../types";
 import { cancelSchema, normalizePlate, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "../validation";
 import { AppError } from "./errors";
+import { recordStripeRefund } from "./refunds";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
@@ -87,21 +88,22 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   const stripe = order.method === "stripe" ? getStripe() : null;
   if (stripe && !order.stripePaymentIntentId) throw new AppError("payment_unavailable", "Payment reference missing.");
   const [requested] = await db<{ id: string }>("SELECT request_refund($1,$2,$3,$4) AS id", [orderId,v.amountCents,v.reason,staffId]);
-  let stripeRefundId: string | null = null;
-  let status = "succeeded";
   if (stripe) {
+    let refund;
     try {
-      const refund = await stripe.refunds.create({ payment_intent: order.stripePaymentIntentId!, amount: v.amountCents }, { idempotencyKey: requested.id });
-      stripeRefundId = refund.id;
-      status = refund.status === "succeeded" ? "succeeded" : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
+      refund = await stripe.refunds.create({
+        payment_intent: order.stripePaymentIntentId!, amount: v.amountCents, metadata: { parking_refund_id: requested.id },
+      }, { idempotencyKey: requested.id });
     } catch (error) {
       // Network/5xx errors can mean a refund already exists; preserve its reserved amount.
       const failure = error as { type?: string; statusCode?: number };
       if (failure.type === "StripeInvalidRequestError" && failure.statusCode && failure.statusCode < 500) await db("SELECT finish_refund($1,'failed',NULL)", [requested.id]);
       throw new AppError("refund_pending", "Refund could not be confirmed. Check its status before retrying.");
     }
+    await recordStripeRefund(requested.id, refund);
+  } else {
+    await db("SELECT finish_refund($1,$2,$3)", [requested.id, "succeeded", null]);
   }
-  if (status !== "pending") await db("SELECT finish_refund($1,$2,$3)", [requested.id,status,stripeRefundId]);
   const [refund] = await db<Refund>("SELECT * FROM refunds WHERE id=$1", [requested.id]);
   return refund;
 }

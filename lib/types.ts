@@ -112,7 +112,7 @@ export interface Notification {
 }
 
 export interface GuestPermit extends Permit {
-  orders: Order[];
+  orders: (Order & { refundedCents: number })[];
 }
 
 export interface Dashboard {

@@ -1,6 +1,7 @@
 ﻿import "server-only";
 import type Stripe from "stripe";
 import { query } from "../db";
+import { recordStripeRefund } from "./refunds";
 import { formatDateTime } from "../format";
 import { quote } from "../pricing";
 import { createPermitToken, verifyPermitToken } from "../token";
@@ -139,7 +140,11 @@ async function findPermit(token: string): Promise<Permit | null> {
 export async function getPermitByToken(token: string): Promise<GuestPermit | null> {
   const permit = await findPermit(token);
   if (!permit) return null;
-  const orders = await query<Order>("SELECT * FROM orders WHERE permit_id=$1 ORDER BY created_at DESC, id", [permit.id]);
+  const orders = await query<GuestPermit["orders"][number]>(`
+    SELECT o.*, (SELECT coalesce(sum(r.amount_cents),0)::int FROM refunds r
+      WHERE r.order_id=o.id AND r.status='succeeded') AS refunded_cents
+    FROM orders o WHERE o.permit_id=$1 ORDER BY o.created_at DESC, o.id
+  `, [permit.id]);
   return { ...permit, orders };
 }
 
@@ -164,26 +169,16 @@ export async function startExtension(token: string, quantity: number, mode: Park
 }
 
 async function refundLatePayment(stripe: Stripe, orderId: string, paymentIntentId: string): Promise<void> {
-  const [refund] = await query<Refund>("SELECT * FROM ensure_auto_refund($1)", [orderId]);
-  if (refund.status === "succeeded") return;
-  if (refund.status === "failed") throw new Error("The automatic Stripe refund failed.");
+  const [refund] = await query<Refund & { stripeIdempotencyKey: string | null }>(
+    "SELECT * FROM ensure_auto_refund($1) WHERE id IS NOT NULL", [orderId],
+  );
+  if (!refund || refund.stripeRefundId) return;
 
-  const result = refund.stripeRefundId
-    ? await stripe.refunds.retrieve(refund.stripeRefundId)
-    : await stripe.refunds.create(
-      { payment_intent: paymentIntentId, amount: refund.amountCents },
-      { idempotencyKey: "auto-refund:" + orderId },
-    );
-  if (result.status === "succeeded") {
-    await query("SELECT finish_refund($1,'succeeded',$2)", [refund.id, result.id]);
-    return;
-  }
-  if (result.status === "failed" || result.status === "canceled") {
-    await query("SELECT finish_refund($1,'failed',$2)", [refund.id, result.id]);
-    throw new Error("The automatic Stripe refund failed.");
-  }
-  await query("UPDATE refunds SET stripe_refund_id=$2 WHERE id=$1 AND status='pending'", [refund.id, result.id]);
-  throw new Error("The automatic Stripe refund is still pending.");
+  const result = await stripe.refunds.create({
+    payment_intent: paymentIntentId, amount: refund.amountCents,
+    metadata: refund.stripeIdempotencyKey ? undefined : { parking_refund_id: refund.id },
+  }, { idempotencyKey: refund.stripeIdempotencyKey ?? "auto-refund:" + refund.id });
+  await recordStripeRefund(refund.id, result);
 }
 
 async function settle(stripe: Stripe, session: Stripe.Checkout.Session): Promise<SettlementOutcome> {

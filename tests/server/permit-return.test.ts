@@ -1,0 +1,30 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import PermitPage from "@/app/(guest)/p/[token]/page";
+import { getPermitByToken, settleCheckoutSession } from "@/lib/server/checkout";
+
+vi.mock("@/lib/server/checkout", () => ({ getPermitByToken: vi.fn(), settleCheckoutSession: vi.fn() }));
+vi.mock("@/lib/server/settings", () => ({ getSettings: async () => null }));
+vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));
+
+const permit = { orders: [{ stripeSessionId: "cs_owned" }] } as Awaited<ReturnType<typeof getPermitByToken>>;
+const page = (sessionId: string) => PermitPage({
+  params: Promise.resolve({ token: "permit-token" }),
+  searchParams: Promise.resolve({ session_id: sessionId }),
+});
+
+beforeEach(() => vi.resetAllMocks());
+
+it("rejects an invalid permit link before attempting to settle checkout", async () => {
+  vi.mocked(getPermitByToken).mockResolvedValue(null);
+  await expect(page("cs_owned")).rejects.toThrow("not found");
+  expect(settleCheckoutSession).not.toHaveBeenCalled();
+});
+
+it("settles only sessions recorded on the permit", async () => {
+  vi.mocked(getPermitByToken).mockResolvedValue(permit);
+  vi.mocked(settleCheckoutSession).mockResolvedValue("activated");
+  await page("cs_other");
+  expect(settleCheckoutSession).not.toHaveBeenCalled();
+  await page("cs_owned");
+  expect(settleCheckoutSession).toHaveBeenCalledExactlyOnceWith("cs_owned");
+});

@@ -36,6 +36,16 @@ describe("quote", () => {
     });
   });
 
+  it.each([
+    ["2027-03-13T10:00:59Z", "2027-03-13T11:00:00.000Z"],
+    ["2027-03-13T10:01:00Z", "2027-03-14T10:00:00.000Z"],
+    ["2027-03-13T10:59:00Z", "2027-03-14T10:00:00.000Z"],
+    ["2027-03-14T08:59:00Z", "2027-03-14T10:00:00.000Z"],
+  ])("guarantees at least 60 elapsed minutes with 06:00 checkout for %s", (start, endsAt) => {
+    expect(quote({ ...settings, checkoutTime: "06:00" }, "overnight", 1, start))
+      .toMatchObject({ endsAt, unitRateCents: 2500, amountCents: 2500 });
+  });
+
   it("uses the previous calendar date before 06:00 across DST", () => {
     expect(quote(settings, "overnight", 2, "2027-03-13T10:59:00Z").endsAt)
       .toBe("2027-03-14T15:00:00.000Z");

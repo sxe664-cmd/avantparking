@@ -24,7 +24,11 @@ export function quote(
     // UTC arithmetic advances calendar dates without inheriting the machine's timezone.
     const day = new Date(`${localDate}T00:00:00.000Z`);
     day.setUTCDate(day.getUTCDate() + quantity - (localHour < 6 ? 1 : 0));
-    endsAt = fromZonedTime(`${day.toISOString().slice(0, 10)}T${settings.checkoutTime}`, settings.timezone);
+    for (;;) {
+      endsAt = fromZonedTime(`${day.toISOString().slice(0, 10)}T${settings.checkoutTime}`, settings.timezone);
+      if (endsAt.getTime() - startsAt.getTime() >= 3_600_000 || !Number.isFinite(endsAt.getTime())) break;
+      day.setUTCDate(day.getUTCDate() + 1);
+    }
   }
   const unitRateCents = mode === "hourly" ? settings.hourlyRateCents : settings.nightlyRateCents;
   const amountCents = quantity * unitRateCents;

@@ -19,21 +19,26 @@ export const metadata: Metadata = { title: "Your parking permit", robots: { inde
 export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[] }> }) {
   const { token } = await params;
   const search = await searchParams;
-  let settlementFailed = false;
-  if (typeof search.session_id === "string") {
-    try { await settleCheckoutSession(search.session_id); } catch { settlementFailed = true; }
-  }
-  const permit = await getPermitByToken(token);
+  let permit = await getPermitByToken(token);
   if (!permit) notFound();
+  let settlementFailed = false;
+  if (typeof search.session_id === "string" && permit.orders.some((order) => order.stripeSessionId === search.session_id)) {
+    try {
+      await settleCheckoutSession(search.session_id);
+    } catch { settlementFailed = true; }
+    permit = await getPermitByToken(token);
+    if (!permit) notFound();
+  }
   const settings = await getSettings().catch(() => null);
   if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell><Unavailable /></GuestShell>;
   const now = new Date();
   const state = permitState(permit, now.getTime(), settings.reminderMinutes);
   const active = state === "active" || state === "expiring";
   const pendingOrder = permit.orders.some((order) => order.status === "pending" && order.holdExpiresAt && Date.parse(order.holdExpiresAt) > now.getTime());
-  const refundDue = permit.orders.some((order) => order.status === "refund_due");
+  const refundOrders = permit.orders.filter((order) => order.status === "refund_due");
+  const refundInProgress = refundOrders.some((order) => order.refundedCents < order.amountCents);
   const paid = permit.orders.filter((order) => order.status === "paid").reduce((sum, order) => sum + order.amountCents, 0);
-  const labels = { active: "Active", expiring: "Expiring soon", expired: "Expired", pending: "Payment pending", released: "Payment not completed", cancelled: "Cancelled", refund_due: "Refund due" };
+  const labels = { active: "Active", expiring: "Expiring soon", expired: "Expired", pending: "Payment pending", released: "Payment not completed", cancelled: "Cancelled", refund_due: "Refund in progress", refunded: "Refunded" };
   return <GuestShell propertyName={settings.propertyName}>
     <div className="mb-6 flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">Your parking permit</h1><Badge variant="outline" className={`px-3 py-1 ${active ? state === "expiring" ? "border-amber-200 bg-amber-50 text-warning" : "border-green-200 bg-green-50 text-success" : ""}`}>{labels[state]}</Badge></div>
     <section className="rounded-xl border bg-white p-6 sm:p-7">
@@ -46,7 +51,7 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
       {state === "cancelled" && <p className="mt-5 text-sm text-muted-foreground">This permit was cancelled and is no longer valid. Please contact the front desk with any questions.</p>}
       {state === "released" && <p className="mt-5 text-sm text-muted-foreground">Payment was not completed and your space hold has been released. Register again to arrange parking.</p>}
       {state === "pending" && <p className="mt-5 text-sm leading-6 text-muted-foreground">{search.checkout === "cancelled" ? "You left payment before it was completed. Resume payment while your space is held, or release your space." : "We’re waiting for payment confirmation. Your permit is not yet active."}</p>}
-      {refundDue && <p role="status" className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-warning">A payment could not be applied to your parking permit and is due for a refund. That payment does not authorize parking. Please contact the front desk to confirm the refund status.</p>}
+      {refundOrders.length > 0 && <p role="status" className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-warning">{refundInProgress ? "A refund is in progress for a payment that could not be applied to this permit." : "Refunded to your original payment method."}</p>}
       {settlementFailed && <p role="status" className="mt-4 text-sm text-muted-foreground">We couldn’t confirm the returned payment yet. Refresh to check again; please avoid paying twice.</p>}
       {(state === "pending" || pendingOrder || settlementFailed) && <RefreshStatus automatic={state === "pending" || pendingOrder} />}
       {pendingOrder && <HoldControls token={token} />}

@@ -22,7 +22,11 @@ export async function runNotificationJob(): Promise<void> {
         const orderId = job.kind === "confirmation" || job.kind === "extension" ? job.dedupeKey.slice(job.kind.length + 1) : null;
         const [amount] = await query<{ amountCents: number }>(
           "SELECT coalesce(sum(amount_cents),0)::int AS amount_cents FROM orders WHERE permit_id=$1 AND status='paid' AND ($2::text IS NULL OR id::text=$2)", [permit.id,orderId]);
-        await sendPermitEmail(job.kind, permit, settings, amount.amountCents, job.dedupeKey);
+        if (job.kind === "expiring" && Date.parse(permit.endsAt) <= Date.now()) {
+          error = "skipped: stale";
+        } else {
+          await sendPermitEmail(job.kind, permit, settings, amount.amountCents, job.dedupeKey);
+        }
         ok = true;
       }
     } catch (failure) { error = failure instanceof Error ? failure.message : "Notification failed"; }
