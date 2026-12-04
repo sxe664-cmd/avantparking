@@ -1,0 +1,148 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { startDatabase } from './harness';
+let db: Awaited<ReturnType<typeof startDatabase>>;
+beforeAll(async () => { db = await startDatabase(); }, 120000);
+afterAll(async () => { if (db) await db.stop(); }, 30000);
+beforeEach(async () => {
+  await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
+  await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
+});
+async function reserve(plate = 'ABC1', email = 'guest@example.com') {
+  const client = await db.pool.connect();
+  try {
+    return (await client.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',1,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
+  } finally { client.release(); }
+}
+async function session(order: string) {
+  const id = `cs_${order}`;
+  await db.pool.query('UPDATE orders SET stripe_session_id=$2 WHERE id=$1', [order, id]);
+  return id;
+}
+async function settle(order: string, id = `cs_${order}`, amount = 300) {
+  const client = await db.pool.connect();
+  try { return (await client.query('SELECT settle_order($1,$2,$3,$4) AS outcome', [order,id,`pi_${order}`,amount])).rows[0].outcome; }
+  finally { client.release(); }
+}
+test('many separate connections cannot reserve beyond capacity', async () => {
+  await db.pool.query('UPDATE settings SET capacity=3');
+  const results = await Promise.allSettled(Array.from({length: 30}, (_, i) => reserve(`CAR${i}`)));
+  expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(3);
+  for (const result of results) if (result.status === 'rejected') expect(result.reason.message).toBe('capacity_full');
+  expect((await db.pool.query("SELECT count(*)::int n FROM permits WHERE status='pending'")).rows[0].n).toBe(3);
+});
+test('lapsed holds release slots; same identity replaces hold and returns session', async () => {
+  await db.pool.query('UPDATE settings SET capacity=1');
+  const a = await reserve(); const sid = await session(a.order_id);
+  const b = await reserve();
+  expect(b.replaced_session_ids).toEqual([sid]);
+  expect((await db.pool.query('SELECT status FROM orders WHERE id=$1',[a.order_id])).rows[0].status).toBe('void');
+  await db.pool.query("UPDATE orders SET hold_expires_at=now()-interval '1 minute' WHERE id=$1",[b.order_id]);
+  await expect(reserve('NEW')).resolves.toBeDefined();
+  await db.pool.query('SELECT enqueue_due_notifications()');
+  expect((await db.pool.query('SELECT status FROM permits WHERE id=$1',[b.permit_id])).rows[0].status).toBe('void');
+});
+test('concurrent and repeated settlement activates once with one notice; mismatches reject', async () => {
+  const a = await reserve(); await session(a.order_id);
+  await expect(settle(a.order_id,'wrong')).rejects.toThrow('settlement_mismatch');
+  await expect(settle(a.order_id,undefined,301)).rejects.toThrow('settlement_mismatch');
+  const outcomes = await Promise.all(Array.from({length: 12}, () => settle(a.order_id)));
+  expect(outcomes.filter(x => x==='activated')).toHaveLength(1);
+  expect(outcomes.filter(x => x==='already_settled')).toHaveLength(11);
+  expect(await settle(a.order_id)).toBe('already_settled');
+  expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(1);
+});
+test('late payment with full lot must be refunded', async () => {
+  await db.pool.query('UPDATE settings SET capacity=1');
+  const a = await reserve(); await session(a.order_id);
+  await db.pool.query('SELECT void_order($1)',[a.order_id]);
+  await reserve('OTHER');
+  expect(await settle(a.order_id)).toBe('refund_due');
+  expect(await settle(a.order_id)).toBe('refund_due');
+  expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(0);
+});
+async function extension(pid: string, previous: Date, next: Date) {
+  return (await db.pool.query("SELECT * FROM reserve_extension($1,1,'hourly',300,300,$2,$3,now()+interval '36 minutes')",[pid,previous,next])).rows[0];
+}
+test('extensions apply once, reject stale quotes, and superseded payments add their delta', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at as Date;
+  const next = new Date(base.getTime()+3600000);
+  const first = await extension(a.permit_id,base,next); await session(first.order_id);
+  const second = await extension(a.permit_id,base,next); await session(second.order_id);
+  expect(second.replaced_session_ids).toEqual([`cs_${first.order_id}`]);
+  expect(await settle(second.order_id)).toBe('extended');
+  await expect(extension(a.permit_id,base,next)).rejects.toThrow('stale_quote');
+  expect(await settle(first.order_id)).toBe('extended');
+  expect(await settle(first.order_id)).toBe('already_settled');
+  expect((await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at.getTime()).toBe(base.getTime()+7200000);
+  expect((await db.pool.query("SELECT count(*)::int n FROM notifications WHERE kind='extension'")).rows[0].n).toBe(2);
+});
+test('expired permit with pending extension still occupies exactly one slot', async () => {
+  await db.pool.query('UPDATE settings SET capacity=1');
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at;
+  const e = await extension(a.permit_id,base,new Date(base.getTime()+3600000)); await session(e.order_id);
+  await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1",[a.permit_id]);
+  await expect(reserve('OTHER')).rejects.toThrow('capacity_full');
+  expect(await settle(e.order_id)).toBe('extended');
+});
+test('refund reservation serializes concurrent requests and failed refunds release allowance', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const refund = () => db.pool.query("SELECT request_refund($1,200,'requested',NULL) id",[a.order_id]);
+  const results = await Promise.allSettled([refund(),refund()]);
+  expect(results.filter(r => r.status==='fulfilled')).toHaveLength(1);
+  const rejected = results.find(r => r.status==='rejected');
+  expect(rejected?.status==='rejected' && rejected.reason.message).toBe('over_refund');
+  const rid = (await db.pool.query('SELECT id FROM refunds')).rows[0].id;
+  await db.pool.query("SELECT finish_refund($1,'failed',NULL)",[rid]);
+  const retry = await refund();
+  await db.pool.query("SELECT finish_refund($1,'succeeded','re_test')",[retry.rows[0].id]);
+  await expect(db.pool.query("SELECT request_refund($1,101,'too much',NULL)",[a.order_id])).rejects.toThrow('over_refund');
+});
+test('notifications dedupe, concurrent claims are disjoint, retries stop at five', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  await db.pool.query("UPDATE permits SET ends_at=now()+interval '20 minutes' WHERE id=$1",[a.permit_id]);
+  await db.pool.query('SELECT enqueue_due_notifications()'); await db.pool.query('SELECT enqueue_due_notifications()');
+  expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(2);
+  const claims = await Promise.all([db.pool.query('SELECT * FROM claim_notifications(1)'),db.pool.query('SELECT * FROM claim_notifications(1)')]);
+  const ids = claims.flatMap(c => c.rows.map(r => r.id));
+  expect(new Set(ids).size).toBe(2);
+  expect((await db.pool.query('SELECT * FROM claim_notifications(10)')).rows).toHaveLength(0);
+  await db.pool.query("SELECT finish_notification($1,true,NULL)",[ids[1]]);
+  for (let attempt=1; attempt<=5; attempt++) {
+    await db.pool.query("SELECT finish_notification($1,false,'delivery failed')",[ids[0]]);
+    if (attempt<5) {
+      await db.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 second' WHERE id=$1",[ids[0]]);
+      const claimed = await db.pool.query('SELECT * FROM claim_notifications(10)');
+      expect(claimed.rows).toHaveLength(1); expect(claimed.rows[0].attempts).toBe(attempt+1);
+    }
+  }
+  const final = (await db.pool.query('SELECT status,attempts FROM notifications WHERE id=$1',[ids[0]])).rows[0];
+  expect(final).toEqual({status:'failed',attempts:5});
+  expect((await db.pool.query('SELECT * FROM claim_notifications(10)')).rows).toHaveLength(0);
+});
+test('abandoned notification claims are reclaimed and bounded; settings toggles are respected', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const first = (await db.pool.query('SELECT * FROM claim_notifications(1)')).rows[0];
+  for (let attempt=2; attempt<=5; attempt++) {
+    await db.pool.query("UPDATE notifications SET locked_at=now()-interval '11 minutes' WHERE id=$1",[first.id]);
+    const reclaimed = (await db.pool.query('SELECT * FROM claim_notifications(1)')).rows;
+    expect(reclaimed).toHaveLength(1); expect(reclaimed[0].attempts).toBe(attempt);
+  }
+  await db.pool.query("UPDATE notifications SET locked_at=now()-interval '11 minutes' WHERE id=$1",[first.id]);
+  expect((await db.pool.query('SELECT * FROM claim_notifications(1)')).rows).toHaveLength(0);
+  expect((await db.pool.query('SELECT status FROM notifications WHERE id=$1',[first.id])).rows[0].status).toBe('failed');
+  await db.pool.query('UPDATE settings SET notify_expiring=false,notify_expired=false');
+  await db.pool.query("UPDATE permits SET ends_at=now()+interval '10 minutes' WHERE id=$1",[a.permit_id]);
+  await db.pool.query('SELECT enqueue_due_notifications()');
+  expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(1);
+});
+test('all tables have RLS, no policies, and transition functions are invokers without public execute', async () => {
+  const tables = (await db.pool.query("SELECT relname,relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname")).rows;
+  expect(tables).toHaveLength(7);
+  expect(tables.every(t => t.relrowsecurity)).toBe(true);
+  expect((await db.pool.query("SELECT * FROM pg_policies WHERE schemaname='public'")).rows).toHaveLength(0);
+  const functions = (await db.pool.query("SELECT prosecdef,proacl::text acl FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
+  expect(functions).toHaveLength(12);
+  expect(functions.every(f => !f.prosecdef && !f.acl.includes('=X/'))).toBe(true);
+});
