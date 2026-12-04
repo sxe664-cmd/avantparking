@@ -1,0 +1,149 @@
+# Contract
+
+## Stack decisions
+- Next.js App Router, TypeScript strict, Tailwind, shadcn/ui, Lucide, Geist.
+- Database access: `pg` (node-postgres) with `DATABASE_URL`, calling SQL functions and plain
+  parameterized SQL. No ORM. No supabase-js data access. Queries must work through Supabase's
+  transaction pooler (no named prepared statements, no session state).
+- Supabase: Postgres, Auth (staff only, `@supabase/ssr`), pg_cron + pg_net.
+- Stripe hosted Checkout (cards only), Resend, `qrcode`, `zod`, `date-fns-tz`.
+- RLS enabled on every table with no policies. `anon`/`authenticated` get nothing; all data goes
+  through the server. Function EXECUTE revoked from `public`.
+
+## Money and time
+- Integer cents. Currency USD. Server computes every price; client preview is display only.
+- `lib/pricing.ts` is the one pure implementation used by both. Timestamps are `timestamptz`.
+- `quote(settings, mode, quantity, start) -> { startsAt, endsAt, unitRateCents, amountCents }`.
+  - `start` is floored to the minute.
+  - hourly: `endsAt = start + quantity hours` (elapsed time, DST safe).
+  - overnight: quantity = nights. Let d = local date of `start` in property timezone; if local
+    time is before 06:00, d = d - 1. `endsAt = (d + quantity days) at checkout_time` local.
+  - amount = quantity * unit rate. Reject disabled mode or quantity not in permitted list.
+- `checkout_time` must be 06:00..23:59.
+- Extension: `quote` with `start` = current `endsAt` of the permit and **current** rates.
+  The original purchase keeps the rate it was bought at (stored on its order).
+
+## Tables
+- `settings` (single row id=1): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
+  hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
+  checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
+  notify_expired bool. Seeded with sensible defaults.
+- `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here.
+- `permits`: id uuid, code text unique (short human reference), room, plate (uppercase, no
+  spaces/dashes), make, color, email, mode `hourly|overnight`, status `pending|active|cancelled|void`,
+  source `online|manual|complimentary`, starts_at, ends_at, created_by uuid, created_at,
+  cancelled_at, cancel_reason. "Expired" is derived: active and ends_at <= now(). Never stored.
+- `orders` (checkout intents and payment history): id, permit_id, kind `initial|extension`,
+  method `stripe|offline`, quantity, mode, unit_rate_cents, amount_cents, previous_ends_at,
+  new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
+  stripe_payment_intent_id, paid_at, created_at.
+- `refunds`: id, order_id, amount_cents >0, status `pending|succeeded|failed`, stripe_refund_id
+  unique, reason, staff_id (null = automatic), created_at.
+- `audit_events`: id, permit_id, actor (staff uuid text | 'system' | 'guest'), action,
+  details jsonb, created_at. Every cancel, refund, manual/complimentary create, staff
+  extension and vehicle correction writes one.
+- `notifications`: id, permit_id, kind `confirmation|extension|expiring|expired`,
+  dedupe_key unique, status `pending|sending|sent|failed`, attempts, next_attempt_at,
+  locked_at, last_error, sent_at, created_at.
+
+## Capacity (the core invariant)
+A permit **occupies** a slot when any of: status=active and ends_at > now; status=pending with a
+pending order whose hold_expires_at > now; it has a pending extension order whose
+hold_expires_at > now. Count distinct permits. Every function that can add occupancy first locks
+the settings row (`select ... for update`), then counts, then writes, in one transaction.
+No over-capacity override. Lowering capacity below current use is allowed (available = 0).
+
+## SQL functions (all state transitions live here)
+- `reserve_permit(guest fields, mode, quantity, unit_rate, amount, starts_at, ends_at, hold_until)`
+  -> permit_id, order_id, replaced_session_ids[]. Voids live pending holds with the same plate AND
+  email first. Raises `capacity_full`.
+- `reserve_extension(permit_id, quantity, mode, unit_rate, amount, previous_ends_at, new_ends_at,
+  hold_until)` -> order_id, replaced_session_ids[]. Only for active, unexpired permits
+  (`not_extendable`); `previous_ends_at` must equal current (`stale_quote`).
+- `settle_order(order_id, stripe_session_id, payment_intent_id, amount_cents)` -> outcome
+  `activated|extended|already_settled|refund_due`. Idempotent. Amount and session must match
+  (raise otherwise). A pending or void order that was paid late is activated only if the permit
+  is not cancelled and (it still occupies or capacity is free); else `refund_due`.
+  Extension applies `new_ends_at` if permit.ends_at = previous_ends_at, else adds
+  (new_ends_at - previous_ends_at) to ends_at. Enqueues `confirmation:{order_id}` or
+  `extension:{order_id}` in the same transaction. A superseded order can never apply twice.
+- `void_order(order_id)`: pending -> void; initial order also voids a still-pending permit.
+- `create_staff_permit(fields, source manual|complimentary, ..., amount_cents, staff_id)`:
+  capacity checked, active immediately, paid `offline` order (amount 0 for complimentary), audit.
+- `staff_extend(permit_id, new_ends_at, expected_ends_at, amount_cents, staff_id, note)`: audit;
+  amount > 0 records a paid offline order. Capacity checked if the permit had expired.
+- `cancel_permit(permit_id, reason, staff_id)`: audit; idempotent.
+- `request_refund(order_id, amount_cents, reason, staff_id)` -> refund_id; locks order; raises
+  `over_refund` if pending+succeeded+new > order amount. `finish_refund(refund_id, status, stripe_refund_id)`.
+- `enqueue_due_notifications()`: `expiring:{permit_id}:{epoch ends_at}` when active and
+  now < ends_at <= now + reminder_minutes; `expired:{permit_id}:{epoch ends_at}` when active and
+  ends_at in (now - 24h, now]. Respects the settings toggles. Also voids lapsed holds.
+- `claim_notifications(limit)`: `for update skip locked`; due pending rows, and `sending` rows
+  locked more than 10 minutes ago. Increments attempts. Max 5 attempts, then `failed`.
+  `finish_notification(id, ok, error)` with backoff 1,5,15,60 minutes.
+
+## Guest access
+Permit link is `/p/{token}`, token = `{permitId}.{base64url HMAC-SHA256(permitId, PERMIT_LINK_SECRET)}`.
+Nothing stored. Verify with constant-time compare. Invalid token = 404. No lookup by plate, room
+or email is exposed to guests.
+
+## Payments
+- Stripe session: `expires_at` = now + 31 min; hold_until = expires_at + 5 min. `client_reference_id`
+  and metadata carry order_id. Line item description includes the exact "valid until" local time.
+- One function `settleCheckoutSession(sessionId)` retrieves the session from Stripe, requires
+  `payment_status === 'paid'`, calls `settle_order`; on `refund_due` issues the Stripe refund with
+  idempotency key `auto-refund:{order_id}`. Used by the webhook and by the return page.
+- Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
+  `checkout.session.completed` (settle) and `checkout.session.expired` (void). Non-2xx on failure.
+- Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".
+
+## Notifications
+`/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Resend with
+idempotency key = dedupe_key, finish. Also called best-effort after a settlement. Skip (mark
+sent with last_error='skipped: stale') an `expiring` notice whose permit was extended or cancelled.
+
+## Environment (`.env.example`)
+NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
+STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, RESEND_API_KEY, EMAIL_FROM, PERMIT_LINK_SECRET,
+CRON_SECRET. Test only: STRIPE_API_BASE (honoured only for `sk_test_` keys), RESEND_BASE_URL.
+Missing configuration must produce a clear error, never a fake success.
+
+## Routes
+`/` guest registration (the permanent QR target is `NEXT_PUBLIC_SITE_URL + "/"`).
+`/p/[token]` permit status and extension. `/api/stripe/webhook`, `/api/cron`.
+`/staff/login`, `/staff` dashboard, `/staff/settings`, `/staff/signage` (print).
+Staff pages and every staff server action call `requireStaff()` themselves; middleware only
+refreshes the session and redirects.
+
+## Server interface (`lib/server/`, types in `lib/types.ts`)
+- `settings.ts`: getSettings(), updateSettings(input, staffId)
+- `checkout.ts`: startCheckout(registrationInput) -> {url}; startExtension(token, quantity, mode) -> {url};
+  getPermitByToken(token) -> GuestPermit|null; settleCheckoutSession(sessionId); releaseHold(token);
+  resumeCheckout(token) -> {url}
+- `staff.ts`: getDashboard() -> {activeCount, capacity, available, expiringSoon, revenueTodayCents,
+  held}; listPermits({q, status}); getPermitDetail(id) (orders, refunds, audit, notifications);
+  createStaffPermit(input, staffId); updateVehicle(id, input, staffId);
+  staffExtend(id, input, staffId); cancelPermit(id, reason, staffId); refundOrder(orderId,
+  amountCents, reason, staffId); listPayments()
+- `auth.ts`: requireStaff() -> {userId, email}
+- `notifications.ts`: runNotificationJob()
+- Expected user errors are thrown as `AppError(code, message)`; actions return
+  `{ ok: false, error, fieldErrors? }` and never leak internals.
+- Revenue today = paid order amounts with paid_at today (property timezone) minus succeeded
+  refunds created today. `refund_due` amounts are not revenue.
+- Validation: zod schemas in `lib/validation.ts`, shared by client and server.
+
+## Ownership
+- C (data/payments): `supabase/`, `lib/server/` (except auth.ts), `lib/db.ts`, `lib/token.ts`,
+  `app/api/`, `tests/db/`, `tests/server/`.
+- A (guest): `app/(guest)/`, `components/guest/`.
+- B (staff): `app/staff/`, `components/staff/`, `lib/server/auth.ts`, `lib/supabase/`, `middleware.ts`.
+- Foundation (frozen after wave 1): `package.json`, configs, `app/layout.tsx`, `app/globals.css`,
+  `components/ui/`, `lib/types.ts`, `lib/pricing.ts`, `lib/validation.ts`, `lib/format.ts`.
+
+## Visual direction
+Linear/Stripe restraint with boutique hospitality: near-white background, white surfaces, subtle
+neutral borders, near-black primary button, restrained status colors, minimal shadow, Geist.
+No gradients, glass, hero sections, decoration, nested cards, or dashboard sidebar. Compact top
+navigation for staff. Touch targets at least 44px on guest screens. Capacity visuals describe
+authorized permits, never physical occupancy.
