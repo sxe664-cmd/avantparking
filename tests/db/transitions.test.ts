@@ -1,10 +1,33 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test as vitestTest } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startDatabase } from './harness';
 let db: Awaited<ReturnType<typeof startDatabase>>;
-beforeAll(async () => { db = await startDatabase(); }, 120000);
-afterAll(async () => { if (db) await db.stop(); }, 30000);
+let previousTest: Promise<void> | undefined;
+
+function test(name: string, run: () => Promise<void>) {
+  vitestTest(name, () => {
+    const result = run();
+    // Vitest can time out while the original test body is still writing to Postgres.
+    previousTest = result.then(() => undefined, () => undefined);
+    return result;
+  });
+}
+
+async function finishTogether<T>(operations: Promise<T>[]) {
+  try {
+    return await Promise.all(operations);
+  } finally {
+    await Promise.allSettled(operations);
+  }
+}
+
+beforeAll(async () => { db = await startDatabase(); });
+afterAll(async () => {
+  await previousTest;
+  if (db) await db.stop();
+});
 beforeEach(async () => {
+  await previousTest;
   await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
@@ -32,13 +55,14 @@ test('a competing hold cannot take the last space while a reservation is committ
   await db.pool.query('UPDATE settings SET capacity=1');
   const first = await db.pool.connect();
   const second = await db.pool.connect();
+  let competing: Promise<string> | undefined;
   try {
     const { rows: [{ pid }] } = await second.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await first.query('BEGIN');
     await reserve('FIRST', 'first@example.com', first);
 
     let finished = false;
-    const competing = reserve('SECOND', 'second@example.com', second).then(
+    competing = reserve('SECOND', 'second@example.com', second).then(
       () => { finished = true; return 'reserved'; },
       (error: Error) => { finished = true; return error.message; },
     );
@@ -57,6 +81,7 @@ test('a competing hold cannot take the last space while a reservation is committ
     expect((await db.pool.query('SELECT occupied_count() AS occupied')).rows[0].occupied).toBe(1);
   } finally {
     await first.query('ROLLBACK');
+    await competing;
     first.release();
     second.release();
   }
@@ -76,7 +101,7 @@ test('concurrent and repeated settlement activates once with one notice; mismatc
   const a = await reserve(); await session(a.order_id);
   await expect(settle(a.order_id,'wrong')).rejects.toThrow('settlement_mismatch');
   await expect(settle(a.order_id,undefined,301)).rejects.toThrow('settlement_mismatch');
-  const outcomes = await Promise.all(Array.from({length: 12}, () => settle(a.order_id)));
+  const outcomes = await finishTogether(Array.from({length: 12}, () => settle(a.order_id)));
   expect(outcomes.filter(x => x==='activated')).toHaveLength(1);
   expect(outcomes.filter(x => x==='already_settled')).toHaveLength(11);
   expect(await settle(a.order_id)).toBe('already_settled');
@@ -135,7 +160,7 @@ test('notifications dedupe, concurrent claims are disjoint, retries stop at five
   await db.pool.query("UPDATE permits SET ends_at=now()+interval '20 minutes' WHERE id=$1",[a.permit_id]);
   await db.pool.query('SELECT enqueue_due_notifications()'); await db.pool.query('SELECT enqueue_due_notifications()');
   expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(2);
-  const claims = await Promise.all([db.pool.query('SELECT * FROM claim_notifications(1)'),db.pool.query('SELECT * FROM claim_notifications(1)')]);
+  const claims = await finishTogether([db.pool.query('SELECT * FROM claim_notifications(1)'),db.pool.query('SELECT * FROM claim_notifications(1)')]);
   const ids = claims.flatMap(c => c.rows.map(r => r.id));
   expect(new Set(ids).size).toBe(2);
   expect((await db.pool.query('SELECT * FROM claim_notifications(10)')).rows).toHaveLength(0);

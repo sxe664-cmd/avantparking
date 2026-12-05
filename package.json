@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "db:setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup-supabase.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

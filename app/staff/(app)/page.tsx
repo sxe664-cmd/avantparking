@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { z } from "zod";
 import { NewPermit } from "@/components/staff/new-permit";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
-import { StaffStatus } from "@/components/staff/staff-status";
+import { StaffStatus, staffStatusLabel } from "@/components/staff/staff-status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -128,8 +128,8 @@ export default async function StaffDashboard({ searchParams }: {
                 <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
                 <Input key={q} name="q" aria-label="Search by plate, room, email or code" placeholder="Plate, room, email or code" defaultValue={q} maxLength={254} className="bg-background pl-9" />
               </div>
-              <select key={status} name="status" aria-label="Permit status" defaultValue={status} className="h-9 rounded-md border bg-background px-2 text-sm capitalize focus-visible:ring-2 focus-visible:ring-ring">
-                {statuses.map((value) => <option key={value} value={value}>{value === "all" ? "All statuses" : value[0].toUpperCase() + value.slice(1)}</option>)}
+              <select key={status} name="status" aria-label="Permit status" defaultValue={status} className="h-9 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                {statuses.map((value) => <option key={value} value={value}>{value === "all" ? "All statuses" : staffStatusLabel(value)}</option>)}
               </select>
               <Button type="submit" variant="outline" className="col-span-2">Apply filters</Button>
               {(q || status !== "all") && <Button asChild variant="ghost"><Link href="/staff">Clear</Link></Button>}

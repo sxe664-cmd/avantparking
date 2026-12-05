@@ -17,17 +17,18 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
       throw new AppError("configuration_error", "DATABASE_URL must be a PostgreSQL connection URL.");
     }
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
+    const ca = process.env.DATABASE_CA_CERT?.replaceAll("\\n", "\n").trim() || undefined;
     // Connection-string SSL options otherwise override the pool's SSL configuration.
     endpoint.searchParams.delete("sslmode");
     endpoint.searchParams.delete("ssl");
-    if (local) {
+    if (local || ca) {
       for (const name of ["sslcert", "sslkey", "sslrootcert", "sslnegotiation"]) {
         endpoint.searchParams.delete(name);
       }
     }
     pool = new Pool({
       connectionString: endpoint.toString(),
-      ssl: local ? false : { rejectUnauthorized: true },
+      ssl: local ? false : { rejectUnauthorized: true, ca },
       max: 3,
       allowExitOnIdle: true,
       types: {

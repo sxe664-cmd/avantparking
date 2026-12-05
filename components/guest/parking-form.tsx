@@ -25,7 +25,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     <fieldset disabled={pending} className="space-y-6 disabled:opacity-70">
       {!extension && <div className="grid grid-cols-2 gap-x-4 gap-y-5">{([
         ["room", "Room number", "text", "off"], ["plate", "License plate", "text", "off"],
-        ["make", "Vehicle make (optional)", "text", "off"], ["color", "Color (optional)", "text", "off"],
+        ["make", "Make (optional)", "text", "off"], ["color", "Color (optional)", "text", "off"],
         ["email", "Email address", "email", "email"],
       ] as const).map(([name, label, type, autoComplete]) => <div key={name} className={name === "email" ? "col-span-2" : ""}>
         <label htmlFor={name} className="mb-2 block text-sm font-medium">{label}</label>

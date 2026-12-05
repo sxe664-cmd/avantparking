@@ -223,7 +223,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
               <div key={notification.id} className="flex items-start justify-between gap-2 text-sm">
                 <div className="min-w-0">
                   <p className="capitalize">{notification.kind}</p>
-                  <p className="text-xs text-muted-foreground">{date(notification.sentAt ?? notification.createdAt)} · {notification.attempts} attempts</p>
+                  <p className="text-xs text-muted-foreground">{date(notification.sentAt ?? notification.createdAt)} · {notification.attempts} {notification.attempts === 1 ? "attempt" : "attempts"}</p>
                   {notification.lastError && <p className="text-xs break-words text-muted-foreground">{notification.lastError}</p>}
                 </div>
                 <StaffStatus status={notification.status} />

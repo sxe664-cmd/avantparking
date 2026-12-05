@@ -57,9 +57,9 @@ beforeAll(async () => {
     SELECT finish_refund(id,'pending','re_auto_pending') FROM refunds WHERE order_id=$1 AND staff_id IS NULL
   `, [cancelled.order_id]);
   automaticRefundAfterLinking = (await db.pool.query('SELECT id FROM ensure_auto_refund($1)', [cancelled.order_id])).rows[0].id;
-}, 120_000);
+});
 
-afterAll(async () => { if (db) await db.stop(); }, 30_000);
+afterAll(async () => { if (db) await db.stop(); });
 
 test('refunds a checkout paid after its quoted coverage has ended', () => {
   expect({ outcome, ...payment }).toEqual({

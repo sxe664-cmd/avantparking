@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { readFile, mkdir } from 'node:fs/promises';
 import { Pool } from 'pg';
 import jsQR from 'jsqr';
@@ -7,25 +7,77 @@ import { formatInTimeZone } from 'date-fns-tz';
 import { urls } from './local-stack';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
+function watchBrowserErrors(page: Page, errors: string[]) {
+  page.on('console', message => {
+    if (message.type() === 'error' || /hydrat|server.rendered/i.test(message.text())) {
+      errors.push(`${page.url()} [${message.type()}] ${message.text()}`);
+    }
+  });
+  page.on('pageerror', error => errors.push(`${page.url()} ${error.message}`));
+}
+
+const test = base.extend<{ browserErrors: void }>({
+  browserErrors: [async ({ context }, use) => {
+    const errors: string[] = [];
+    context.on('page', page => watchBrowserErrors(page, errors));
+    await use();
+    expect(errors, 'Browser errors and hydration warnings').toEqual([]);
+  }, { auto: true }],
+});
+
 let pool: Pool;
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
+  const errors: string[] = [];
+  watchBrowserErrors(page, errors);
   try {
     await page.goto(urls.app);
     await expect(page).toHaveTitle('Avant Parking');
+    await waitForHydration(page);
+    expect(errors, 'Browser errors and hydration warnings').toEqual([]);
   } finally { await page.close(); }
   pool = new Pool({ connectionString: JSON.parse(await readFile('artifacts/local-stack.json','utf8')).databaseUrl });
   await mkdir('artifacts/screenshots',{recursive:true});
 });
 test.afterAll(async () => { await pool?.end(); });
-async function capture(page: Page, name: string) { for (const size of sizes) { await page.setViewportSize(size); await page.screenshot({ path:`artifacts/screenshots/${name}-${size.width}.png`,fullPage:true }); } }
+async function waitForHydration(page: Page) {
+  // Next exposes this flag when the local server runs with __NEXT_TEST_MODE.
+  await page.waitForFunction(() => '__NEXT_HYDRATED' in window && window.__NEXT_HYDRATED === true);
+  await page.waitForLoadState('networkidle');
+}
+
+async function capture(page: Page, name: string, overlay = false) {
+  await waitForHydration(page);
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    if (overlay) {
+      await expect(async () => {
+        const box = await page.getByRole('dialog').boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.y).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(size.width);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(size.height);
+      }, `Dialog fits within ${size.width}×${size.height}`).toPass({ timeout: 5_000 });
+    }
+    await page.screenshot({ path:`artifacts/screenshots/${name}-${size.width}.png`, fullPage:true, animations:'disabled' });
+  }
+}
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
 async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
 test('purchase hourly, confirmation link, extension, overnight and responsive guest evidence',async({page})=>{
-  await page.goto('/'); await capture(page,'guest-hourly'); await page.getByRole('button',{name:'Overnight',exact:true}).click(); await capture(page,'guest-overnight');
+  await page.setViewportSize(sizes[0]);
+  await page.goto('/');
+  await capture(page,'guest-hourly');
+  await page.setViewportSize(sizes[0]);
+  const make = await page.getByLabel('Make (optional)', { exact:true }).boundingBox();
+  const color = await page.getByLabel('Color (optional)', { exact:true }).boundingBox();
+  expect(make?.y).toBeDefined();
+  expect(make?.y).toBe(color?.y);
+  await page.getByRole('button',{name:'Overnight',exact:true}).click(); await capture(page,'guest-overnight');
   await page.locator('form').evaluate(form=>form.setAttribute('novalidate',''));
   await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.getByRole('alert')).toBeVisible(); await capture(page,'guest-validation-overnight');
   await page.getByRole('button',{name:'Hourly',exact:true}).click(); await capture(page,'guest-validation-hourly');
@@ -40,7 +92,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await purchase(page,'E2ENIGHT',true); await pay(page); expect((await pool.query("select mode,status from permits where plate='E2ENIGHT'")).rows[0]).toEqual({mode:'overnight',status:'active'});
 });
 
-test('cancel and decline never activate; capacity full; tampered token 404',async({page})=>{
+test('cancel and decline never activate; capacity full; tampered token 404',async({page,request})=>{
   await purchase(page,'E2EUNPAID'); await page.getByRole('button',{name:'Decline',exact:true}).click(); await expect(page.getByRole('heading',{name:/card declined/})).toBeVisible();
   expect((await pool.query("select status from permits where plate='E2EUNPAID' order by created_at desc limit 1")).rows[0].status).toBe('pending');
   await page.getByRole('link',{name:'Try again'}).click(); await page.getByRole('button',{name:'Cancel',exact:true}).click(); await expect(page.getByText('Payment pending',{exact:true})).toBeVisible(); await capture(page,'pending');
@@ -48,7 +100,7 @@ test('cancel and decline never activate; capacity full; tampered token 404',asyn
   expect((await pool.query("select status from permits where plate='E2EUNPAID' order by created_at desc limit 1")).rows[0].status).toBe('void');
   const original=(await pool.query('select capacity from settings')).rows[0].capacity;
   try { await pool.query('update settings set capacity=1'); await page.goto('/'); await page.getByLabel('Room number').fill('103'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
-  const response=await page.goto('/p/11111111-1111-4111-8111-111111111111.tampered'); expect(response?.status()).toBe(404);
+  const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
 });
 
 test('staff authorization and visual login',async({page})=>{
@@ -59,17 +111,29 @@ test('staff authorization and visual login',async({page})=>{
 
 test('staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue',async({page})=>{
   page.on('dialog',dialog=>dialog.accept()); await login(page); await expect(page.getByRole('heading',{name:'Parking dashboard'})).toBeVisible(); await capture(page,'dashboard');
-  await page.getByLabel('Search by plate, room, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await expect(page.getByRole('dialog')).toBeVisible(); await capture(page,'detail-drawer');
+  await page.getByLabel('Search by plate, room, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
+  const detail = page.getByRole('dialog');
+  await expect(detail.getByText('Paid', { exact:true })).toHaveCount(2);
+  await expect(detail.getByText('Sent', { exact:true })).toHaveCount(2);
+  await expect(detail.getByText(/· 1 attempt$/)).toHaveCount(2);
   await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await page.getByLabel('License plate',{exact:true}).fill('E2EFIXED'); await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByText('Vehicle updated.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Extend permit',exact:true}).click(); const settings=(await pool.query('select timezone from settings')).rows[0]; await page.getByLabel(/New end time/).fill(formatInTimeZone(new Date(Date.now()+86400000*3),settings.timezone,"yyyy-MM-dd'T'HH:mm")); await page.getByLabel('Amount collected (USD)').fill('3.00'); await page.getByLabel('Note',{exact:true}).fill('E2E desk extension'); await page.getByRole('button',{name:'Extend permit',exact:true}).click(); await expect(page.getByText('Permit extended.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Refund',exact:true}).first().click(); await page.getByLabel('Refund amount (USD)').fill('1.00'); await page.getByLabel('Reason',{exact:true}).fill('E2E refund'); await page.getByRole('button',{name:'Refund payment',exact:true}).click(); await expect(page.getByText('Refund request recorded.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await page.getByLabel('Reason',{exact:true}).fill('E2E cancellation'); await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await expect(page.getByText('Permit cancelled.',{exact:true})).toBeVisible();
   const confirmation=(await emails()).find(e=>e.text.includes('E2EHOUR'))!; const link=confirmation.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; const guest=await page.context().newPage(); await guest.goto(link); await expect(guest.getByText('Cancelled',{exact:true})).toBeVisible(); await capture(guest,'cancelled'); await guest.close();
-  for(const [plate,source,amount] of [['E2EMANUAL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit'); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
+  for(const [plate,source,amount] of [['E2EMANUAL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
   // Hand calculation: hourly initial + hourly extension + overnight + desk extension $3 + manual $7 - refund $1.
   const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT') and o.method='stripe' and o.status='paid'")).rows;
   const expected=orders.reduce((sum,row)=>sum+row.amount_cents,0)+300+700-100;
   await page.goto('/staff'); await expect(page.getByLabel('Parking metrics')).toContainText(`$${(expected/100).toFixed(2)}`);
+  const statusFilter = page.getByLabel('Permit status');
+  await statusFilter.selectOption({ label:'Not paid' });
+  await page.getByRole('button', { name:'Apply filters' }).click();
+  await expect(page).toHaveURL(/status=void/);
+  const unpaidRow = page.getByRole('row').filter({ hasText:'E2EUNPAID' });
+  await expect(unpaidRow.getByText('Not paid', { exact:true })).toBeVisible();
+  await unpaidRow.getByRole('link').click();
+  await expect(page.getByRole('dialog').getByText('Not paid', { exact:true })).toHaveCount(2);
 });
 
 test('settings new rates preserve existing orders; QR download decodes and bytes remain stable; signage print',async({page})=>{
@@ -77,7 +141,7 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
   const downloadEvent=page.waitForEvent('download'); await page.getByRole('link',{name:'Download PNG'}).click(); const download=await downloadEvent; await download.saveAs('artifacts/guest-parking-qr.png');
   const before=await readFile('artifacts/guest-parking-qr.png'); const png=PNG.sync.read(before); expect(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data).toBe(`${urls.app}/`);
   const snapshot=(await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows;
-  await page.getByLabel('Hourly rate (USD)').fill('9.00'); await page.getByRole('button',{name:'Save settings',exact:true}).click(); await expect(page.getByRole('status')).toContainText('Settings saved.');
+  await page.getByLabel('Hourly rate (USD)').fill('9.00'); await page.getByRole('button',{name:'Save settings',exact:true}).click(); await expect(page.getByRole('status').filter({ hasText:'Settings saved.' })).toBeVisible();
   expect((await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows).toEqual(snapshot);
   await page.reload(); const href=await page.getByRole('link',{name:'Download PNG'}).getAttribute('href'); expect(Buffer.from(href!.split(',')[1],'base64')).toEqual(before);
   await page.goto('/'); await expect(page.locator('form')).toContainText('$9.00');

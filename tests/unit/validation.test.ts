@@ -14,6 +14,58 @@ const settings = {
   notifyExpiring: true, notifyExpired: true,
 };
 
+const schemaCases = [
+  ["registration", registrationSchema, registration],
+  ["extension", extensionSchema, { mode: "hourly", quantity: 2 }],
+  ["staff create", staffCreateSchema, { ...registration, source: "manual", amountCents: 100 }],
+  ["vehicle update", vehicleUpdateSchema, { plate: "AB123", make: "Ford", color: "Blue" }],
+  ["staff extend", staffExtendSchema, {
+    expectedEndsAt: "2027-03-14T15:00:00Z", newEndsAt: "2027-03-15T15:00:00Z", amountCents: 0, note: "Courtesy",
+  }],
+  ["cancel", cancelSchema, { reason: "Guest request" }],
+  ["refund", refundSchema, { amountCents: 100, reason: "Duplicate" }],
+  ["settings", settingsSchema, settings],
+] as const;
+
+describe("plain-English validation feedback", () => {
+  it.each(schemaCases)("covers empty and garbage input for %s", (_name, schema, valid) => {
+    const fields = { ...valid, ...("plate" in valid ? { make: "Ford", color: "Blue" } : {}) };
+    expect(schema.safeParse(fields).success).toBe(true);
+    for (const field of Object.keys(fields)) {
+      for (const value of [undefined, null, "", " ", "!".repeat(1100), {}, [], [0, NaN, "bad"], true, NaN, Infinity, -1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const result = schema.safeParse({ ...fields, [field]: value });
+        if (value === null || typeof value === "object" && !Array.isArray(value) || typeof value === "number" && Number.isNaN(value)) {
+          expect(result.success, `${_name}.${field}: rejects invalid types`).toBe(false);
+        }
+        if (result.success) continue;
+        const messages = result.error.issues.map((issue) => issue.message);
+        for (const message of messages) {
+          expect(message, `${_name}.${field}: ${String(value)}`).not.toMatch(/Too small|Too big|Invalid input|expected |received /);
+        }
+        const paths = result.error.issues.map((issue) => issue.path[0]);
+        expect(new Set(paths).size, `${_name}.${field}: one message per field`).toBe(paths.length);
+      }
+    }
+    for (const input of [{}, undefined, null, "", "garbage", [], NaN]) {
+      const result = schema.safeParse(input);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        for (const issue of result.error.issues) {
+          expect(issue.message).not.toMatch(/Too small|Too big|Invalid input|expected |received /);
+        }
+      }
+    }
+  });
+
+  it("shows only the required message for an empty normalized plate", () => {
+    const result = registrationSchema.safeParse({ ...registration, plate: " - " });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.flatten().fieldErrors.plate).toEqual(["Enter a license plate"]);
+    }
+  });
+});
+
 describe("registration and staff validation", () => {
   it("normalizes plates for registration and vehicle corrections", () => {
     expect(normalizePlate(" ab-12 3\t")).toBe("AB123");

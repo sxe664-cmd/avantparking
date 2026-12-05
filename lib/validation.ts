@@ -4,60 +4,85 @@ export function normalizePlate(plate: string): string {
   return plate.toUpperCase().replace(/[\s-]/g, "");
 }
 
-const cents = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const quantity = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const mode = z.enum(["hourly", "overnight"]);
-const plate = z.string().transform(normalizePlate).pipe(z.string().min(1).max(20).regex(/^[A-Z0-9]+$/, "Use letters and numbers only"));
-const optionalVehicleText = z.string().trim().max(80).optional();
-const reason = z.string().trim().min(1).max(1000);
+function wholeNumber(label: string, minimum = 0) {
+  return z.number({ error: `Enter ${label} as a number` })
+    .min(minimum, { error: `${label} must be ${minimum} or more`, abort: true })
+    .max(Number.MAX_SAFE_INTEGER, { error: `${label} is too large`, abort: true })
+    .int({ error: `Enter ${label} as a whole number` });
+}
+
+function text(label: string, maximum: number) {
+  return z.string({ error: `Enter ${label}` }).pipe(z.string().trim()
+    .min(1, { error: `Enter ${label}`, abort: true })
+    .max(maximum, { error: `Keep ${label} to ${maximum} characters or fewer`, abort: true }));
+}
+
+const cents = wholeNumber("the amount in cents");
+const quantity = wholeNumber("the duration", 1);
+const mode = z.enum(["hourly", "overnight"], { error: "Choose hourly or overnight parking" });
+const plate = z.string({ error: "Enter a license plate" }).transform(normalizePlate)
+  .pipe(text("a license plate", 20)).pipe(z.string().regex(/^[A-Z0-9]+$/, "Use letters and numbers only"));
+const vehicleText = (label: string) => z.string({ error: `Enter ${label} as text` }).pipe(z.string().trim()
+  .max(80, { error: `Keep ${label} to 80 characters or fewer`, abort: true })).optional();
+const reason = text("a reason", 1000);
+const dateTime = (label: string) => z.string({ error: `Enter ${label}` }).pipe(z.string()
+  .min(1, { error: `Enter ${label}`, abort: true })
+  .datetime({ offset: true, error: `Enter ${label} as a date and time with a time zone`, abort: true }));
+const durations = (label: string) => z.array(z.unknown(), { error: `Choose ${label} durations` })
+  .refine((values) => values.every((value) => quantity.safeParse(value).success), {
+    error: `Use positive whole numbers up to ${Number.MAX_SAFE_INTEGER} for ${label} durations`, abort: true,
+  }).pipe(z.array(quantity));
 
 export const registrationSchema = z.object({
-  room: z.string().trim().min(1).max(30),
+  room: text("a room number", 30),
   plate,
-  make: optionalVehicleText,
-  color: optionalVehicleText,
-  email: z.string().trim().email().max(254),
+  make: vehicleText("the vehicle make"),
+  color: vehicleText("the vehicle color"),
+  email: text("an email address", 254).pipe(z.string().email({ error: "Enter a valid email address", abort: true })),
   mode,
   quantity,
-});
+}, { error: "Complete the registration form" });
 
-export const extensionSchema = z.object({ quantity, mode });
+export const extensionSchema = z.object({ quantity, mode }, { error: "Choose parking and duration" });
 export const staffCreateSchema = registrationSchema.extend({
-  source: z.enum(["manual", "complimentary"]),
+  source: z.enum(["manual", "complimentary"], { error: "Choose manual or complimentary parking" }),
   amountCents: cents,
 }).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
   message: "Complimentary permits must have a zero amount", path: ["amountCents"],
 });
-export const vehicleUpdateSchema = z.object({ plate, make: optionalVehicleText, color: optionalVehicleText });
+export const vehicleUpdateSchema = z.object({ plate, make: vehicleText("the vehicle make"), color: vehicleText("the vehicle color") }, { error: "Enter the vehicle details" });
 export const staffExtendSchema = z.object({
-  newEndsAt: z.string().datetime({ offset: true }),
-  expectedEndsAt: z.string().datetime({ offset: true }),
+  newEndsAt: dateTime("the new end time"),
+  expectedEndsAt: dateTime("the current end time"),
   amountCents: cents,
-  note: reason,
-}).refine((value) => Date.parse(value.newEndsAt) > Date.parse(value.expectedEndsAt), {
+  note: text("an extension note", 1000),
+}, { error: "Complete the extension form" }).refine((value) => Date.parse(value.newEndsAt) > Date.parse(value.expectedEndsAt), {
   message: "New end time must be later than the current end time", path: ["newEndsAt"],
 });
-export const cancelSchema = z.object({ reason });
-export const refundSchema = z.object({ amountCents: cents.positive(), reason });
+export const cancelSchema = z.object({ reason }, { error: "Enter a cancellation reason" });
+export const refundSchema = z.object({ amountCents: wholeNumber("the refund in cents", 1), reason }, { error: "Enter a refund amount and reason" });
 
 export const settingsSchema = z.object({
-  propertyName: z.string().trim().min(1).max(160),
-  capacity: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  hourlyRateCents: cents,
-  nightlyRateCents: cents,
-  hourlyEnabled: z.boolean(),
-  overnightEnabled: z.boolean(),
-  hourlyDurations: z.array(quantity),
-  overnightDurations: z.array(quantity),
-  checkoutTime: z.string().regex(/^(?:0[6-9]|1\d|2[0-3]):[0-5]\d(?::00)?$/, "Checkout must be between 06:00 and 23:59"),
-  timezone: z.string().min(1).refine((value) => {
+  propertyName: text("a property name", 160),
+  capacity: wholeNumber("the capacity"),
+  hourlyRateCents: wholeNumber("the hourly rate in cents"),
+  nightlyRateCents: wholeNumber("the nightly rate in cents"),
+  hourlyEnabled: z.boolean({ error: "Choose whether hourly parking is enabled" }),
+  overnightEnabled: z.boolean({ error: "Choose whether overnight parking is enabled" }),
+  hourlyDurations: durations("hourly"),
+  overnightDurations: durations("overnight"),
+  checkoutTime: z.string({ error: "Enter a checkout time" }).pipe(z.string()
+    .min(1, { error: "Enter a checkout time", abort: true })
+    .regex(/^(?:0[6-9]|1\d|2[0-3]):[0-5]\d(?::00)?$/, "Use a checkout time between 06:00 and 23:59")),
+  timezone: z.string({ error: "Choose a time zone" }).pipe(z.string()
+    .min(1, { error: "Choose a time zone", abort: true }).refine((value) => {
     try { new Intl.DateTimeFormat("en-US", { timeZone: value }); return true; }
     catch { return false; }
-  }, "Invalid timezone"),
-  reminderMinutes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  notifyExpiring: z.boolean(),
-  notifyExpired: z.boolean(),
-}).superRefine((value, context) => {
+  }, "Choose a valid time zone, such as America/New_York")),
+  reminderMinutes: wholeNumber("the reminder minutes"),
+  notifyExpiring: z.boolean({ error: "Choose whether to send expiring reminders" }),
+  notifyExpired: z.boolean({ error: "Choose whether to send expired reminders" }),
+}, { error: "Complete the parking settings" }).superRefine((value, context) => {
   if (!value.hourlyEnabled && !value.overnightEnabled) {
     context.addIssue({ code: "custom", message: "Enable at least one parking mode", path: ["hourlyEnabled"] });
   }

@@ -1,5 +1,10 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+const databaseTests = [
+  "tests/db/**/*.test.ts",
+  "tests/server/{checkout,notifications,setup-supabase,staff}.test.ts",
+];
 
 export default defineConfig({
   resolve: {
@@ -9,6 +14,22 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/**/*.test.ts"],
+    projects: [
+      {
+        test: {
+          name: "default",
+          include: ["tests/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, ...databaseTests],
+        },
+      },
+      {
+        test: {
+          name: "database",
+          include: databaseTests,
+          testTimeout: 30_000,
+          hookTimeout: 120_000,
+        },
+      },
+    ],
   },
 });
