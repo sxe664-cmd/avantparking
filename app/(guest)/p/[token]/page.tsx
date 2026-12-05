@@ -41,7 +41,7 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
   const refundComplete = refundOrders.every((order) => order.refundedCents >= order.amountCents);
   const paid = permit.orders.filter((order) => order.status === "paid").reduce((sum, order) => sum + order.amountCents, 0);
   const labels = { active: "Active", expiring: "Expiring soon", expired: "Expired", pending: "Payment pending", released: "Payment not completed", cancelled: "Cancelled", refund_due: refundFailed ? "Refund failed" : refundInProgress ? "Refund in progress" : "Refund needs attention", refunded: "Refunded" };
-  return <GuestShell propertyName={settings.propertyName}>
+  return <GuestShell>
     <div className="mb-6 flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">Your parking permit</h1><Badge variant="outline" className={`px-3 py-1 ${active ? state === "expiring" ? "border-amber-200 bg-amber-50 text-warning" : "border-green-200 bg-green-50 text-success" : ""}`}>{labels[state]}</Badge></div>
     <section className="rounded-xl border bg-white p-6 sm:p-7">
       <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Permit {permit.code}</p><p className="mt-4 break-all text-4xl font-semibold tracking-tight">{permit.plate}</p>

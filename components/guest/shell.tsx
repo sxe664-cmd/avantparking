@@ -3,15 +3,14 @@ import Image from "next/image";
 import Link from "next/link";
 import avantStayLogo from "./avantstay-logo.png";
 
-export function GuestShell({ propertyName = "Guest parking", children }: { propertyName?: string; children: ReactNode }) {
+export function GuestShell({ children }: { children: ReactNode }) {
   return <div className="min-h-dvh bg-background">
     <header className="border-b bg-white">
       <div className="mx-auto flex min-h-16 max-w-xl items-center justify-between gap-3 px-5 py-2">
-        <Link href="/" className="inline-flex min-h-11 min-w-0 items-center gap-3 text-sm font-semibold tracking-tight">
-          <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 shrink-0 sm:w-20" />
-          <span className="min-w-0 wrap-break-word">{propertyName}</span>
+        <Link href="/" className="inline-flex min-h-11 items-center">
+          <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 sm:w-20" />
         </Link>
-        <span className="shrink-0 text-right text-xs text-muted-foreground">Guest parking <span className="hidden sm:inline">· </span><span className="block sm:inline">Test mode</span></span>
+        <span className="text-xs text-muted-foreground">Guest parking</span>
       </div>
     </header>
     <main className="mx-auto max-w-xl px-5 py-8 sm:py-12">{children}</main>

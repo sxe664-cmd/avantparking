@@ -42,7 +42,7 @@ export function DurationDial({ quantity, maxMinutes, disabled, onChange }: {
 
   return <div className="grid justify-items-center gap-2">
     <div
-      className="relative aspect-square w-full max-w-60 cursor-grab touch-none select-none rounded-full text-[#062746] active:cursor-grabbing has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-sky-800 has-[:focus-visible]:ring-offset-2 aria-disabled:cursor-default"
+      className="relative aspect-square w-full max-w-60 cursor-grab touch-none select-none rounded-full text-[#02254a] active:cursor-grabbing aria-disabled:cursor-default"
       aria-disabled={disabled || undefined}
       onPointerDown={(event) => {
         if (disabled || !event.isPrimary || event.button !== 0) return;
@@ -75,7 +75,7 @@ export function DurationDial({ quantity, maxMinutes, disabled, onChange }: {
       }}
       onLostPointerCapture={() => { drag.current = null; }}
     >
-      <input ref={range} type="range" className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+      <input ref={range} type="range" className="peer pointer-events-none absolute inset-0 h-full w-full opacity-0"
         aria-label="Parking duration" aria-valuetext={label} aria-describedby={hintId}
         min={HOURLY_MIN_MINUTES} max={maxMinutes} step={HOURLY_STEP_MINUTES} value={quantity} disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />
@@ -96,7 +96,7 @@ export function DurationDial({ quantity, maxMinutes, disabled, onChange }: {
           <circle cx="120" cy="14" r="9" fill="currentColor" stroke="white" strokeWidth="2" />
         </g>
       </svg>
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-content-center text-center">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-content-center text-center peer-focus-visible:[&>span:first-child]:underline peer-focus-visible:[&>span:first-child]:underline-offset-4">
         <span className="text-4xl font-semibold tracking-tight tabular-nums">{Math.floor(quantity / 60)}h{quantity % 60 > 0 && ` ${quantity % 60}m`}</span>
         <span className="mt-1 text-xs text-muted-foreground">Parking time</span>
       </div>

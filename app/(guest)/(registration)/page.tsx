@@ -8,5 +8,5 @@ export const dynamic = "force-dynamic";
 export default async function RegistrationPage() {
   const settings = await getSettings().catch(() => null);
   if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell><Unavailable /></GuestShell>;
-  return <GuestShell propertyName={settings.propertyName}><div className="mb-7"><h1 className="text-2xl font-semibold tracking-tight">Register your parking</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">Enter your vehicle details and choose how long you need.</p></div><section className="rounded-xl border bg-white p-5 sm:p-7"><ParkingForm settings={settings} initialNow={new Date().toISOString()} /></section></GuestShell>;
+  return <GuestShell><div className="mb-7"><h1 className="text-2xl font-semibold tracking-tight">Register your parking</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">Enter your vehicle details and choose how long you need.</p></div><section className="rounded-xl border bg-white p-5 sm:p-7"><ParkingForm settings={settings} initialNow={new Date().toISOString()} /></section></GuestShell>;
 }

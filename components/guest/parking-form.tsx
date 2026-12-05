@@ -6,10 +6,11 @@ import { Input } from "@/components/ui/input";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
-import { PLATE_MAX, PLATE_MIN } from "@/lib/validation";
 import { DurationDial } from "./duration-dial";
 import type { CheckoutResult } from "./quote-confirmation";
 import { extendAction, registerAction } from "@/app/(guest)/actions";
+
+const selectedButton = "aria-pressed:bg-[#02254a] aria-pressed:hover:bg-[#02254a]/90";
 
 export function ParkingForm({ settings, initialNow, extension }: { settings: Settings; initialNow: string; extension?: { token: string; endsAt: string } }) {
   const [mode, setMode] = useState<ParkingMode>(settings.hourlyEnabled ? "hourly" : "overnight");
@@ -36,11 +37,10 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
         ["email", "Email address", "email", "email"],
       ] as const).map(([name, label, type, autoComplete]) => <div key={name} className={name === "email" ? "col-span-2" : ""}>
         <label htmlFor={name} className="mb-2 block text-sm font-medium">{label}</label>
-        <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name === "room" || name === "plate" || name === "email"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={[name === "plate" && "plate-hint", errors?.[name] && `${name}-error`].filter(Boolean).join(" ") || undefined} />
-        {name === "plate" && <p id="plate-hint" className="mt-1 text-sm text-muted-foreground">{PLATE_MIN} to {PLATE_MAX} letters and numbers</p>}
+        <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name === "room" || name === "plate" || name === "email"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
         {errors?.[name] && <p id={`${name}-error`} className="mt-1 text-sm text-destructive">{errors[name]?.join(". ")}</p>}
       </div>)}</div>}
-      <fieldset><legend className="mb-3 text-sm font-medium">Parking type</legend><div className="flex gap-2 rounded-lg bg-muted p-1">{(["hourly", "overnight"] as const).filter((value) => value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled).map((value) => <Button key={value} type="button" variant={value === mode ? "default" : "ghost"} className="h-11 flex-1" aria-pressed={value === mode} onClick={() => {
+      <fieldset><legend className="mb-3 text-sm font-medium">Parking type</legend><div className="flex gap-2 rounded-lg bg-muted p-1">{(["hourly", "overnight"] as const).filter((value) => value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled).map((value) => <Button key={value} type="button" variant={value === mode ? "default" : "ghost"} className={`h-11 flex-1 ${selectedButton}`} aria-pressed={value === mode} onClick={() => {
         if (value === mode) return;
         setMode(value);
         setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
@@ -50,7 +50,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
         {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={Math.max(...settings.hourlyDurations) * 60} disabled={pending} onChange={setQuantity} /> :
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {settings.overnightDurations.map((value) => <Button key={value} type="button" variant={value === quantity ? "default" : "outline"}
-              className="h-12" aria-pressed={value === quantity} onClick={() => setQuantity(value)}>{formatDuration(value, mode)}</Button>)}
+              className={`h-12 ${selectedButton}`} aria-pressed={value === quantity} onClick={() => setQuantity(value)}>{formatDuration(value, mode)}</Button>)}
           </div>}
         <input type="hidden" name="quantity" value={quantity} />
         {errors?.quantity && <p className="mt-2 text-sm text-destructive">{errors.quantity.join(". ")}</p>}
@@ -60,6 +60,5 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     {!state.ok && <p role="alert" className="rounded-lg border border-destructive/20 bg-red-50 p-4 text-sm leading-6 text-destructive">{state.error}</p>}
     {expired && <p role="alert" className="text-sm text-destructive">Your permit has expired. Please register again for parking.</p>}
     <Button type="submit" className="h-13 w-full text-base" disabled={pending || !preview || Boolean(expired)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
-    <p className="text-center text-xs leading-5 text-muted-foreground">Secure payment on Stripe. This is test mode; no real payment is collected.<br />Your parking is confirmed after payment.</p>
   </form>;
 }
