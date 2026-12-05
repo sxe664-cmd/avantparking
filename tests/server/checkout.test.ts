@@ -136,7 +136,7 @@ beforeEach(async () => {
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
-  await db.pool.query("UPDATE settings SET capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
+  await db.pool.query("UPDATE settings SET property_name='Avant Parking',capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
 });
 
 async function open(plate: string = registration.plate) {
@@ -201,7 +201,9 @@ describe("synthetic checkout against embedded Postgres", () => {
   it("activates once and sends one confirmation on duplicate delivery", async () => {
     const { session, token } = await open();
     expect(session.form.get("allowed_payment_method_types[0]")).toBe("card");
+    expect(session.form.get("wallet_options[link][display]")).toBe("never");
     expect(session.form.get("client_reference_id")).toBe(session.metadata.order_id);
+    expect(session.form.get("line_items[0][price_data][product_data][name]")).toBe("Avant Parking");
     expect(session.form.get("line_items[0][price_data][product_data][description]")).toMatch(/^Valid until /);
     expect((await resumeCheckout(token)).url).toBe(session.url);
     expect(await getPermitByToken(token.slice(0, -1) + (token.endsWith("A") ? "B" : "A"))).toBeNull();
@@ -214,6 +216,15 @@ describe("synthetic checkout against embedded Postgres", () => {
     const key = "confirmation:" + session.metadata.order_id;
     expect((await db.pool.query("SELECT dedupe_key FROM notifications")).rows).toEqual([{ dedupe_key: key }]);
     expect(smtp.messages.map((message) => message.subject)).toEqual(["Parking confirmed"]);
+  });
+
+  it.each([
+    ["Avant pArKiNg", "Avant pArKiNg"],
+    ["Avant Hotel", "Avant Hotel parking"],
+  ])("names the Checkout line item for %s", async (propertyName, expectedName) => {
+    await db.pool.query("UPDATE settings SET property_name=$1", [propertyName]);
+    const { session } = await open();
+    expect(session.form.get("line_items[0][price_data][product_data][name]")).toBe(expectedName);
   });
 
   it("never activates an unpaid session", async () => {
@@ -383,6 +394,8 @@ describe("synthetic checkout against embedded Postgres", () => {
       .toMatchObject({ hourlyRateCents: 475, checkoutTime: "11:00", overnightDurations: [] });
     const result = await startExtension(token, 1, "hourly");
     const extension = [...sessions.values()].find((item) => item.url === result.url)!;
+    expect(extension.form.get("wallet_options[link][display]")).toBe("never");
+    expect(extension.form.get("line_items[0][price_data][product_data][name]")).toBe("Avant Parking");
     expect(extension.amount_total).toBe(475);
     markPaid(extension);
     expect((await deliver(extension)).status).toBe(200);

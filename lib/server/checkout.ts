@@ -76,6 +76,7 @@ async function openCheckout(
     session = await stripe.checkout.sessions.create({
       mode: "payment",
       allowed_payment_method_types: ["card"],
+      wallet_options: { link: { display: "never" } },
       adaptive_pricing: { enabled: false },
       customer_email: permit.email,
       client_reference_id: orderId,
@@ -89,7 +90,7 @@ async function openCheckout(
           currency: "usd",
           unit_amount: priced.amountCents,
           product_data: {
-            name: settings.propertyName + " parking",
+            name: /\bparking\s*$/i.test(settings.propertyName) ? settings.propertyName : settings.propertyName + " parking",
             description: "Valid until " + formatDateTime(priced.endsAt, settings.timezone),
           },
         },
