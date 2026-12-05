@@ -1,8 +1,18 @@
 import "server-only";
+import { after } from "next/server";
 import { query } from "../db";
 import type { Notification, Permit } from "../types";
 import { sendPermitEmail } from "./email";
 import { getSettings } from "./settings";
+
+export async function scheduleNotifications(): Promise<void> {
+  const run = () => runNotificationJob().catch((error) => console.error("Could not run the parking notification job", error));
+  try {
+    after(run);
+  } catch {
+    await run();
+  }
+}
 
 export async function runNotificationJob(): Promise<void> {
   await query("SELECT enqueue_due_notifications()", []);

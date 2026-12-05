@@ -202,3 +202,49 @@ test('all tables have RLS, no policies, and transition functions are invokers wi
   expect(functions).toHaveLength(15);
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
+
+test('manual and complimentary creation enqueue one confirmation for their paid offline order', async () => {
+  await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
+  for (const [source, amount] of [['manual', 300], ['complimentary', 0]] as const) {
+    const { rows: [{ id }] } = await db.pool.query(`SELECT create_staff_permit('101','DESK','Ford','Blue','guest@example.com','hourly',$1,1,$2,now(),now()+interval '1 hour',$2,'00000000-0000-0000-0000-000000000001') AS id`, [source, amount]);
+    const orders = (await db.pool.query('SELECT * FROM orders WHERE permit_id=$1', [id])).rows;
+    expect(orders).toHaveLength(1);
+    expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', amount_cents: amount });
+    expect((await db.pool.query('SELECT kind,dedupe_key,status FROM notifications WHERE permit_id=$1', [id])).rows)
+      .toEqual([{ kind: 'confirmation', dedupe_key: `confirmation:${orders[0].id}`, status: 'pending' }]);
+  }
+});
+
+test('staff paid and free extensions enqueue distinct notices; stale retries add nothing', async () => {
+  await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  for (const amount of [300, 0, 0]) {
+    const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at as Date;
+    const next = new Date(base.getTime() + 3600000);
+    await db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','desk')", [a.permit_id, next, base, amount]);
+    await expect(db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','retry')", [a.permit_id, new Date(next.getTime() + 3600000), base, amount])).rejects.toThrow('stale_quote');
+  }
+  const orders = (await db.pool.query("SELECT * FROM orders WHERE permit_id=$1 AND kind='extension'", [a.permit_id])).rows;
+  expect(orders).toHaveLength(1);
+  expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', amount_cents: 300 });
+  const notices = (await db.pool.query("SELECT kind,dedupe_key,status FROM notifications WHERE permit_id=$1 AND kind='extension' ORDER BY created_at", [a.permit_id])).rows;
+  expect(notices).toHaveLength(3);
+  expect(notices[0]).toEqual({ kind: 'extension', dedupe_key: `extension:${orders[0].id}`, status: 'pending' });
+  const ends = orders[0].new_ends_at.getTime();
+  expect(notices.slice(1).map(n => n.dedupe_key)).toEqual([1, 2].map(hours => `extension:staff:${a.permit_id}:${((ends + hours * 3600000) / 1000).toFixed(6)}`));
+});
+
+test('staff changes and notices roll back together if the audit insert fails', async () => {
+  await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at as Date;
+  await db.pool.query('ALTER TABLE audit_events ADD CONSTRAINT reject_audit CHECK (false) NOT VALID');
+  try {
+    await expect(db.pool.query(`SELECT create_staff_permit('101','FAIL','Ford','Blue','guest@example.com','hourly','manual',1,300,now(),now()+interval '1 hour',300,'00000000-0000-0000-0000-000000000001')`)).rejects.toThrow('reject_audit');
+    for (const amount of [0, 300]) {
+      await expect(db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','desk')", [a.permit_id, new Date(base.getTime() + 3600000), base, amount])).rejects.toThrow('reject_audit');
+    }
+    expect((await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at).toEqual(base);
+    for (const table of ['permits', 'orders', 'notifications']) expect((await db.pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n).toBe(1);
+  } finally { await db.pool.query('ALTER TABLE audit_events DROP CONSTRAINT reject_audit'); }
+});

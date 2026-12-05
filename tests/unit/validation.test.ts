@@ -102,6 +102,19 @@ describe("registration and staff validation", () => {
 });
 
 describe("settings validation", () => {
+  it.each([
+    { hourlyRateCents: 49 }, { nightlyRateCents: 0 },
+    { hourlyRateCents: 24, hourlyDurations: [3, 2] },
+  ])("rejects enabled stays below the card minimum %j", (change) => {
+    const result = settingsSchema.safeParse({ ...settings, ...change });
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.some((issue) => issue.message.includes("at least $0.50"))).toBe(true);
+  });
+  it("accepts exactly 50 cents for the shortest duration and ignores disabled rates", () => {
+    expect(settingsSchema.safeParse({ ...settings, hourlyRateCents: 25, hourlyDurations: [3, 2], nightlyRateCents: 50 }).success).toBe(true);
+    expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyRateCents: 0 }).success).toBe(true);
+    expect(settingsSchema.safeParse({ ...settings, overnightEnabled: false, nightlyRateCents: 0 }).success).toBe(true);
+  });
   it("accepts valid settings and the UTC timezone", () => {
     expect(settingsSchema.safeParse(settings).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, timezone: "UTC" }).success).toBe(true);

@@ -74,8 +74,11 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 - `void_order(order_id)`: pending -> void; initial order also voids a still-pending permit.
 - `create_staff_permit(fields, source manual|complimentary, ..., amount_cents, staff_id)`:
   capacity checked, active immediately, paid `offline` order (amount 0 for complimentary), audit.
+  Enqueues `confirmation:{order_id}` in the same transaction.
 - `staff_extend(permit_id, new_ends_at, expected_ends_at, amount_cents, staff_id, note)`: audit;
   amount > 0 records a paid offline order. Capacity checked if the permit had expired.
+  Enqueues `extension:{order_id}`, or `extension:staff:{permit_id}:{epoch new ends_at}`
+  when amount is zero and no order exists, in the same transaction.
 - `cancel_permit(permit_id, reason, staff_id)`: audit; idempotent.
 - `request_refund(order_id, amount_cents, reason, staff_id)` -> refund_id; locks order; raises
   `over_refund` if pending+succeeded+new > order amount. `ensure_auto_refund(order_id)` resumes
@@ -106,7 +109,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   the return page, which first verifies the permit token and checks that the stored session
   belongs to one of the permit’s orders.
 - Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
-  `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.updated`,
+  `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
   `refund.failed`, and `charge.refund.updated` (reconcile the local staff or automatic refund).
   Non-2xx on processing errors.
 - Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".

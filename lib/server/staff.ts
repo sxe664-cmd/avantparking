@@ -4,7 +4,7 @@ import { quote } from "../pricing";
 import type { AuditEvent, Dashboard, Notification, Order, PaymentRecord, Permit, PermitDetail, PermitListFilters, PermitListItem, Refund, StaffCreateInput, StaffExtendInput, VehicleUpdateInput } from "../types";
 import { cancelSchema, normalizePlate, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "../validation";
 import { AppError } from "./errors";
-import { recordStripeRefund } from "./refunds";
+import { submitStripeRefund } from "./refunds";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
@@ -89,18 +89,11 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   if (stripe && !order.stripePaymentIntentId) throw new AppError("payment_unavailable", "Payment reference missing.");
   const [requested] = await db<{ id: string }>("SELECT request_refund($1,$2,$3,$4) AS id", [orderId,v.amountCents,v.reason,staffId]);
   if (stripe) {
-    let refund;
     try {
-      refund = await stripe.refunds.create({
-        payment_intent: order.stripePaymentIntentId!, amount: v.amountCents, metadata: { parking_refund_id: requested.id },
-      }, { idempotencyKey: requested.id });
-    } catch (error) {
-      // Network/5xx errors can mean a refund already exists; preserve its reserved amount.
-      const failure = error as { type?: string; statusCode?: number };
-      if (failure.type === "StripeInvalidRequestError" && failure.statusCode && failure.statusCode < 500) await db("SELECT finish_refund($1,'failed',NULL)", [requested.id]);
+      await submitStripeRefund(stripe, { id: requested.id, amountCents: v.amountCents, staffId }, order.stripePaymentIntentId!);
+    } catch {
       throw new AppError("refund_pending", "Refund could not be confirmed. Check its status before retrying.");
     }
-    await recordStripeRefund(requested.id, refund);
   } else {
     await db("SELECT finish_refund($1,$2,$3)", [requested.id, "succeeded", null]);
   }

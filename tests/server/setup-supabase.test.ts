@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { startDatabase } from '../db/harness';
 import { applyMigrations, connectionOptions, provision } from '../../scripts/setup-supabase';
 
@@ -43,20 +47,53 @@ test('a failed migration rolls back both its changes and tracking row and can be
   } finally { client.release(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test('missing staff configuration fails only after migrations have committed', async () => {
+  const client = await db.pool.connect();
+  try {
+    await client.query("DELETE FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'");
+    await expect(provision(client, {}, () => {})).rejects.toThrow('staff allow-list is empty. Set STAFF_EMAIL');
+    expect((await client.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
+    expect((await client.query('SELECT * FROM staff')).rows).toHaveLength(0);
+  } finally { client.release(); }
+});
+
 test('staff provisioning converges and a missing user gets exact dashboard instructions', async () => {
   const client = await db.pool.connect();
   const messages: string[] = [];
   try {
     await client.query('CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email text);');
     const env = { STAFF_EMAIL: 'staff@example.com' };
-    await provision(client, env, message => messages.push(message));
-    expect(messages.join('\n')).toContain('Authentication > Users > Add user');
-    expect(messages.join('\n')).toContain('disable Allow new users to sign up');
+    await expect(provision(client, env, message => messages.push(message))).rejects.toThrow('Authentication > Users > Add user');
+    expect(messages).not.toContain('Database setup complete.');
+    expect((await client.query('SELECT * FROM staff')).rows).toHaveLength(0);
     await client.query("INSERT INTO auth.users VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
     await provision(client, env, () => {});
     await provision(client, env, () => {});
     expect((await client.query('SELECT email FROM staff')).rows).toEqual([{ email: 'staff@example.com' }]);
+    await expect(provision(client, {}, () => {})).resolves.toBeUndefined();
+    await expect(provision(client, { STAFF_EMAIL: 'missing@example.com' }, () => {})).rejects.toThrow('no matching Auth user');
   } finally { client.release(); }
+});
+
+test('CLI exits nonzero with staff instructions and never reports setup complete', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'parking-setup-cli-'));
+  try {
+    await cp(join(process.cwd(), 'supabase'), join(directory, 'supabase'), { recursive: true });
+    await db.pool.query('DELETE FROM staff');
+    const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+    for (const [email, message] of [['', 'staff allow-list is empty'], ['missing@example.com', 'no matching Auth user']]) {
+      await expect(promisify(execFile)(process.execPath, ['--require', join(process.cwd(), 'scripts/local-runtime.cjs'), '--import', loader, join(process.cwd(), 'scripts/setup-supabase.ts')], {
+        cwd: directory,
+        windowsHide: true,
+        env: { ...process.env, STAFF_EMAIL: email, DATABASE_URL_DIRECT: `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres` },
+      })).rejects.toMatchObject({
+        code: 1,
+        stdout: expect.not.stringContaining('Database setup complete.'),
+        stderr: expect.stringContaining(message),
+      });
+    }
+    expect((await db.pool.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('direct URL takes precedence and remote TLS verifies the supplied CA despite URL SSL flags', () => {

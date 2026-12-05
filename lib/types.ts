@@ -112,7 +112,7 @@ export interface Notification {
 }
 
 export interface GuestPermit extends Permit {
-  orders: (Order & { refundedCents: number })[];
+  orders: (Order & { refundedCents: number; refundState?: "none" | RefundStatus })[];
 }
 
 export interface Dashboard {

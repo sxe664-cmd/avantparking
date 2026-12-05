@@ -12,7 +12,8 @@ export function getStripe(): Stripe {
   if (stripe) return stripe;
 
   const base = process.env.STRIPE_API_BASE;
-  if (!base) return (stripe = new Stripe(key));
+  const timeouts = { timeout: 5_000, maxNetworkRetries: 0 };
+  if (!base) return (stripe = new Stripe(key, timeouts));
   if (!URL.canParse(base)) {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
@@ -22,6 +23,7 @@ export function getStripe(): Stripe {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
   return (stripe = new Stripe(key, {
+    ...timeouts,
     host: url.hostname,
     port: url.port,
     protocol: url.protocol === "http:" ? "http" : "https",

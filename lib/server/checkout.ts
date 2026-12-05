@@ -1,14 +1,14 @@
 ﻿import "server-only";
 import type Stripe from "stripe";
 import { query } from "../db";
-import { recordStripeRefund } from "./refunds";
+import { refundLatePayment } from "./refunds";
 import { formatDateTime } from "../format";
 import { quote } from "../pricing";
 import { createPermitToken, verifyPermitToken } from "../token";
-import type { GuestPermit, Order, ParkingMode, Permit, Quote, Refund, RegistrationInput, Settings, SettlementOutcome } from "../types";
+import type { GuestPermit, Order, ParkingMode, Permit, Quote, RegistrationInput, Settings, SettlementOutcome } from "../types";
 import { extensionSchema, registrationSchema } from "../validation";
 import { AppError } from "./errors";
-import { runNotificationJob } from "./notifications";
+import { scheduleNotifications } from "./notifications";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
@@ -141,9 +141,17 @@ export async function getPermitByToken(token: string): Promise<GuestPermit | nul
   const permit = await findPermit(token);
   if (!permit) return null;
   const orders = await query<GuestPermit["orders"][number]>(`
-    SELECT o.*, (SELECT coalesce(sum(r.amount_cents),0)::int FROM refunds r
-      WHERE r.order_id=o.id AND r.status='succeeded') AS refunded_cents
-    FROM orders o WHERE o.permit_id=$1 ORDER BY o.created_at DESC, o.id
+    SELECT o.*,r.refunded_cents,CASE
+      WHEN r.pending THEN 'pending'
+      WHEN r.refunded_cents>0 AND r.refunded_cents>=o.amount_cents THEN 'succeeded'
+      WHEN r.failed THEN 'failed'
+      WHEN o.status<>'refund_due' AND r.refunded_cents>0 THEN 'succeeded'
+      ELSE 'none' END AS refund_state
+    FROM orders o CROSS JOIN LATERAL (
+      SELECT coalesce(sum(amount_cents) FILTER (WHERE status='succeeded'),0)::int AS refunded_cents,
+        bool_or(status='pending') AS pending,bool_or(status='failed') AS failed
+      FROM refunds WHERE order_id=o.id
+    ) r WHERE o.permit_id=$1 ORDER BY o.created_at DESC,o.id
   `, [permit.id]);
   return { ...permit, orders };
 }
@@ -168,19 +176,6 @@ export async function startExtension(token: string, quantity: number, mode: Park
   return openCheckout(stripe, origin, reservation, permit, settings, priced, expiresAt);
 }
 
-async function refundLatePayment(stripe: Stripe, orderId: string, paymentIntentId: string): Promise<void> {
-  const [refund] = await query<Refund & { stripeIdempotencyKey: string | null }>(
-    "SELECT * FROM ensure_auto_refund($1) WHERE id IS NOT NULL", [orderId],
-  );
-  if (!refund || refund.stripeRefundId) return;
-
-  const result = await stripe.refunds.create({
-    payment_intent: paymentIntentId, amount: refund.amountCents,
-    metadata: refund.stripeIdempotencyKey ? undefined : { parking_refund_id: refund.id },
-  }, { idempotencyKey: refund.stripeIdempotencyKey ?? "auto-refund:" + refund.id });
-  await recordStripeRefund(refund.id, result);
-}
-
 async function settle(stripe: Stripe, session: Stripe.Checkout.Session): Promise<SettlementOutcome> {
   if (session.payment_status !== "paid") throw new AppError("payment_unpaid", "Payment has not completed.");
   const orderId = session.metadata?.order_id;
@@ -194,7 +189,7 @@ async function settle(stripe: Stripe, session: Stripe.Checkout.Session): Promise
     [orderId, session.id, paymentIntentId, session.amount_total],
   );
   if (outcome === "refund_due") await refundLatePayment(stripe, orderId, paymentIntentId);
-  await runNotificationJob().catch((error) => console.error("Could not run the parking notification job", error));
+  await scheduleNotifications();
   return outcome;
 }
 

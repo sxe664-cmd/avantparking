@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { quote } from "@/lib/pricing";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
-import type { ActionResult, ParkingMode, Quote, Settings } from "@/lib/types";
+import type { ParkingMode, Quote, Settings } from "@/lib/types";
+import type { CheckoutResult } from "./quote-confirmation";
 import { extendAction, registerAction } from "@/app/(guest)/actions";
 
 export function ParkingForm({ settings, initialNow, extension }: { settings: Settings; initialNow: string; extension?: { token: string; endsAt: string } }) {
@@ -13,15 +14,19 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const [quantity, setQuantity] = useState((settings.hourlyEnabled ? settings.hourlyDurations : settings.overnightDurations)[0] ?? 0);
   const [now, setNow] = useState(initialNow);
   const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "" });
-  const [state, action, pending] = useActionState<ActionResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
+  const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
   useEffect(() => { const timer = setInterval(() => setNow(new Date().toISOString()), 60_000); return () => clearInterval(timer); }, []);
   const durations = mode === "hourly" ? settings.hourlyDurations : settings.overnightDurations;
   let preview: Quote | null = null;
   try { preview = quote(settings, mode, quantity, extension?.endsAt ?? now); } catch { /* Invalid settings must never look like a free permit. */ }
+  const confirming = state.updatedQuote && state.mode === mode && state.quantity === quantity;
+  if (confirming) preview = state.updatedQuote ?? preview;
   const errors = !state.ok ? state.fieldErrors : undefined;
   const expired = extension && Date.parse(extension.endsAt) <= Date.parse(now);
 
   return <form action={action} className="space-y-6">
+    <input type="hidden" name="endsAt" value={preview?.endsAt ?? ""} />
+    <input type="hidden" name="amountCents" value={preview?.amountCents ?? ""} />
     <fieldset disabled={pending} className="space-y-6 disabled:opacity-70">
       {!extension && <div className="grid grid-cols-2 gap-x-4 gap-y-5">{([
         ["room", "Room number", "text", "off"], ["plate", "License plate", "text", "off"],
@@ -38,7 +43,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     <div aria-live="polite" className="border-y py-5">{preview ? <><div className="flex items-center justify-between"><span className="text-sm text-muted-foreground">{extension ? "Extension total" : "Total"}</span><strong className="text-2xl tracking-tight">{formatMoney(preview.amountCents)}</strong></div><p className="mt-3 text-sm leading-6"><span className="text-muted-foreground">{extension ? "New valid until" : "Valid until"}</span><br /><strong className="font-medium">{formatDateTime(preview.endsAt, settings.timezone)}</strong></p></> : <p className="text-sm text-destructive">Parking rates are unavailable. Please contact the front desk.</p>}</div>
     {!state.ok && <p role="alert" className="rounded-lg border border-destructive/20 bg-red-50 p-4 text-sm leading-6 text-destructive">{state.error}</p>}
     {expired && <p role="alert" className="text-sm text-destructive">Your permit has expired. Please register again for parking.</p>}
-    <Button type="submit" className="h-13 w-full text-base" disabled={pending || !preview || Boolean(expired)}>{pending ? "Opening secure payment…" : `${extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
+    <Button type="submit" className="h-13 w-full text-base" disabled={pending || !preview || Boolean(expired)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
     <p className="text-center text-xs leading-5 text-muted-foreground">Secure payment on Stripe. This is test mode; no real payment is collected.<br />Your parking is confirmed after payment.</p>
   </form>;
 }

@@ -30,6 +30,9 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
       connectionString: endpoint.toString(),
       ssl: local ? false : { rejectUnauthorized: true, ca },
       max: 3,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 8_000,
+      idleTimeoutMillis: 5_000,
       allowExitOnIdle: true,
       types: {
         getTypeParser(oid, format) {
@@ -40,7 +43,7 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
         },
       },
     });
-    pool.on("error", (error) => console.error("Idle database connection failed", error));
+    pool.on("error", (error) => console.error("Idle database connection failed", error.message));
   }
 
   const { rows } = await pool.query<Record<string, unknown>>(text, params);

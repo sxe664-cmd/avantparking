@@ -1,7 +1,93 @@
 import "server-only";
 import type Stripe from "stripe";
 import { query } from "../db";
-import type { RefundStatus } from "../types";
+import type { Refund, RefundStatus } from "../types";
+import { getStripe } from "./stripe";
+
+type StripeReservation = Pick<Refund, "id" | "amountCents" | "staffId"> & { stripeIdempotencyKey?: string | null };
+type ReservedRefund = Refund & { stripeIdempotencyKey: string | null };
+
+export async function submitStripeRefund(stripe: Stripe, refund: StripeReservation, paymentIntent: string): Promise<void> {
+  const key = refund.stripeIdempotencyKey ?? (refund.staffId ? refund.id : `auto-refund:${refund.id}`);
+  let result: Stripe.Refund;
+  try {
+    result = await stripe.refunds.create({
+      payment_intent: paymentIntent,
+      amount: refund.amountCents,
+      // Pre-metadata reservations must replay the original parameters with their original key.
+      metadata: refund.stripeIdempotencyKey ? undefined : { parking_refund_id: refund.id },
+    }, { idempotencyKey: key });
+  } catch (error) {
+    const failure = error as { type?: string; statusCode?: number };
+    if (failure.type === "StripeInvalidRequestError" && (failure.statusCode === 400 || failure.statusCode === 404)) {
+      await query("SELECT finish_refund($1,'failed',NULL)", [refund.id]);
+    }
+    throw error;
+  }
+  await recordStripeRefund(refund.id, result);
+}
+
+async function recoverRefund(stripe: Stripe, refund: ReservedRefund, paymentIntent: string): Promise<void> {
+  if (refund.stripeRefundId) {
+    await recordStripeRefund(refund.id, await stripe.refunds.retrieve(refund.stripeRefundId));
+    return;
+  }
+
+  let legacyMatch = false;
+  for await (const remote of stripe.refunds.list({ payment_intent: paymentIntent, limit: 100 })) {
+    if (remote.metadata?.parking_refund_id === refund.id) {
+      if (remote.amount !== refund.amountCents) throw new Error(`Stripe amount mismatch for refund ${refund.id}`);
+      await recordStripeRefund(refund.id, remote);
+      return;
+    }
+    if (!remote.metadata?.parking_refund_id && remote.amount === refund.amountCents) legacyMatch = true;
+  }
+  // An older automatic refund may have reached Stripe before we sent local IDs in metadata.
+  if (refund.stripeIdempotencyKey && legacyMatch && Date.now() - Date.parse(refund.createdAt) >= 23 * 3_600_000) {
+    throw new Error(`Legacy refund ${refund.id} needs manual reconciliation`);
+  }
+  await submitStripeRefund(stripe, refund, paymentIntent);
+}
+
+export async function refundLatePayment(stripe: Stripe, orderId: string, paymentIntent: string): Promise<void> {
+  const [refund] = await query<ReservedRefund>("SELECT * FROM ensure_auto_refund($1) WHERE id IS NOT NULL", [orderId]);
+  if (!refund || refund.stripeRefundId) return;
+  if (Date.now() - Date.parse(refund.createdAt) >= 120_000) {
+    await recoverRefund(stripe, refund, paymentIntent);
+  } else {
+    await submitStripeRefund(stripe, refund, paymentIntent);
+  }
+}
+
+export async function runRefundJob(): Promise<void> {
+  const pending = await query<ReservedRefund & { paymentIntent: string }>(`
+    WITH due AS (
+      SELECT r.id, o.stripe_payment_intent_id AS payment_intent
+      FROM refunds r JOIN orders o ON o.id=r.order_id
+      WHERE r.status='pending' AND o.method='stripe' AND o.stripe_payment_intent_id IS NOT NULL
+        AND coalesce(r.last_stripe_check_at,r.created_at)<now()-interval '2 minutes'
+      ORDER BY coalesce(r.last_stripe_check_at,r.created_at),r.id LIMIT 10 FOR UPDATE OF r SKIP LOCKED
+    )
+    UPDATE refunds r SET last_stripe_check_at=now() FROM due WHERE r.id=due.id RETURNING r.*,due.payment_intent
+  `);
+  const reconciled = await Promise.allSettled(pending.map((refund) => recoverRefund(getStripe(), refund, refund.paymentIntent)));
+
+  const automatic = await query<{ id: string; paymentIntent: string }>(`
+    SELECT o.id,o.stripe_payment_intent_id AS payment_intent FROM orders o
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE status='pending') AS pending,
+        count(*) FILTER (WHERE status='failed' AND staff_id IS NULL AND reason='Late payment could not be applied') AS failures,
+        coalesce(sum(amount_cents) FILTER (WHERE status='succeeded'),0) AS refunded
+      FROM refunds WHERE order_id=o.id
+    ) r
+    WHERE o.status='refund_due' AND o.method='stripe' AND o.stripe_payment_intent_id IS NOT NULL
+      AND r.pending=0 AND r.failures<3 AND r.refunded<o.amount_cents
+    ORDER BY o.paid_at,o.id LIMIT 10
+  `);
+  const retried = await Promise.allSettled(automatic.map((order) => refundLatePayment(getStripe(), order.id, order.paymentIntent)));
+  const errors = [...reconciled, ...retried].flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+  if (errors.length) throw new AggregateError(errors, "Refund recovery failed");
+}
 
 export async function recordStripeRefund(id: string, refund: Stripe.Refund): Promise<void> {
   const status: RefundStatus = refund.status === "succeeded" ? "succeeded"

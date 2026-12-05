@@ -1,0 +1,62 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
+vi.mock("@/lib/server/checkout", () => ({
+  startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),
+  releaseHold: vi.fn(), resumeCheckout: vi.fn(),
+}));
+
+import { redirect } from "next/navigation";
+import { getSettings } from "../../lib/server/settings";
+import { getPermitByToken, startCheckout, startExtension } from "../../lib/server/checkout";
+import { extendAction, registerAction } from "../../app/(guest)/actions";
+import type { GuestPermit, Settings } from "../../lib/types";
+
+const settings: Settings = {
+  id: 1, propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
+  hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
+  checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
+  notifyExpiring: true, notifyExpired: true,
+};
+
+function form(endsAt: string, amountCents = "2500") {
+  const data = new FormData();
+  for (const [key, value] of Object.entries({ room: "101", plate: "AB123", email: "guest@example.com", mode: "overnight", quantity: "1", endsAt, amountCents })) data.set(key, value);
+  return data;
+}
+
+describe("guest quote confirmation actions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-03-14T10:00:00Z"));
+    vi.mocked(getSettings).mockResolvedValue(settings);
+    vi.mocked(startCheckout).mockResolvedValue({ url: "https://checkout.example/test" });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("returns the changed overnight quote without opening payment, then accepts confirmation", async () => {
+    const result = await registerAction({ ok: true }, form("2027-03-14T15:00:00Z"));
+    expect(result).toMatchObject({ ok: false, updatedQuote: { endsAt: "2027-03-15T15:00:00.000Z", amountCents: 2500 } });
+    expect(startCheckout).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    await registerAction(result, form(result.updatedQuote!.endsAt));
+    expect(redirect).toHaveBeenCalledWith("https://checkout.example/test");
+  });
+
+  it("requires confirmation for a changed extension expiry", async () => {
+    vi.mocked(getPermitByToken).mockResolvedValue({ endsAt: "2027-03-15T15:00:00Z" } as GuestPermit);
+    const result = await extendAction("token", { ok: true }, form("2027-03-15T15:00:00Z"));
+    expect(result).toMatchObject({ ok: false, updatedQuote: { endsAt: "2027-03-16T15:00:00.000Z", amountCents: 2500 } });
+    expect(startExtension).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("requires confirmation when the price changes even if expiry is unchanged", async () => {
+    const result = await registerAction({ ok: true }, form("2027-03-15T15:00:00Z", "2000"));
+    expect(result).toMatchObject({ ok: false, updatedQuote: { amountCents: 2500 } });
+    expect(startCheckout).not.toHaveBeenCalled();
+  });
+});

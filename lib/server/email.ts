@@ -21,7 +21,7 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   const result = await resend.emails.send({ from, to: permit.email, subject: title,
     text: [title, ...lines, `View your permit: ${link}`].join("\n"),
     html: `<h1>${escape(title)}</h1>${lines.map(line => `<p>${escape(line)}</p>`).join("")}<p><a href="${escape(link)}">View your permit</a></p>`,
-  }, { idempotencyKey: dedupeKey });
+  }, { idempotencyKey: dedupeKey, signal: AbortSignal.timeout(5_000) });
   if (result.error) throw new Error(`Email delivery failed: ${result.error.message}`);
   if (!result.data?.id) throw new Error("Email provider did not acknowledge delivery");
 }

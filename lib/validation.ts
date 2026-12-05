@@ -92,4 +92,10 @@ export const settingsSchema = z.object({
   if (value.overnightEnabled && !value.overnightDurations.length) {
     context.addIssue({ code: "custom", message: "Choose at least one overnight duration", path: ["overnightDurations"] });
   }
+  if (value.hourlyEnabled && value.hourlyDurations.length && value.hourlyRateCents * Math.min(...value.hourlyDurations) < 50) {
+    context.addIssue({ code: "custom", message: "The shortest hourly stay must cost at least $0.50 for card payment", path: ["hourlyRateCents"] });
+  }
+  if (value.overnightEnabled && value.overnightDurations.length && value.nightlyRateCents * Math.min(...value.overnightDurations) < 50) {
+    context.addIssue({ code: "custom", message: "The shortest overnight stay must cost at least $0.50 for card payment", path: ["nightlyRateCents"] });
+  }
 });

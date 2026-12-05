@@ -34,6 +34,8 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
   }
 }
 
+class StaffSetupError extends Error {}
+
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
   await applyMigrations(client);
   if (env.STAFF_EMAIL) {
@@ -43,9 +45,12 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
         ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.rows[0].id, user.rows[0].email]);
       log('Staff allow-list updated.');
     } else {
-      log('Supabase Dashboard > Authentication > Users > Add user: create the user with STAFF_EMAIL, then rerun npm run db:setup.');
+      throw new StaffSetupError('Migrations applied, but no matching Auth user exists for STAFF_EMAIL. Supabase Dashboard > Authentication > Users > Add user: create the user with STAFF_EMAIL, disable Allow new users to sign up under Sign In / Providers, then rerun npm run db:setup.');
     }
     log('Supabase Dashboard > Authentication > Sign In / Providers: disable Allow new users to sign up.');
+  }
+  if (!env.STAFF_EMAIL && !(await client.query('SELECT 1 FROM public.staff LIMIT 1')).rowCount) {
+    throw new StaffSetupError('Migrations applied, but the staff allow-list is empty. Set STAFF_EMAIL to an existing Supabase Auth user and rerun npm run db:setup.');
   }
   const site = env.NEXT_PUBLIC_SITE_URL ? new URL(env.NEXT_PUBLIC_SITE_URL) : undefined;
   if (site?.protocol !== 'https:' || !env.CRON_SECRET) {
@@ -102,8 +107,9 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
-    console.error('Database setup failed. Check database access, migration SQL, and extension permissions. No credentials logged.');
+  main().catch((error: unknown) => {
+    if (error instanceof StaffSetupError) console.error(error.message);
+    else console.error('Database setup failed. Check database access, migration SQL, and extension permissions. No credentials logged.');
     process.exitCode = 1;
   });
 }

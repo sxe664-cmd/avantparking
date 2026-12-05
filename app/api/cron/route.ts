@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { runNotificationJob } from "@/lib/server/notifications";
+import { runRefundJob } from "@/lib/server/refunds";
 
 export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
@@ -9,10 +10,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  try {
-    await runNotificationJob();
-    return Response.json({ ok: true });
-  } catch {
-    return Response.json({ error: "Notification job failed" }, { status: 500 });
+  const results = await Promise.allSettled([runRefundJob(), runNotificationJob()]);
+  const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+  if (errors.length) {
+    console.error("Parking cron failed", errors);
+    return Response.json({ error: "Parking cron failed" }, { status: 500 });
   }
+  return Response.json({ ok: true });
 }

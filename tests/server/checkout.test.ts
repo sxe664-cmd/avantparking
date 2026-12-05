@@ -2,12 +2,15 @@
 import { createServer } from "node:http";
 import Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
 import { getPermitByToken, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { getSettings, updateSettings } from "@/lib/server/settings";
+import { cancelPermit, refundOrder } from "@/lib/server/staff";
 import { startDatabase } from "../db/harness";
 
 const webhookSecret = "whsec_synthetic_checkout";
+const cronSecret = "synthetic-cron";
 const signer = new Stripe("sk_test_synthetic_checkout");
 const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", mode: "hourly", quantity: 1 } as const;
 type SyntheticSession = {
@@ -22,8 +25,11 @@ type SyntheticSession = {
 };
 const sessions = new Map<string, SyntheticSession>();
 const refundCalls: { key?: string; amount: number; paymentIntent: string | null; localId: string | null }[] = [];
+type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null } };
+const refundsByKey = new Map<string, SyntheticRefund>();
 const confirmationKeys: string[] = [];
 let declineCreation = false;
+let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
 
@@ -62,13 +68,32 @@ const fake = createServer(async (request, response) => {
     return send(200, session);
   }
   if (request.url === "/v1/refunds" && request.method === "POST") {
+    const key = String(request.headers["idempotency-key"]);
+    const amount = Number(form.get("amount"));
+    const paymentIntent = form.get("payment_intent");
+    const localId = form.get("metadata[parking_refund_id]");
     refundCalls.push({
-      key: request.headers["idempotency-key"]?.toString(),
-      amount: Number(form.get("amount")),
-      paymentIntent: form.get("payment_intent"),
-      localId: form.get("metadata[parking_refund_id]"),
+      key, amount, paymentIntent, localId,
     });
-    return send(200, { id: "re_synthetic", status: refundStatus });
+    const refund = refundsByKey.get(key) ?? {
+      id: refundsByKey.size === 0 ? "re_synthetic" : `re_synthetic_${refundsByKey.size + 1}`,
+      status: refundStatus, amount, payment_intent: paymentIntent, metadata: { parking_refund_id: localId },
+    };
+    refundsByKey.set(key, refund);
+    if (loseRefundResponse) {
+      response.destroy();
+      return;
+    }
+    return send(200, refund);
+  }
+  const url = new URL(request.url ?? "/", "http://localhost");
+  if (url.pathname === "/v1/refunds" && request.method === "GET") {
+    const data = [...refundsByKey.values()].filter((refund) => refund.payment_intent === url.searchParams.get("payment_intent"));
+    return send(200, { object: "list", data, has_more: false, url: url.pathname });
+  }
+  if (url.pathname.startsWith("/v1/refunds/") && request.method === "GET") {
+    const refund = [...refundsByKey.values()].find((item) => item.id === url.pathname.split("/").at(-1));
+    if (refund) return send(200, refund);
   }
   if (request.url === "/emails" && request.method === "POST") {
     confirmationKeys.push(String(request.headers["idempotency-key"]));
@@ -90,10 +115,12 @@ beforeAll(async () => {
   vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_synthetic_checkout");
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", webhookSecret);
+  vi.stubEnv("CRON_SECRET", cronSecret);
   vi.stubEnv("STRIPE_API_BASE", base);
   vi.stubEnv("RESEND_API_KEY", "re_synthetic_checkout");
   vi.stubEnv("EMAIL_FROM", "parking@example.com");
   vi.stubEnv("RESEND_BASE_URL", base);
+  await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
 }, 120_000);
 
 afterAll(async () => {
@@ -105,8 +132,10 @@ afterAll(async () => {
 beforeEach(async () => {
   sessions.clear();
   refundCalls.length = 0;
+  refundsByKey.clear();
   confirmationKeys.length = 0;
   declineCreation = false;
+  loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
   await db.pool.query("UPDATE settings SET capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
@@ -138,6 +167,22 @@ function deliver(object: { id: string; status?: string }, options?: { valid?: bo
   return POST(new Request("http://localhost/api/stripe/webhook", {
     method: "POST", body: payload, headers: { "stripe-signature": signature },
   }));
+}
+
+async function runScheduledJob() {
+  const response = await runCron(new Request("http://localhost/api/cron", {
+    method: "POST", headers: { authorization: `Bearer ${cronSecret}` },
+  }));
+  expect(response.status).toBe(200);
+}
+
+const staffId = "00000000-0000-4000-8000-000000000001";
+
+async function paidOrder() {
+  const opened = await open();
+  markPaid(opened.session);
+  expect((await deliver(opened.session)).status).toBe(200);
+  return opened;
 }
 
 async function expectPending(token: string) {
@@ -227,14 +272,76 @@ describe("synthetic checkout against embedded Postgres", () => {
     expect((await deliver(session)).status).toBe(200);
     const { rows: [{ id }] } = await db.pool.query("SELECT request_refund($1,300,'Desk correction',NULL) AS id", [session.metadata.order_id]);
     const refund = {
-      id: "re_failed", status: "failed", amount: 300, payment_intent: session.payment_intent,
+      id: "re_failed", status: "pending", amount: 300, payment_intent: session.payment_intent,
       metadata: { parking_refund_id: id },
     };
-    expect((await deliver(refund, { type: "refund.failed" })).status).toBe(200);
+    expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0, refundState: "pending" }] });
+    expect((await deliver({ ...refund, status: "failed" }, { type: "refund.failed" })).status).toBe(200);
     expect((await deliver({ ...refund, status: "succeeded" }, { type: "refund.updated" })).status).toBe(200);
     expect((await db.pool.query("SELECT status,stripe_refund_id FROM refunds WHERE id=$1", [id])).rows)
       .toEqual([{ status: "failed", stripe_refund_id: "re_failed" }]);
     expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0 }] });
+  });
+
+  it("recovers a staff reservation interrupted before calling Stripe exactly once", async () => {
+    const { session, token } = await paidOrder();
+    const { rows: [{ id }] } = await db.pool.query("SELECT request_refund($1,300,'Interrupted refund',$2) AS id",
+      [session.metadata.order_id, staffId]);
+    await db.pool.query("UPDATE refunds SET created_at=now()-interval '3 minutes' WHERE id=$1", [id]);
+
+    await Promise.all([runScheduledJob(), runScheduledJob()]);
+    await runScheduledJob();
+
+    expect(refundCalls).toEqual([{ key: id, localId: id, amount: 300, paymentIntent: session.payment_intent }]);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 300, refundState: "succeeded" }] });
+  });
+
+  it("finds a refund by metadata after a lost response even after the idempotency window", async () => {
+    const { session, token } = await paidOrder();
+    loseRefundResponse = true;
+    await expect(refundOrder(session.metadata.order_id, 300, "Lost Stripe response", staffId)).rejects.toThrow("could not be confirmed");
+    loseRefundResponse = false;
+    const attemptsBeforeRecovery = refundCalls.length;
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0, refundState: "pending" }] });
+    await db.pool.query("UPDATE refunds SET created_at=now()-interval '25 hours'");
+
+    await runScheduledJob();
+    await runScheduledJob();
+
+    expect(refundCalls).toHaveLength(attemptsBeforeRecovery);
+    expect(refundsByKey.size).toBe(1);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 300, refundState: "succeeded" }] });
+  });
+
+  it.each(["succeeded", "failed"])("retries an automatic refund with a fresh key when the retry status is %s", async (retryStatus) => {
+    const { session, token } = await open();
+    const permit = await getPermitByToken(token);
+    await cancelPermit(permit!.id, "Guest checked out", staffId);
+    markPaid(session);
+    refundStatus = "pending";
+    expect((await deliver(session)).status).toBe(200);
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ status: "refund_due", refundState: "pending" }] });
+
+    const [first] = refundsByKey.values();
+    first.status = "failed";
+    if (retryStatus === "failed") {
+      expect((await deliver(first, { type: "refund.failed" })).status).toBe(200);
+      expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0, refundState: "failed" }] });
+    } else {
+      await db.pool.query("UPDATE refunds SET created_at=now()-interval '3 minutes'");
+    }
+    refundStatus = retryStatus;
+    await runScheduledJob();
+    await runScheduledJob();
+    await runScheduledJob();
+    expect((await deliver(session)).status).toBe(200);
+
+    const succeeded = retryStatus === "succeeded";
+    expect(refundCalls).toHaveLength(succeeded ? 2 : 3);
+    expect(new Set(refundCalls.map((call) => call.key)).size).toBe(refundCalls.length);
+    expect(refundCalls.map((call) => call.key)).toEqual(refundCalls.map((call) => `auto-refund:${call.localId}`));
+    expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: succeeded ? 300 : 0, refundState: retryStatus }] });
   });
 
   it("settles an already paid session when release loses the race", async () => {

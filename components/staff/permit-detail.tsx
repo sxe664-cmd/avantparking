@@ -193,6 +193,10 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
                 <div>
                   <p className="font-medium"><span className="capitalize">{order.kind}</span> · {formatMoney(order.amountCents)} · {order.method === "stripe" ? "Card" : "Desk"}</p>
                   <p className="text-xs text-muted-foreground">{date(order.paidAt ?? order.createdAt)}</p>
+                  {order.status === "refund_due" && refundable(order.id, order.amountCents) > 0 &&
+                    !permit.refunds.some((refund) => refund.orderId === order.id && refund.status === "pending") &&
+                    permit.refunds.some((refund) => refund.orderId === order.id && refund.status === "failed") &&
+                    <p className="mt-1 text-xs font-medium text-destructive">Refund needs attention</p>}
                 </div>
                 <div className="flex items-center gap-2">
                   <StaffStatus status={order.status} />

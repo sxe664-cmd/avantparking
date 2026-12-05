@@ -124,14 +124,14 @@ export default async function StaffDashboard({ searchParams }: {
         ) : (
           <>
             <form action="/staff" method="get" className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 border-b p-3 sm:flex">
-              <div className="relative sm:w-full sm:max-w-sm">
+              <div className="relative col-span-2 sm:w-full sm:max-w-sm">
                 <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
                 <Input key={q} name="q" aria-label="Search by plate, room, email or code" placeholder="Plate, room, email or code" defaultValue={q} maxLength={254} className="bg-background pl-9" />
               </div>
               <select key={status} name="status" aria-label="Permit status" defaultValue={status} className="h-9 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring">
                 {statuses.map((value) => <option key={value} value={value}>{value === "all" ? "All statuses" : staffStatusLabel(value)}</option>)}
               </select>
-              <Button type="submit" variant="outline" className="col-span-2">Apply filters</Button>
+              <Button type="submit" variant="outline">Apply filters</Button>
               {(q || status !== "all") && <Button asChild variant="ghost"><Link href="/staff">Clear</Link></Button>}
             </form>
             <Table className="table-fixed sm:table-auto">
