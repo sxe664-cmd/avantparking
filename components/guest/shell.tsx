@@ -1,9 +1,19 @@
 import type { ReactNode } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import avantStayLogo from "./avantstay-logo.png";
 
 export function GuestShell({ propertyName = "Guest parking", children }: { propertyName?: string; children: ReactNode }) {
   return <div className="min-h-dvh bg-background">
-    <header className="border-b bg-white"><div className="mx-auto flex min-h-16 max-w-xl items-center justify-between gap-4 px-5"><Link href="/" className="inline-flex min-h-11 items-center text-sm font-semibold tracking-tight">{propertyName}</Link><span className="text-xs text-muted-foreground">Guest parking · Test mode</span></div></header>
+    <header className="border-b bg-white">
+      <div className="mx-auto flex min-h-16 max-w-xl items-center justify-between gap-3 px-5 py-2">
+        <Link href="/" className="inline-flex min-h-11 min-w-0 items-center gap-3 text-sm font-semibold tracking-tight">
+          <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 shrink-0 sm:w-20" />
+          <span className="min-w-0 wrap-break-word">{propertyName}</span>
+        </Link>
+        <span className="shrink-0 text-right text-xs text-muted-foreground">Guest parking <span className="hidden sm:inline">· </span><span className="block sm:inline">Test mode</span></span>
+      </div>
+    </header>
     <main className="mx-auto max-w-xl px-5 py-8 sm:py-12">{children}</main>
     <footer className="mx-auto max-w-xl px-5 pb-8 text-center text-xs leading-5 text-muted-foreground">Need a hand? Your front desk can help with parking.</footer>
   </div>;

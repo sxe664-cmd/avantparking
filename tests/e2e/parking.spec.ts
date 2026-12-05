@@ -64,7 +64,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); else await page.getByRole('button',{name:'1 hour',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
@@ -104,7 +104,23 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   const color = await page.getByLabel('Color (optional)', { exact:true }).boundingBox();
   expect(make?.y).toBeDefined();
   expect(make?.y).toBe(color?.y);
+  await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
+  const dial = page.getByRole('slider', { name: 'Parking duration' });
+  await dial.scrollIntoViewIfNeeded();
+  const box = (await dial.boundingBox())!;
+  const moveAroundDial = (degrees: number) => {
+    const angle = degrees * Math.PI / 180;
+    const radius = box.width * 0.44;
+    return page.mouse.move(box.x + box.width / 2 + Math.sin(angle) * radius, box.y + box.height / 2 - Math.cos(angle) * radius);
+  };
+  await moveAroundDial(210);
+  await page.mouse.down();
+  await moveAroundDial(217);
+  await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
+  await expect(page.getByRole('button', { name: /Continue to payment.*\$3\.75/ })).toBeVisible();
+  await page.mouse.up();
   await page.getByRole('button',{name:'Overnight',exact:true}).click(); await capture(page,'guest-overnight');
+  await expect(dial).toHaveCount(0);
   await page.locator('form').evaluate(form=>form.setAttribute('novalidate',''));
   await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.getByRole('alert')).toBeVisible(); await capture(page,'guest-validation-overnight');
   await page.getByRole('button',{name:'Hourly',exact:true}).click(); await capture(page,'guest-validation-hourly');
@@ -116,8 +132,8 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
   const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
-  await page.getByLabel('Hours',{exact:true}).selectOption('1');
-  await page.getByLabel('Minutes',{exact:true}).selectOption('15');
+  await dial.press('ArrowRight');
+  await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await page.getByRole('button',{name:/Pay for extension/}).click(); await pay(page);
   expect((await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at.getTime() - before.getTime()).toBe(4_500_000);
   expect((await emails()).some(e=>e.subject==='Parking extended'&&e.text.includes('E2EHOUR'))).toBe(true);

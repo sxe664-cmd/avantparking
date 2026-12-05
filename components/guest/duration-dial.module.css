@@ -1,0 +1,14 @@
+@keyframes notch-snap {
+  from { r: 10px; opacity: 0.8; }
+  to { r: 19px; opacity: 0; }
+}
+
+.snap {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .snap {
+    animation: notch-snap 150ms ease-out;
+  }
+}
