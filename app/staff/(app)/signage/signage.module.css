@@ -21,11 +21,6 @@
   letter-spacing: -0.045em;
 }
 
-.subtitle {
-  font-size: clamp(1rem, 3vw, 1.35rem);
-  margin-top: 0.75rem;
-}
-
 .qr {
   display: block;
   width: min(100%, 380px);
@@ -64,12 +59,6 @@
   print-color-adjust: exact;
 }
 
-.url {
-  margin-top: 1.25rem;
-  font-size: 1rem;
-  overflow-wrap: anywhere;
-}
-
 @page parking-sign {
   size: auto;
   margin: 14mm;
@@ -95,8 +84,6 @@
 
   .logo { width: 56mm; margin-bottom: 8mm; }
   .title { font-size: 33pt; }
-  .subtitle { font-size: 15pt; }
   .qr { width: 100mm; margin: 8mm auto; }
   .steps { font-size: 15pt; }
-  .url { font-size: 12pt; margin-top: 7mm; }
 }

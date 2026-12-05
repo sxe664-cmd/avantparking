@@ -26,8 +26,7 @@ export default async function SignagePage() {
       {qr ? (
         <article className={styles.sign} aria-labelledby="sign-title">
           <Image src={avantStayLogo} alt="AvantStay" unoptimized loading="eager" className={styles.logo} />
-          <h2 id="sign-title" className={styles.title}>Register your parking</h2>
-          <p className={styles.subtitle}>Scan to register your vehicle and pay for parking.</p>
+          <h2 id="sign-title" className={styles.title}>Pay for parking</h2>
           <Image
             src={qr.png}
             unoptimized
@@ -42,7 +41,6 @@ export default async function SignagePage() {
             <li>Enter your room and vehicle details</li>
             <li>Choose your parking and pay</li>
           </ol>
-          <p className={styles.url}>{qr.url}</p>
         </article>
       ) : (
         <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-4 text-sm text-warning">
