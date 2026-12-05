@@ -17,6 +17,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
   const client = await db.pool.connect();
   try {
     await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE ROLE anon; CREATE ROLE authenticated;');
+    await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
     await applyMigrations(client);
     await client.query("UPDATE settings SET property_name='Keep this property'");
     const first = (await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows;
@@ -29,6 +30,12 @@ test('setup runs twice without replaying migrations or replacing settings, and p
     for (const role of ['anon', 'authenticated']) {
       expect((await client.query("SELECT has_table_privilege($1,'parking_schema_migrations','SELECT,INSERT,UPDATE,DELETE') AS allowed", [role])).rows[0].allowed).toBe(false);
     }
+    expect((await client.query(`SELECT pg_get_userbyid(relowner) = current_user AS owned_by_app_role,
+      has_table_privilege(current_user, oid, 'SELECT') AS owner_can_read,
+      has_table_privilege('service_role', oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS service_role_allowed
+      FROM pg_class WHERE oid='mail_account'::regclass`)).rows[0]).toEqual({
+      owned_by_app_role: true, owner_can_read: true, service_role_allowed: false,
+    });
   } finally { client.release(); }
 });
 

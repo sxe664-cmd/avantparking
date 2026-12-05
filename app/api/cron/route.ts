@@ -3,6 +3,7 @@ import { runNotificationJob } from "@/lib/server/notifications";
 import { runRefundJob } from "@/lib/server/refunds";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export async function POST(request: Request): Promise<Response> {
   const secret = process.env.CRON_SECRET;
   const received = Buffer.from(request.headers.get("authorization") ?? "");

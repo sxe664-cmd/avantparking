@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import nodemailer from "nodemailer";
 import { POST } from "../../app/api/cron/route";
-import { sendPermitEmail } from "../../lib/server/email";
+import * as email from "../../lib/server/email";
 import { getMailAccount, saveMailAccount, sendTestEmail } from "../../lib/server/mail-account";
 import { runNotificationJob } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
@@ -49,6 +49,29 @@ async function currentNotification() {
   const { rows: [row] } = await database.pool.query("SELECT * FROM notifications");
   return row;
 }
+
+test("leaves unattempted notifications pending when the run uses its time budget", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification();
+  await notification();
+
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const send = email.sendPermitEmail;
+  const delivery = vi.spyOn(email, "sendPermitEmail").mockImplementationOnce(async (...args) => {
+    await send(...args);
+    clock.mockReturnValue(60_000);
+  });
+  try {
+    await runNotificationJob();
+  } finally {
+    delivery.mockRestore();
+    clock.mockRestore();
+  }
+
+  expect(smtp.messages).toHaveLength(1);
+  const { rows } = await database.pool.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
+  expect(rows).toEqual([{ status: "sent", attempts: 1 }, { status: "pending", attempts: 0 }]);
+});
 
 test("missing account records a failed attempt without sending", async () => {
   await notification();
@@ -105,7 +128,7 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   } as Permit;
   const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
   for (const kind of ["confirmation", "extension", "expiring", "expired"] as const) {
-    await sendPermitEmail(kind, permit, settings, 1234, `${kind}:test`);
+    await email.sendPermitEmail(kind, permit, settings, 1234, `${kind}:test`);
   }
   expect(smtp.messages.map((message) => message.subject)).toEqual([
     "Parking confirmed", "Parking extended", "Your parking expires soon", "Your parking has expired",

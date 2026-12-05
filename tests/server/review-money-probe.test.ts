@@ -21,8 +21,9 @@ function queueExpiringNotice(minutesUntilExpiry: number) {
     currentDedupeKey: dedupeKey,
   };
   vi.mocked(sendPermitEmail).mockClear();
+  const notices = [{ id: "notice-1", permitId, kind: "expiring", dedupeKey }];
   vi.mocked(query).mockImplementation(async (sql) => {
-    if (sql.includes("claim_notifications")) return [{ id: "notice-1", permitId, kind: "expiring", dedupeKey }];
+    if (sql.includes("claim_notifications")) return notices.splice(0, 1);
     if (sql.includes("FROM permits")) return [permit];
     if (sql.includes("FROM orders")) return [{ amountCents: 300 }];
     if (sql.includes("enqueue_due_notifications") || sql.includes("finish_notification")) return [];

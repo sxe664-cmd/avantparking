@@ -65,7 +65,7 @@ export function EmailForm({ account, staffEmail, loadError }: {
       ) : !configured && (
         <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">Not set up yet: guests will not receive emails.</p>
       )}
-      <form noValidate onSubmit={submit} onChange={() => { setSaveResult(null); setTestResult(null); }}>
+      <form method="post" noValidate onSubmit={submit} onChange={() => { setSaveResult(null); setTestResult(null); }}>
         <fieldset disabled={saving || testing || !!loadError} className="min-w-0 space-y-5">
           <div className="grid gap-5 sm:grid-cols-2">
             {(["address", "senderName"] as const).map((name) => (

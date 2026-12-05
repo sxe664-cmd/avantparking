@@ -84,7 +84,7 @@ export function SettingsForm({
   }
 
   return (
-    <form noValidate onSubmit={submit} onChange={() => { if (result?.ok) setResult(null); }}>
+    <form method="post" noValidate onSubmit={submit} onChange={() => { if (result?.ok) setResult(null); }}>
       <fieldset disabled={pending} className="min-w-0 space-y-5">
         <section aria-labelledby="property-heading" className={sectionClass}>
           <h2 id="property-heading" className="text-lg font-semibold">Property</h2>

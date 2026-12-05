@@ -15,10 +15,13 @@ export async function scheduleNotifications(): Promise<void> {
 }
 
 export async function runNotificationJob(): Promise<void> {
+  // Stop claiming at 40 seconds to leave time for the last delivery and database write.
+  const claimDeadline = performance.now() + 40_000;
   await query("SELECT enqueue_due_notifications()", []);
   const settings = await getSettings();
-  const jobs = await query<Notification>("SELECT * FROM claim_notifications(20)", []);
-  for (const job of jobs) {
+  for (let processed = 0; processed < 20 && performance.now() < claimDeadline; processed++) {
+    const [job] = await query<Notification>("SELECT * FROM claim_notifications(1)", []);
+    if (!job) break;
     let error: string | null = null;
     let ok = false;
     try {

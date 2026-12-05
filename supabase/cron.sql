@@ -16,6 +16,7 @@ SELECT cron.schedule('parking-every-minute','* * * * *',$job$
   url := 'SITE_URL/api/cron',
   headers := jsonb_build_object('Content-Type','application/json','Authorization','Bearer ' ||
    (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name='parking_cron_secret')),
-  body := '{}'::jsonb
+  body := '{}'::jsonb,
+  timeout_milliseconds := 60000
  );
 $job$);

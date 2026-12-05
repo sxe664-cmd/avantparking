@@ -155,7 +155,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
             </div>
           )}
           {operation && (
-            <form key={refundOrder?.id ?? operationTitle} aria-labelledby={headingId} onSubmit={submit} className="rounded-md border bg-card p-3">
+            <form key={refundOrder?.id ?? operationTitle} method="post" aria-labelledby={headingId} onSubmit={submit} className="rounded-md border bg-card p-3">
               <fieldset className="grid min-w-0 gap-3" disabled={pending}>
                 <legend id={headingId} ref={formHeading} tabIndex={-1} className="mb-2 text-sm font-semibold">{operationTitle}</legend>
                 {operation === "vehicle" && <VehicleFields vehicle={{ plate: permit.plate, make: permit.make ?? "", color: permit.color ?? "" }} />}

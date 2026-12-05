@@ -87,7 +87,7 @@ export function NewPermit({ settings }: { settings: Settings }) {
           <DialogTitle>New permit</DialogTitle>
           <DialogDescription>Issue a permit at the front desk.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit}>
+        <form method="post" onSubmit={submit}>
           <fieldset disabled={pending} className="grid min-w-0 gap-3">
             <Label htmlFor={`${formId}-source`} className="grid gap-1.5">Permit type
               <select id={`${formId}-source`} className={selectClass} value={source} onChange={(event) => setSource(event.target.value === "manual" ? "manual" : "complimentary")}>
