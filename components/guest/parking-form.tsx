@@ -78,7 +78,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
         >
           <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
             <div className={`relative h-full transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`}>
-              <div className="absolute inset-x-1 inset-y-0.5 rounded-full bg-[#02254a] shadow-sm" />
+              <div className="absolute inset-x-1 inset-y-0.5 rounded-full border border-transparent shadow-sm [background:linear-gradient(#02254a,#02254a)_padding-box,linear-gradient(to_bottom,#8dc4ee,#01152b)_border-box]" />
             </div>
           </div>
           {modes.map((value) => (
