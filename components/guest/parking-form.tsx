@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useId, useState } from "react";
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
@@ -18,12 +18,37 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled,
   );
   const [mode, setMode] = useState<ParkingMode>(settings.hourlyEnabled ? "hourly" : "overnight");
+  const durationPanel = useRef<HTMLDivElement>(null);
+  const previousPanelHeight = useRef<number | null>(null);
   const overnightDefault = settings.overnightDurations[0] ?? 0;
   const [quantity, setQuantity] = useState(settings.hourlyEnabled ? HOURLY_MIN_MINUTES : overnightDefault);
   const [now, setNow] = useState(initialNow);
   const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "", phone: "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
   useEffect(() => { const timer = setInterval(() => setNow(new Date().toISOString()), 60_000); return () => clearInterval(timer); }, []);
+  useLayoutEffect(() => {
+    const panel = durationPanel.current;
+    const content = panel?.firstElementChild;
+    const fromHeight = previousPanelHeight.current;
+    previousPanelHeight.current = null;
+    if (!panel || !content || fromHeight === null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    panel.style.overflow = "hidden";
+    const resize = panel.animate(
+      [{ height: `${fromHeight}px` }, { height: `${panel.getBoundingClientRect().height}px` }],
+      { duration: 400, easing: "cubic-bezier(0.42, 0, 0.2, 1)" },
+    );
+    const reveal = content.animate(
+      [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+      { duration: 260, easing: "ease-out" },
+    );
+    resize.onfinish = () => { panel.style.overflow = ""; };
+    return () => {
+      resize.cancel();
+      reveal.cancel();
+      panel.style.overflow = "";
+    };
+  }, [mode]);
   let preview: Quote | null = null;
   try { preview = quote(settings, mode, quantity, extension?.endsAt ?? now); } catch { /* Invalid settings must never look like a free permit. */ }
   const confirming = state.updatedQuote && state.mode === mode && state.quantity === quantity;
@@ -49,16 +74,19 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
         <div
           role="radiogroup"
           aria-labelledby={parkingTypeLabel}
-          className={`relative isolate grid rounded-full bg-muted p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
+          className={`relative isolate grid rounded-full bg-neutral-200/75 p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
         >
           <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
-            <div className={`h-full rounded-full bg-[#02254a] shadow-sm transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`} />
+            <div className={`relative h-full transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`}>
+              <div className="absolute inset-x-1 inset-y-0.5 rounded-full bg-[#02254a] shadow-sm" />
+            </div>
           </div>
           {modes.map((value) => (
             <label key={value} className="relative z-10">
               <input type="radio" name="mode" value={value} checked={mode === value}
                 className="peer absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default"
                 onChange={() => {
+                  previousPanelHeight.current = durationPanel.current?.getBoundingClientRect().height ?? null;
                   setMode(value);
                   setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
                 }} />
@@ -72,11 +100,15 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
       </fieldset>
       <fieldset>
         <legend className="mb-3 text-sm font-medium">{extension ? "Add more time" : "How long are you parking?"}</legend>
-        {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={Math.max(...settings.hourlyDurations) * 60} disabled={pending} onChange={setQuantity} /> :
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {settings.overnightDurations.map((value) => <Button key={value} type="button" variant={value === quantity ? "default" : "outline"}
-              className={`h-12 ${selectedButton}`} aria-pressed={value === quantity} onClick={() => setQuantity(value)}>{formatDuration(value, mode)}</Button>)}
-          </div>}
+        <div ref={durationPanel}>
+          <div>
+            {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={Math.max(...settings.hourlyDurations) * 60} disabled={pending} onChange={setQuantity} /> :
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {settings.overnightDurations.map((value) => <Button key={value} type="button" variant={value === quantity ? "default" : "outline"}
+                  className={`h-12 ${selectedButton}`} aria-pressed={value === quantity} onClick={() => setQuantity(value)}>{formatDuration(value, mode)}</Button>)}
+              </div>}
+          </div>
+        </div>
         <input type="hidden" name="quantity" value={quantity} />
         {errors?.quantity && <p className="mt-2 text-sm text-destructive">{errors.quantity.join(". ")}</p>}
       </fieldset>
