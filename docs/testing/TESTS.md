@@ -4,7 +4,7 @@ Reference for financial and authorization coverage. Run `npm run test` for Vites
 
 E2e in `tests/e2e/parking.spec.ts` uses fake Auth, Stripe, and SMTP with embedded PostgreSQL. It does not prove hosted provider integration. The E2e flow saves the sending account through the staff Settings UI before purchases. Fake SMTP captures messages in `artifacts/emails.json`, with event keys derived from Message-ID.
 
-Mutation evidence comes from `.worktrees/mutate/REVIEW.md`. "Killed" means a test rejected the changed safeguard. Signature verification, token HMAC, and the staff allow-list were later confirmed killed by the fix worker, per the assignment. Those later results are reported evidence, not reruns here. Other rows marked untested have no recorded mutation result.
+"Killed" means a test rejected the changed safeguard. Signature verification, token HMAC, and the staff allow-list were later confirmed killed by the fix worker, per the assignment. Those later results are reported evidence, not reruns here. Other rows marked untested have no recorded mutation result.
 
 | Invariant | Actual test file and test name | Oracle | Mutation result |
 | --- | --- | --- | --- |

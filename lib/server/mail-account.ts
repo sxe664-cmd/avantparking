@@ -10,6 +10,8 @@ import { AppError } from "./errors";
 
 type MailAccountInput = input<typeof mailAccountSchema>;
 
+export const SMTP_SEND_TIMEOUT_MS = 10_000;
+
 function encryptionKey(): Buffer {
   const secret = process.env.MAIL_SECRET_KEY;
   if (!secret || secret.trim().length < 32) {
@@ -114,7 +116,7 @@ export async function sendAccountEmail(message: {
       ...message,
       to: { address: message.to, name: "" },
       from: { address: account.address, name: account.senderName },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(SMTP_SEND_TIMEOUT_MS),
     });
     if (result.accepted.length !== 1) throw new Error();
   } catch {

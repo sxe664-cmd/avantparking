@@ -2,6 +2,10 @@ import "server-only";
 import { Pool, types } from "pg";
 import { AppError } from "./server/errors";
 
+const connectionTimeoutMillis = 2_000;
+const queryTimeoutMillis = 4_000;
+export const DB_QUERY_BUDGET_MS = connectionTimeoutMillis + queryTimeoutMillis;
+
 let pool: Pool | undefined;
 
 export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
@@ -18,6 +22,9 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
     }
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
     const ca = process.env.DATABASE_CA_CERT?.replaceAll("\\n", "\n").trim() || undefined;
+    // Keep the configured query budget independent of connection-string overrides.
+    endpoint.searchParams.delete("connectionTimeoutMillis");
+    endpoint.searchParams.delete("query_timeout");
     // Connection-string SSL options otherwise override the pool's SSL configuration.
     endpoint.searchParams.delete("sslmode");
     endpoint.searchParams.delete("ssl");
@@ -30,8 +37,8 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
       connectionString: endpoint.toString(),
       ssl: local ? false : { rejectUnauthorized: true, ca },
       max: 3,
-      connectionTimeoutMillis: 5_000,
-      query_timeout: 8_000,
+      connectionTimeoutMillis,
+      query_timeout: queryTimeoutMillis,
       idleTimeoutMillis: 5_000,
       allowExitOnIdle: true,
       types: {

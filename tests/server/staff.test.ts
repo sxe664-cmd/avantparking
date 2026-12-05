@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
-vi.mock('../../lib/db', () => ({ query: async (text: string, params: unknown[]) => {
+vi.mock('../../lib/db', async (original) => ({ ...await original<typeof import('../../lib/db')>(), query: async (text: string, params: unknown[]) => {
   const { rows } = await database.pool.query(text, params);
   return rows.map(row => Object.fromEntries(Object.entries(row).map(([key,value]) => [key.replace(/_([a-z])/g, (_,c: string)=>c.toUpperCase()), value instanceof Date ? value.toISOString() : value])));
 } }));

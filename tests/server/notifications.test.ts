@@ -1,17 +1,22 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { after } from "next/server";
 import nodemailer from "nodemailer";
-import { POST } from "../../app/api/cron/route";
+import { maxDuration, POST } from "../../app/api/cron/route";
+import { DB_QUERY_BUDGET_MS } from "../../lib/db";
 import * as email from "../../lib/server/email";
-import { getMailAccount, saveMailAccount, sendTestEmail } from "../../lib/server/mail-account";
-import { runNotificationJob } from "../../lib/server/notifications";
+import { getMailAccount, saveMailAccount, sendTestEmail, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
+import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
 import { startDatabase } from "../db/harness";
 import { smtpAccount, startFakeSmtp } from "./fake-smtp";
+
+vi.mock("next/server", () => ({ after: vi.fn() }));
 
 const staffId = "00000000-0000-4000-8000-000000000001";
 const { address, senderName, appPassword } = smtpAccount;
 let database: Awaited<ReturnType<typeof startDatabase>>;
 let smtp: Awaited<ReturnType<typeof startFakeSmtp>>;
+const cronDeadline = () => performance.now() + maxDuration * 1_000 - 2_000;
 
 beforeAll(async () => {
   database = await startDatabase();
@@ -50,19 +55,28 @@ async function currentNotification() {
   return row;
 }
 
-test("leaves unattempted notifications pending when the run uses its time budget", async () => {
+test("claims a notification only when its full delivery and finish fit the deadline", async () => {
   await saveMailAccount(smtpAccount, staffId);
   await notification();
   await notification();
 
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const deliveryBudgetMs = 5 * DB_QUERY_BUDGET_MS + SMTP_SEND_TIMEOUT_MS + 2_000;
+  const deadline = cronDeadline();
   const send = email.sendPermitEmail;
   const delivery = vi.spyOn(email, "sendPermitEmail").mockImplementationOnce(async (...args) => {
     await send(...args);
-    clock.mockReturnValue(60_000);
+    clock.mockReturnValue(deadline - deliveryBudgetMs + 1);
   });
   try {
-    await runNotificationJob();
+    expect(2 * DB_QUERY_BUDGET_MS + deliveryBudgetMs).toBeLessThan(deadline);
+    clock.mockReturnValue(deadline - deliveryBudgetMs + 1);
+    await runNotificationJob(deadline);
+    expect(smtp.messages).toEqual([]);
+    expect((await database.pool.query("SELECT attempts FROM notifications")).rows).toEqual([{ attempts: 0 }, { attempts: 0 }]);
+
+    clock.mockReturnValue(deadline - DB_QUERY_BUDGET_MS - deliveryBudgetMs);
+    await runNotificationJob(deadline);
   } finally {
     delivery.mockRestore();
     clock.mockRestore();
@@ -73,10 +87,26 @@ test("leaves unattempted notifications pending when the run uses its time budget
   expect(rows).toEqual([{ status: "sent", attempts: 1 }, { status: "pending", attempts: 0 }]);
 });
 
+test("settlement's best-effort job delivers at most one row", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification();
+  await notification();
+
+  await scheduleNotifications();
+  expect(smtp.messages).toEqual([]);
+  const [[task]] = vi.mocked(after).mock.calls;
+  if (typeof task !== "function") throw new Error("Expected a deferred notification callback");
+  await task();
+
+  expect(smtp.messages).toHaveLength(1);
+  const { rows } = await database.pool.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
+  expect(rows).toEqual([{ status: "sent", attempts: 1 }, { status: "pending", attempts: 0 }]);
+});
+
 test("missing account records a failed attempt without sending", async () => {
   await notification();
   await expect(sendTestEmail("guest@example.com")).rejects.toMatchObject({ code: "mail_not_configured" });
-  await runNotificationJob();
+  await runNotificationJob(cronDeadline());
   expect(await currentNotification()).toMatchObject({
     status: "pending", attempts: 1, sent_at: null, last_error: "Set up the Gmail sending account in Settings.",
   });
@@ -88,7 +118,7 @@ test("SMTP failures retry at most five times and store a safe error", async () =
   await notification();
   smtp.state.rejectDelivery = true;
   for (let attempt = 0; attempt < 7; attempt++) {
-    await runNotificationJob();
+    await runNotificationJob(cronDeadline());
     await database.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 minute'");
   }
   expect(await currentNotification()).toMatchObject({
@@ -103,18 +133,18 @@ test("retries a failed notification and reuses its Message-ID after a stale clai
   await saveMailAccount(smtpAccount, staffId);
   await notification();
   smtp.state.rejectDelivery = true;
-  await runNotificationJob();
+  await runNotificationJob(cronDeadline());
   expect(await currentNotification()).toMatchObject({ status: "pending", attempts: 1, sent_at: null });
 
   smtp.state.rejectDelivery = false;
   await database.pool.query("UPDATE notifications SET next_attempt_at=now()");
-  await runNotificationJob();
-  await runNotificationJob();
+  await runNotificationJob(cronDeadline());
+  await runNotificationJob(cronDeadline());
   expect(smtp.messages).toHaveLength(1);
   expect(smtp.messages[0].messageId).toMatch(/^<[a-f0-9]{64}@avantparking>$/);
 
   await database.pool.query("UPDATE notifications SET status='sending',locked_at=now()-interval '11 minutes'");
-  await runNotificationJob();
+  await runNotificationJob(cronDeadline());
   expect(smtp.messages).toHaveLength(2);
   expect(smtp.messages[1].messageId).toBe(smtp.messages[0].messageId);
   expect(await currentNotification()).toMatchObject({ status: "sent", attempts: 3 });
@@ -214,7 +244,7 @@ test("ignores non-loopback SMTP host and port overrides", async () => {
 test("both stale reminder types are marked skipped without sending", async () => {
   await notification("expiring");
   await notification("expired");
-  await runNotificationJob();
+  await runNotificationJob(cronDeadline());
   expect(smtp.messages).toEqual([]);
   expect((await database.pool.query(
     "SELECT count(*)::int n FROM notifications WHERE status='sent' AND last_error='skipped: stale'",

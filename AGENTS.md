@@ -44,7 +44,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 ## Rules and what enforces them
 
-Based on payment review findings in `.worktrees/mutate/REVIEW.md` and corrections in commits `e1df7de`, `f19fe2f`, and `b11b7a0`. References below exist; listing a check does not claim it was run.
+Based on payment review findings and corrections in commits `e1df7de`, `f19fe2f`, and `b11b7a0`. References below exist; listing a check does not claim it was run.
 
 | Rule | Enforcing check or gap |
 | --- | --- |

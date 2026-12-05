@@ -4,6 +4,8 @@ import { AppError } from "./errors";
 
 let stripe: Stripe | undefined;
 
+export const STRIPE_REQUEST_TIMEOUT_MS = 5_000;
+
 export function getStripe(): Stripe {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key?.startsWith("sk_test_")) {
@@ -12,8 +14,13 @@ export function getStripe(): Stripe {
   if (stripe) return stripe;
 
   const base = process.env.STRIPE_API_BASE;
-  const timeouts = { timeout: 5_000, maxNetworkRetries: 0 };
-  if (!base) return (stripe = new Stripe(key, timeouts));
+  const options = {
+    timeout: STRIPE_REQUEST_TIMEOUT_MS,
+    maxNetworkRetries: 0,
+    // The fetch client's timeout covers the whole request, including the response body.
+    httpClient: Stripe.createFetchHttpClient(),
+  };
+  if (!base) return (stripe = new Stripe(key, options));
   if (!URL.canParse(base)) {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
@@ -23,7 +30,7 @@ export function getStripe(): Stripe {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
   return (stripe = new Stripe(key, {
-    ...timeouts,
+    ...options,
     host: url.hostname,
     port: url.port,
     protocol: url.protocol === "http:" ? "http" : "https",

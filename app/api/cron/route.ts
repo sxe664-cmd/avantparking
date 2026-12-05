@@ -5,13 +5,14 @@ import { runRefundJob } from "@/lib/server/refunds";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 export async function POST(request: Request): Promise<Response> {
+  const deadline = performance.now() + maxDuration * 1_000 - 2_000;
   const secret = process.env.CRON_SECRET;
   const received = Buffer.from(request.headers.get("authorization") ?? "");
   const expected = Buffer.from(`Bearer ${secret ?? ""}`);
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const results = await Promise.allSettled([runRefundJob(), runNotificationJob()]);
+  const results = await Promise.allSettled([runRefundJob(deadline), runNotificationJob(deadline)]);
   const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (errors.length) {
     console.error("Parking cron failed", errors);

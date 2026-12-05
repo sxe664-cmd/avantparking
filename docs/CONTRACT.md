@@ -152,7 +152,7 @@ refreshes the session and redirects.
   staffExtend(id, input, staffId); cancelPermit(id, reason, staffId); refundOrder(orderId,
   amountCents, reason, staffId); listPayments()
 - `auth.ts`: requireStaff() -> {userId, email}
-- `notifications.ts`: runNotificationJob()
+- `notifications.ts`: runNotificationJob(deadline, limit?) using a monotonic deadline in milliseconds
 - `mail-account.ts`: getMailAccount(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
 - Expected user errors are thrown as `AppError(code, message)`; actions return
   `{ ok: false, error, fieldErrors? }` and never leak internals.

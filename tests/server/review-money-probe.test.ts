@@ -1,14 +1,15 @@
 import { expect, test, vi } from "vitest";
-import { query } from "../../lib/db";
+import { DB_QUERY_BUDGET_MS, query } from "../../lib/db";
 import { sendPermitEmail } from "../../lib/server/email";
 import { runNotificationJob } from "../../lib/server/notifications";
+import { runRefundJob } from "../../lib/server/refunds";
 import { refundOrder } from "../../lib/server/staff";
-import { getStripe } from "../../lib/server/stripe";
+import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "../../lib/server/stripe";
 
-vi.mock("../../lib/db", () => ({ query: vi.fn() }));
+vi.mock("../../lib/db", async (original) => ({ ...await original<typeof import("../../lib/db")>(), query: vi.fn() }));
 vi.mock("../../lib/server/email", () => ({ sendPermitEmail: vi.fn() }));
 vi.mock("../../lib/server/settings", () => ({ getSettings: async () => ({}) }));
-vi.mock("../../lib/server/stripe", () => ({ getStripe: vi.fn() }));
+vi.mock("../../lib/server/stripe", async (original) => ({ ...await original<typeof import("../../lib/server/stripe")>(), getStripe: vi.fn() }));
 
 function queueExpiringNotice(minutesUntilExpiry: number) {
   const permitId = "permit-1";
@@ -34,7 +35,7 @@ function queueExpiringNotice(minutesUntilExpiry: number) {
 test("sends a queued expiring notice while the permit is still valid", async () => {
   queueExpiringNotice(1);
 
-  await runNotificationJob();
+  await runNotificationJob(performance.now() + 60_000);
 
   expect(sendPermitEmail).toHaveBeenCalledOnce();
 });
@@ -42,9 +43,45 @@ test("sends a queued expiring notice while the permit is still valid", async () 
 test("skips a queued expiring notice when the permit has already expired", async () => {
   queueExpiringNotice(-1);
 
-  await runNotificationJob();
+  await runNotificationJob(performance.now() + 60_000);
 
   expect(sendPermitEmail).not.toHaveBeenCalled();
+});
+
+test("cron defers refund pagination until another run can finish it", async () => {
+  const deadline = 58_000;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const refund = { id: "refund-1", amountCents: 300, paymentIntent: "pi_test_1" };
+  const remote = { id: "re_test_1", amount: 300, status: "succeeded", metadata: { parking_refund_id: refund.id } };
+  const create = vi.fn();
+  const nextPage = vi.fn(() => remote);
+  const list = vi.fn(async function* () {
+    clock.mockReturnValue(deadline - STRIPE_REQUEST_TIMEOUT_MS - DB_QUERY_BUDGET_MS + 1);
+    yield { id: "re_other", amount: 100 };
+    yield nextPage();
+  });
+  vi.mocked(getStripe).mockReturnValue({ refunds: { list, create } } as unknown as ReturnType<typeof getStripe>);
+  const finished: unknown[][] = [];
+  vi.mocked(query).mockImplementation(async (sql, params) => {
+    if (sql.includes("UPDATE refunds")) return [refund];
+    if (sql.includes("finish_refund")) finished.push(params ?? []);
+    return [];
+  });
+
+  try {
+    await runRefundJob(deadline);
+    expect(nextPage).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(finished).toEqual([]);
+
+    clock.mockReturnValue(0);
+    list.mockImplementationOnce(async function* () { yield remote; });
+    await runRefundJob(deadline);
+    expect(finished).toEqual([[refund.id, "succeeded", remote.id]]);
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 function mockStripeRefund(providerStatus: "pending" | "succeeded") {

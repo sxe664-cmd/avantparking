@@ -1,12 +1,18 @@
 import "server-only";
 import { after } from "next/server";
-import { query } from "../db";
+import { DB_QUERY_BUDGET_MS, query } from "../db";
 import type { Notification, Permit } from "../types";
 import { sendPermitEmail } from "./email";
+import { SMTP_SEND_TIMEOUT_MS } from "./mail-account";
 import { getSettings } from "./settings";
 
+const setupBudgetMs = 2 * DB_QUERY_BUDGET_MS;
+// Claim, permit, paid amount, mail account and finish each use one query.
+const deliveryBudgetMs = 5 * DB_QUERY_BUDGET_MS + SMTP_SEND_TIMEOUT_MS + 2_000;
+
 export async function scheduleNotifications(): Promise<void> {
-  const run = () => runNotificationJob().catch((error) => console.error("Could not run the parking notification job", error));
+  const run = () => runNotificationJob(performance.now() + setupBudgetMs + deliveryBudgetMs + 1_000, 1)
+    .catch((error) => console.error("Could not run the parking notification job", error));
   try {
     after(run);
   } catch {
@@ -14,12 +20,12 @@ export async function scheduleNotifications(): Promise<void> {
   }
 }
 
-export async function runNotificationJob(): Promise<void> {
-  // Stop claiming at 40 seconds to leave time for the last delivery and database write.
-  const claimDeadline = performance.now() + 40_000;
+export async function runNotificationJob(deadline: number, limit = 20): Promise<void> {
+  if (deadline - performance.now() < setupBudgetMs) return;
   await query("SELECT enqueue_due_notifications()", []);
+  if (deadline - performance.now() < DB_QUERY_BUDGET_MS + deliveryBudgetMs) return;
   const settings = await getSettings();
-  for (let processed = 0; processed < 20 && performance.now() < claimDeadline; processed++) {
+  for (let processed = 0; processed < limit && deadline - performance.now() >= deliveryBudgetMs; processed++) {
     const [job] = await query<Notification>("SELECT * FROM claim_notifications(1)", []);
     if (!job) break;
     let error: string | null = null;
