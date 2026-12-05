@@ -61,11 +61,12 @@
 
 @page parking-sign {
   size: auto;
-  margin: 14mm;
+  margin: 0;
 }
 
 @media print {
   :global(body):has(.sign) {
+    page: parking-sign;
     background: #fff;
   }
 
@@ -74,9 +75,8 @@
   }
 
   .sign {
-    page: parking-sign;
     break-inside: avoid;
-    padding: 6mm 0 0;
+    padding: 20mm 14mm 14mm;
     border: 0;
     border-radius: 0;
     background: #fff;
