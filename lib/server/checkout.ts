@@ -117,16 +117,16 @@ async function openCheckout(
 export async function startCheckout(registrationInput: RegistrationInput): Promise<{ url: string }> {
   const parsed = registrationSchema.safeParse(registrationInput);
   if (!parsed.success) throw new AppError("invalid_registration", parsed.error.issues[0].message);
-  const { room, plate, make, color, email, mode, quantity } = parsed.data;
+  const { room, plate, make, color, email, phone, mode, quantity } = parsed.data;
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, new Date());
   const stripe = getStripe();
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
-    "SELECT * FROM reserve_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+    "SELECT * FROM reserve_guest_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     [room, plate, make ?? "", color ?? "", email, mode, quantity, priced.unitRateCents,
-      priced.amountCents, priced.startsAt, priced.endsAt, holdUntil],
+      priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, phone],
   );
   return openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt);
 }
@@ -134,7 +134,8 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
 async function findPermit(token: string): Promise<Permit | null> {
   const id = verifyPermitToken(token);
   if (!id) return null;
-  const [permit] = await query<Permit>("SELECT * FROM permits WHERE id=$1", [id]);
+  const [permit] = await query<Permit>(`SELECT id,code,room,plate,make,color,email,mode,status,source,
+    starts_at,ends_at,created_by,created_at,cancelled_at,cancel_reason FROM permits WHERE id=$1`, [id]);
   return permit ?? null;
 }
 

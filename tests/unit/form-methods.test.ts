@@ -64,7 +64,7 @@ const settings: Settings = {
   notifyExpiring: false, notifyExpired: false,
 };
 const permit: PermitDetail = {
-  id: "permit", code: "ABC", plate: "TEST123", room: "101", email: "guest@example.com",
+  id: "permit", code: "ABC", plate: "TEST123", room: "101", email: "guest@example.com", phone: null,
   make: null, color: null, startsAt: now, endsAt: "2026-12-05T20:00:00Z", status: "active",
   mode: "hourly", source: "manual", createdAt: now, createdBy: null, cancelledAt: null,
   cancelReason: null, orders: [], refunds: [], audit: [], notifications: [],

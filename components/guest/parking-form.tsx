@@ -17,7 +17,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const overnightDefault = settings.overnightDurations[0] ?? 0;
   const [quantity, setQuantity] = useState(settings.hourlyEnabled ? HOURLY_MIN_MINUTES : overnightDefault);
   const [now, setNow] = useState(initialNow);
-  const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "" });
+  const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "", phone: "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
   useEffect(() => { const timer = setInterval(() => setNow(new Date().toISOString()), 60_000); return () => clearInterval(timer); }, []);
   let preview: Quote | null = null;
@@ -34,10 +34,10 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
       {!extension && <div className="grid grid-cols-2 gap-x-4 gap-y-5">{([
         ["room", "Room number", "text", "off"], ["plate", "License plate", "text", "off"],
         ["make", "Make (optional)", "text", "off"], ["color", "Color (optional)", "text", "off"],
-        ["email", "Email address", "email", "email"],
-      ] as const).map(([name, label, type, autoComplete]) => <div key={name} className={name === "email" ? "col-span-2" : ""}>
+        ["email", "Email address", "email", "email"], ["phone", "Phone number", "tel", "tel"],
+      ] as const).map(([name, label, type, autoComplete]) => <div key={name} className={name === "email" || name === "phone" ? "col-span-2" : ""}>
         <label htmlFor={name} className="mb-2 block text-sm font-medium">{label}</label>
-        <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name === "room" || name === "plate" || name === "email"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
+        <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name !== "make" && name !== "color"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : name === "phone" ? 40 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
         {errors?.[name] && <p id={`${name}-error`} className="mt-1 text-sm text-destructive">{errors[name]?.join(". ")}</p>}
       </div>)}</div>}
       <fieldset><legend className="mb-3 text-sm font-medium">Parking type</legend><div className="flex gap-2 rounded-lg bg-muted p-1">{(["hourly", "overnight"] as const).filter((value) => value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled).map((value) => <Button key={value} type="button" variant={value === mode ? "default" : "ghost"} className={`h-11 flex-1 ${selectedButton}`} aria-pressed={value === mode} onClick={() => {

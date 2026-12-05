@@ -43,7 +43,7 @@ export async function listPermits(filters: PermitListFilters = {}): Promise<Perm
     ORDER BY created_at DESC,id`, [q, `%${escape(normalizePlate(q))}%`, `%${escape(q)}%`, filters.status ?? "all"]);
 }
 export async function getPermitDetail(id: string): Promise<PermitDetail | null> {
-  const [permit] = await db<Permit>("SELECT * FROM permits WHERE id=$1", [id]);
+  const [permit] = await db<Permit & { phone: string | null }>("SELECT * FROM permits WHERE id=$1", [id]);
   if (!permit) return null;
   const [orders, refunds, audit, notifications] = await Promise.all([
     db<Order>("SELECT * FROM orders WHERE permit_id=$1 ORDER BY created_at DESC,id", [id]),

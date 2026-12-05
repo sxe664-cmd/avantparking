@@ -135,7 +135,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
         }}>
         <SheetHeader className="border-b px-5 py-5 sm:px-6">
           <SheetTitle className="pr-6 text-xl">{permit.plate} <span className="text-muted-foreground">· {permit.code}</span></SheetTitle>
-          <SheetDescription>Room {permit.room} · {permit.email}</SheetDescription>
+          <SheetDescription>Room {permit.room} · {permit.email}{permit.phone && <> · <a className="underline" href={`tel:${permit.phone}`}>{permit.phone}</a></>}</SheetDescription>
         </SheetHeader>
         <div className="grid gap-5 px-5 py-5 sm:px-6">
           <dl className="grid gap-3 text-sm sm:grid-cols-2 [&_dt]:text-xs [&_dt]:text-muted-foreground">

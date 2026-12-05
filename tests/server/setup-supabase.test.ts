@@ -19,7 +19,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
   try {
     await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE ROLE anon; CREATE ROLE authenticated;');
     await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
-    await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !file.endsWith('0006_hourly_minutes.sql') });
+    await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !/000[67]_.*\.sql$/.test(file) });
     await applyMigrations(client, previous);
     const legacy = (await client.query(`
       WITH permits_to_seed AS (

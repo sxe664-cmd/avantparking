@@ -4,9 +4,15 @@ import {
   settingsSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema,
 } from "../../lib/validation";
 
-const registration = {
+it.each([undefined, "", "call me", "12345"])("rejects an invalid guest phone number (%s)", (phone) => {
+  const result = registrationSchema.safeParse({ ...registration, phone });
+  expect(result.error?.flatten().fieldErrors.phone).toEqual([expect.stringMatching(/phone number/i)]);
+});
+
+const registrationFields = {
   room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
+const registration = { ...registrationFields, phone: "+1 (202) 555-0123" };
 const settings = {
   propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1, 2], overnightDurations: [1, 2],
@@ -17,7 +23,7 @@ const settings = {
 const schemaCases = [
   ["registration", registrationSchema, registration],
   ["extension", extensionSchema, { mode: "hourly", quantity: 120 }],
-  ["staff create", staffCreateSchema, { ...registration, source: "manual", amountCents: 100 }],
+  ["staff create", staffCreateSchema, { ...registrationFields, source: "manual", amountCents: 100 }],
   ["vehicle update", vehicleUpdateSchema, { plate: "AB123", make: "Ford", color: "Blue" }],
   ["staff extend", staffExtendSchema, {
     expectedEndsAt: "2027-03-14T15:00:00Z", newEndsAt: "2027-03-15T15:00:00Z", amountCents: 0, note: "Courtesy",

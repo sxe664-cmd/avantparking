@@ -44,7 +44,7 @@ const durations = (label: string) => z.array(z.unknown(), { error: `Choose ${lab
     error: `Use positive whole numbers up to ${Number.MAX_SAFE_INTEGER} for ${label} durations`, abort: true,
   }).pipe(z.array(quantity));
 
-export const registrationSchema = z.object({
+const registrationFields = z.object({
   room: text("a room number", 30),
   plate,
   make: vehicleText("the vehicle make"),
@@ -52,14 +52,20 @@ export const registrationSchema = z.object({
   email: text("an email address", 254).pipe(z.string().email({ error: "Enter a valid email address", abort: true })),
   mode,
   quantity,
-}, { error: "Complete the registration form" }).refine(validDuration, durationIssue);
+}, { error: "Complete the registration form" });
+
+export const registrationSchema = registrationFields.extend({
+  phone: text("a phone number", 40)
+    .transform((value) => value.replace(/[\s().-]/g, ""))
+    .pipe(z.string().regex(/^\+?\d{7,15}$/, "Enter a valid phone number")),
+}).refine(validDuration, durationIssue);
 
 export const extensionSchema = z.object({ quantity, mode }, { error: "Choose parking and duration" })
   .refine(validDuration, durationIssue);
-export const staffCreateSchema = registrationSchema.safeExtend({
+export const staffCreateSchema = registrationFields.extend({
   source: z.enum(["manual", "complimentary"], { error: "Choose manual or complimentary parking" }),
   amountCents: cents,
-}).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
+}).refine(validDuration, durationIssue).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
   message: "Complimentary permits must have a zero amount", path: ["amountCents"],
 });
 export const vehicleUpdateSchema = z.object({ plate, make: vehicleText("the vehicle make"), color: vehicleText("the vehicle color") }, { error: "Enter the vehicle details" });

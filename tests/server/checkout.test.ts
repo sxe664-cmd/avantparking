@@ -14,7 +14,7 @@ import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
 const signer = new Stripe("sk_test_synthetic_checkout");
-const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", mode: "hourly", quantity: 60 } as const;
+const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", phone: "+1 (202) 555-0123", mode: "hourly", quantity: 60 } as const;
 type SyntheticSession = {
   id: string;
   url: string;
@@ -151,6 +151,15 @@ function markPaid(session: SyntheticSession) {
   session.status = "complete";
   session.payment_status = "paid";
 }
+
+it("stores the normalized phone on the permit without exposing it on the guest permit link", async () => {
+  const { token } = await open();
+  const permit = await getPermitByToken(token);
+  expect(permit).not.toBeNull();
+  expect(permit).not.toHaveProperty("phone");
+  const { rows } = await db.pool.query("SELECT phone FROM permits WHERE id=$1", [permit!.id]);
+  expect(rows).toEqual([{ phone: "+12025550123" }]);
+});
 
 function deliver(object: { id: string; status?: string }, options?: { valid?: boolean; type?: string }) {
   const payload = JSON.stringify({

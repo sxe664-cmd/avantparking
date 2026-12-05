@@ -204,7 +204,7 @@ test('all tables have RLS, no policies, and transition functions are invokers wi
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(15);
+  expect(functions).toHaveLength(16);
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 

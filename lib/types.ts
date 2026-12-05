@@ -34,6 +34,7 @@ export interface RegistrationInput {
   make?: string;
   color?: string;
   email: string;
+  phone: string;
   mode: ParkingMode;
   quantity: number;
 }
@@ -132,6 +133,7 @@ export interface Dashboard {
 
 export type PermitListItem = Permit;
 export interface PermitDetail extends Permit {
+  phone: string | null;
   orders: Order[];
   refunds: Refund[];
   audit: AuditEvent[];
@@ -146,7 +148,7 @@ export interface PaymentRecord extends Order {
 }
 
 export interface ExtensionInput { quantity: number; mode: ParkingMode }
-export interface StaffCreateInput extends RegistrationInput {
+export interface StaffCreateInput extends Omit<RegistrationInput, "phone"> {
   source: "manual" | "complimentary";
   amountCents: number;
 }
