@@ -41,3 +41,16 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Rules and what enforces them
+
+Based on payment review findings in `.worktrees/mutate/REVIEW.md` and corrections in commits `e1df7de`, `f19fe2f`, and `b11b7a0`. References below exist; listing a check does not claim it was run.
+
+| Rule | Enforcing check or gap |
+| --- | --- |
+| Reconcile interrupted settlements and refunds; preserve provider IDs and recover without duplicate money movement. | `tests/server/checkout.test.ts`: `refunds a late payment exactly once after replaying an interrupted settlement with a full lot`; `recovers a staff reservation interrupted before calling Stripe exactly once`; `finds a refund by metadata after a lost response even after the idempotency window`. `tests/server/review-money-probe.test.ts`: `returns the stored provider ID for a pending staff card refund`. |
+| Keep capacity decisions in the shared SQL occupancy functions; do not duplicate the rule in callers. | `tests/db/transitions.test.ts`: `many separate connections cannot reserve beyond capacity`; `expired permit with pending extension still occupies exactly one slot`. `tests/server/staff.test.ts`: `capacity counts distinct permits and clamps available when capacity is reduced`. Single-owner/no-duplication rule: **NOT ENFORCED**. |
+| E2e must own its local stack and reject occupied ports rather than drive another app. | `tests/e2e/local-stack.check.ts` asserts occupied IPv4/IPv6 ports are rejected without stopping existing listeners; `playwright.config.ts` sets `reuseExistingServer: false` and uses the shared stack URL. |
+| Show plain-English validation and status labels, never raw schema errors or internal `void`. | `tests/unit/validation.test.ts`: `covers empty and garbage input for %s` rejects raw schema wording. `tests/e2e/parking.spec.ts`: `staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue` asserts `Not paid` in the filter, row, and detail dialog. |
+| Render staff pages per request; do not prerender live staff data as static. | **NOT ENFORCED** by a regression check. Current safeguard: `app/staff/(app)/layout.tsx` exports `dynamic = "force-dynamic"`. |
+| Let pending DB operations finish before reset/teardown and allow DB tests time under load. | `tests/db/transitions.test.ts` drains `previousTest` before reset/teardown and uses `finishTogether`; `vitest.config.ts` gives the database project 30-second test and 120-second hook timeouts. Load-flakiness regression check: **NOT ENFORCED**. |
