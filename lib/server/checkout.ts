@@ -125,7 +125,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
     "SELECT * FROM reserve_guest_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-    [room, plate, make ?? "", color ?? "", email, mode, quantity, priced.unitRateCents,
+    [room || null, plate, make, color ?? "", email, mode, quantity, priced.unitRateCents,
       priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, phone],
   );
   return openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt);

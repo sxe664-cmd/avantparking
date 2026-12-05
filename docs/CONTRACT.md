@@ -44,6 +44,8 @@
   whitespace and hyphens; legacy values remain readable), make, color, email, phone (required for new guest registrations, nullable for existing and staff-created permits), mode `hourly|overnight`, status `pending|active|cancelled|void`,
   source `online|manual|complimentary`, starts_at, ends_at, created_by uuid, created_at,
   cancelled_at, cancel_reason. "Expired" is derived: active and ends_at <= now(). Never stored.
+  New guest registrations require vehicle make. Room and vehicle color are optional and stored as
+  null when omitted. Staff creation and legacy permits retain their existing field rules.
 - `orders` (checkout intents and payment history): id, permit_id, kind `initial|extension`,
   method `stripe|offline`, quantity (minutes for hourly, nights for overnight), mode, unit_rate_cents, amount_cents, previous_ends_at,
   new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
@@ -71,8 +73,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 - `reserve_permit(guest fields, mode, quantity, unit_rate, amount, starts_at, ends_at, hold_until)`
   -> permit_id, order_id, replaced_session_ids[]. Voids live pending holds with the same plate AND
   email first. Raises `capacity_full`.
-- `reserve_guest_permit(..., phone)` calls the shared reservation function and stores the guest
-  phone number in the same transaction. Staff can see it in permit details.
+- `reserve_guest_permit(..., phone)` validates the required guest fields and calls the shared reservation
+  function. It stores the phone number in the same transaction. Staff can see it in permit details.
 - `reserve_extension(permit_id, quantity, mode, unit_rate, amount, previous_ends_at, new_ends_at,
   hold_until)` -> order_id, replaced_session_ids[]. Only for active, unexpired permits
   (`not_extendable`); `previous_ends_at` must equal current (`stale_quote`).

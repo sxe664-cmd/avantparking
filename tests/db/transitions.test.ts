@@ -45,6 +45,27 @@ async function settle(order: string, id = `cs_${order}`, amount = 300) {
   try { return (await client.query('SELECT settle_order($1,$2,$3,$4) AS outcome', [order,id,`pi_${order}`,amount])).rows[0].outcome; }
   finally { client.release(); }
 }
+test('guest reservations require plate and make and accept missing room and color', async () => {
+  const reserveGuest = (plate: string | null, make: string | null, room: string | null, color: string | null) =>
+    db.pool.query(`SELECT * FROM reserve_guest_permit($1,$2,$3,$4,'guest@example.com','hourly',
+      60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2025550127')`,
+    [room, plate, make, color]);
+
+  await expect(reserveGuest(null, 'Toyota', null, '')).rejects.toMatchObject({ code: '23514' });
+  await expect(reserveGuest('ABC1234', null, null, '')).rejects.toMatchObject({ code: '23514' });
+  await expect(reserveGuest('ABC1234', ' \t ', null, '')).rejects.toMatchObject({ code: '23514' });
+  expect((await db.pool.query('SELECT COUNT(*)::int AS count FROM permits')).rows[0].count).toBe(0);
+
+  const { rows: [{ permit_id, order_id }] } = await reserveGuest('ABC1234', ' Toyota ', null, ' \t ');
+  const { rows: [permit] } = await db.pool.query('SELECT plate, make, color, room FROM permits WHERE id=$1', [permit_id]);
+  expect(permit).toEqual({ plate: 'ABC1234', make: 'Toyota', color: null, room: null });
+  await session(order_id);
+  expect(await settle(order_id)).toBe('activated');
+
+  await reserveGuest('ABC1235', 'Toyota', ' 204 ', ' White ');
+  const { rows: [withDetails] } = await db.pool.query("SELECT room, color FROM permits WHERE plate='ABC1235'");
+  expect(withDetails).toEqual({ room: '204', color: 'White' });
+});
 test('many separate connections cannot reserve beyond capacity', async () => {
   await db.pool.query('UPDATE settings SET capacity=3');
   const results = await Promise.allSettled(Array.from({length: 30}, (_, i) => reserve(`CAR${i}`)));

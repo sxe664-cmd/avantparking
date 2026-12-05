@@ -60,15 +60,32 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     <input type="hidden" name="endsAt" value={preview?.endsAt ?? ""} />
     <input type="hidden" name="amountCents" value={preview?.amountCents ?? ""} />
     <fieldset disabled={pending} className="space-y-6 disabled:opacity-70">
-      {!extension && <div className="grid grid-cols-2 gap-x-4 gap-y-5">{([
-        ["room", "Room number", "text", "off"], ["plate", "License plate", "text", "off"],
-        ["make", "Make (optional)", "text", "off"], ["color", "Color (optional)", "text", "off"],
-        ["email", "Email address", "email", "email"], ["phone", "Phone number", "tel", "tel"],
-      ] as const).map(([name, label, type, autoComplete]) => <div key={name} className={name === "email" || name === "phone" ? "col-span-2" : ""}>
-        <label htmlFor={name} className="mb-2 block text-sm font-medium">{label}</label>
-        <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name !== "make" && name !== "color"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : name === "phone" ? 40 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
-        {errors?.[name] && <p id={`${name}-error`} className="mt-1 text-sm text-destructive">{errors[name]?.join(". ")}</p>}
-      </div>)}</div>}
+      {!extension && <div>
+        <p className="mb-3 text-right text-xs text-muted-foreground">* Required fields</p>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-5">
+          {([
+            { name: "plate", label: "License plate", type: "text", autoComplete: "off", placeholder: "ABC1234", required: true, maxLength: 20 },
+            { name: "make", label: "Vehicle make", type: "text", autoComplete: "off", placeholder: "Toyota", required: true, maxLength: 80 },
+            { name: "color", label: "Vehicle color", type: "text", autoComplete: "off", placeholder: "White", required: false, maxLength: 80 },
+            { name: "room", label: "Room number", type: "text", autoComplete: "off", placeholder: "204", required: false, maxLength: 30 },
+            { name: "email", label: "Email address", type: "email", autoComplete: "email", required: true, maxLength: 254 },
+            { name: "phone", label: "Phone number", type: "tel", autoComplete: "tel", required: true, maxLength: 40 },
+          ] as const).map(({ name, label, ...input }) => (
+            <div key={name} className={name === "email" || name === "phone" ? "col-span-2" : ""}>
+              <label htmlFor={name} className="mb-2 block text-sm font-medium">
+                {label}{input.required && <span aria-hidden="true" className="ml-1 text-muted-foreground">*</span>}
+              </label>
+              <Input {...input} id={name} name={name}
+                autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined}
+                autoCorrect="off" spellCheck={false}
+                className={`h-12 border-slate-500/80 bg-slate-50 shadow-none placeholder:text-slate-500 focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`}
+                value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })}
+                aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
+              {errors?.[name] && <p id={`${name}-error`} className="mt-1 text-sm text-destructive">{errors[name]?.join(". ")}</p>}
+            </div>
+          ))}
+        </div>
+      </div>}
       <fieldset>
         <legend id={parkingTypeLabel} className="mb-3 text-sm font-medium">Parking type</legend>
         <div

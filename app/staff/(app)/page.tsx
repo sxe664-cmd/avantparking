@@ -147,9 +147,9 @@ export default async function StaffDashboard({ searchParams }: {
                         <Link href={href(false, permit.id)} prefetch={false} scroll={false} id={`permit-${permit.id}`}
                           aria-label={`Open permit ${permit.code} for ${permit.plate}`}
                           className="font-semibold break-words hover:underline">{permit.plate}</Link>
-                        <p className="text-xs text-muted-foreground">{permit.code}<span className="sm:hidden"> · Room {permit.room}</span></p>
+                        <p className="text-xs text-muted-foreground">{permit.code}{permit.room && <span className="sm:hidden"> · Room {permit.room}</span>}</p>
                       </TableCell>
-                      <TableCell className="hidden sm:table-cell">{permit.room}</TableCell>
+                      <TableCell className="hidden sm:table-cell">{permit.room || "—"}</TableCell>
                       <TableCell className="hidden whitespace-normal break-all lg:table-cell">{permit.email}</TableCell>
                       <TableCell className="whitespace-normal">
                         <StaffStatus status={displayStatus(permit, now)} />

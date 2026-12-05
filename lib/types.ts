@@ -29,9 +29,9 @@ export interface MailAccount {
 }
 
 export interface RegistrationInput {
-  room: string;
+  room?: string;
   plate: string;
-  make?: string;
+  make: string;
   color?: string;
   email: string;
   phone: string;
@@ -47,7 +47,7 @@ export interface Staff {
 export interface Permit {
   id: string;
   code: string;
-  room: string;
+  room: string | null;
   plate: string;
   make: string | null;
   color: string | null;
@@ -142,13 +142,15 @@ export interface PermitDetail extends Permit {
 
 export interface PaymentRecord extends Order {
   permitCode: string;
-  room: string;
+  room: string | null;
   plate: string;
   refundedCents: number;
 }
 
 export interface ExtensionInput { quantity: number; mode: ParkingMode }
-export interface StaffCreateInput extends Omit<RegistrationInput, "phone"> {
+export interface StaffCreateInput extends Omit<RegistrationInput, "phone" | "room" | "make"> {
+  room: string;
+  make?: string;
   source: "manual" | "complimentary";
   amountCents: number;
 }

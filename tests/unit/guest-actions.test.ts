@@ -23,7 +23,7 @@ const settings: Settings = {
 
 function form(endsAt: string, amountCents = "2500") {
   const data = new FormData();
-  for (const [key, value] of Object.entries({ room: "101", plate: "AB123", email: "guest@example.com", phone: "2025550123", mode: "overnight", quantity: "1", endsAt, amountCents })) data.set(key, value);
+  for (const [key, value] of Object.entries({ plate: "AB123", make: "Toyota", email: "guest@example.com", phone: "2025550123", mode: "overnight", quantity: "1", endsAt, amountCents })) data.set(key, value);
   return data;
 }
 

@@ -176,6 +176,24 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   }
 });
 
+test("confirmation email omits absent room and color from text and HTML", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const permit = {
+    id: staffId, plate: "ABC123", make: "Toyota", room: null, color: null,
+    email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
+  } as Permit;
+  const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
+  await email.sendPermitEmail("confirmation", permit, settings, 1234, "confirmation:no-room");
+
+  expect(smtp.messages).toHaveLength(1);
+  const [message] = smtp.messages;
+  for (const body of [message.text, message.html]) {
+    expect(body).toContain("Plate: ABC123");
+    expect(body).toContain("$12.34");
+    expect(body).not.toMatch(/Room:|Color:|null/);
+  }
+});
+
 test("stores encrypted credentials, keeps them on a blank save and authenticates with the decrypted password", async () => {
   expect(await getMailAccount()).toBeNull();
   await expect(saveMailAccount({ address, senderName }, staffId))

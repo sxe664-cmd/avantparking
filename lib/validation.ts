@@ -33,8 +33,8 @@ const validDuration = (value: { mode: z.infer<typeof mode>; quantity: number }) 
 const durationIssue = {
   message: "Choose at least 1 hour, in 15-minute increments", path: ["quantity"],
 };
-const vehicleText = (label: string) => z.string({ error: `Enter ${label} as text` }).pipe(z.string().trim()
-  .max(80, { error: `Keep ${label} to 80 characters or fewer`, abort: true })).optional();
+const optionalText = (label: string, maximum = 80) => z.string({ error: `Enter ${label} as text` }).pipe(z.string().trim()
+  .max(maximum, { error: `Keep ${label} to ${maximum} characters or fewer`, abort: true })).optional();
 const reason = text("a reason", 1000);
 const dateTime = (label: string) => z.string({ error: `Enter ${label}` }).pipe(z.string()
   .min(1, { error: `Enter ${label}`, abort: true })
@@ -47,14 +47,16 @@ const durations = (label: string) => z.array(z.unknown(), { error: `Choose ${lab
 const registrationFields = z.object({
   room: text("a room number", 30),
   plate,
-  make: vehicleText("the vehicle make"),
-  color: vehicleText("the vehicle color"),
+  make: optionalText("the vehicle make"),
+  color: optionalText("the vehicle color"),
   email: text("an email address", 254).pipe(z.string().email({ error: "Enter a valid email address", abort: true })),
   mode,
   quantity,
 }, { error: "Complete the registration form" });
 
 export const registrationSchema = registrationFields.extend({
+  room: optionalText("the room number", 30),
+  make: text("a vehicle make", 80),
   phone: text("a phone number", 40)
     .transform((value) => value.replace(/[\s().-]/g, ""))
     .pipe(z.string().regex(/^\+?\d{7,15}$/, "Enter a valid phone number")),
@@ -68,7 +70,7 @@ export const staffCreateSchema = registrationFields.extend({
 }).refine(validDuration, durationIssue).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
   message: "Complimentary permits must have a zero amount", path: ["amountCents"],
 });
-export const vehicleUpdateSchema = z.object({ plate, make: vehicleText("the vehicle make"), color: vehicleText("the vehicle color") }, { error: "Enter the vehicle details" });
+export const vehicleUpdateSchema = z.object({ plate, make: optionalText("the vehicle make"), color: optionalText("the vehicle color") }, { error: "Enter the vehicle details" });
 export const staffExtendSchema = z.object({
   newEndsAt: dateTime("the new end time"),
   expectedEndsAt: dateTime("the current end time"),

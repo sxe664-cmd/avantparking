@@ -40,12 +40,13 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
   const refundInProgress = refundOrders.some((order) => order.refundState === "pending" && order.refundedCents < order.amountCents);
   const refundComplete = refundOrders.every((order) => order.refundedCents >= order.amountCents);
   const paid = permit.orders.filter((order) => order.status === "paid").reduce((sum, order) => sum + order.amountCents, 0);
+  const vehicleDetails = [permit.room && `Room ${permit.room}`, permit.make, permit.color].filter(Boolean).join(" · ");
   const labels = { active: "Active", expiring: "Expiring soon", expired: "Expired", pending: "Payment pending", released: "Payment not completed", cancelled: "Cancelled", refund_due: refundFailed ? "Refund failed" : refundInProgress ? "Refund in progress" : "Refund needs attention", refunded: "Refunded" };
   return <GuestShell>
     <div className="mb-6 flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">Your parking permit</h1><Badge variant="outline" className={`px-3 py-1 ${active ? state === "expiring" ? "border-amber-200 bg-amber-50 text-warning" : "border-green-200 bg-green-50 text-success" : ""}`}>{labels[state]}</Badge></div>
     <section className="rounded-xl border bg-white p-6 sm:p-7">
       <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Permit {permit.code}</p><p className="mt-4 break-all text-4xl font-semibold tracking-tight">{permit.plate}</p>
-      <p className="mt-2 text-sm text-muted-foreground">Room {permit.room}{[permit.make, permit.color].filter(Boolean).length ? ` · ${[permit.make, permit.color].filter(Boolean).join(" · ")}` : ""}</p>
+      {vehicleDetails && <p className="mt-2 text-sm text-muted-foreground">{vehicleDetails}</p>}
       <dl className="mt-6 space-y-4 border-t pt-5"><div><dt className="text-xs text-muted-foreground">Valid from</dt><dd className="mt-1 text-sm">{formatDateTime(permit.startsAt, settings.timezone)}</dd></div><div><dt className="text-xs text-muted-foreground">Valid until</dt><dd className="mt-1 text-base font-semibold">{formatDateTime(permit.endsAt, settings.timezone)}</dd></div><div className="flex items-center justify-between border-t pt-4"><dt className="text-sm text-muted-foreground">Amount paid</dt><dd className="font-semibold">{formatMoney(paid)}</dd></div></dl>
       {active && search.checkout === "cancelled" && <p role="status" className="mt-5 text-sm leading-6 text-muted-foreground">Extension not paid. Your current permit is unchanged.</p>}
       {state === "active" && <p className="mt-5 text-sm text-success">Your parking is confirmed. Keep this link to view or extend your permit.</p>}

@@ -14,7 +14,7 @@ import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
 const signer = new Stripe("sk_test_synthetic_checkout");
-const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", phone: "+1 (202) 555-0123", mode: "hourly", quantity: 60 } as const;
+const registration = { plate: "TEST-1", make: "Toyota", email: "guest@example.com", phone: "+1 (202) 555-0123", mode: "hourly", quantity: 60 } as const;
 type SyntheticSession = {
   id: string;
   url: string;
@@ -220,7 +220,8 @@ describe("synthetic checkout against embedded Postgres", () => {
     const replies = await Promise.all([deliver(session), deliver(session)]);
     expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
     expect(await getPermitByToken(token)).toMatchObject({
-      status: "active", plate: "TEST1", orders: [{ status: "paid", stripeSessionId: session.id, amountCents: 300 }],
+      status: "active", plate: "TEST1", make: "Toyota", room: null, color: null,
+      orders: [{ status: "paid", stripeSessionId: session.id, amountCents: 300 }],
     });
     const key = "confirmation:" + session.metadata.order_id;
     expect((await db.pool.query("SELECT dedupe_key FROM notifications")).rows).toEqual([{ dedupe_key: key }]);

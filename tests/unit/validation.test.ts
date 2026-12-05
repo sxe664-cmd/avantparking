@@ -12,7 +12,7 @@ it.each([undefined, "", "call me", "12345"])("rejects an invalid guest phone num
 const registrationFields = {
   room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
-const registration = { ...registrationFields, phone: "+1 (202) 555-0123" };
+const registration = { ...registrationFields, make: "Toyota", phone: "+1 (202) 555-0123" };
 const settings = {
   propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1, 2], overnightDurations: [1, 2],
@@ -97,6 +97,13 @@ describe("registration and staff validation", () => {
     expect(registrationSchema.parse(registration).plate).toBe("AB123");
     expect(vehicleUpdateSchema.parse({ plate: "ab-123" }).plate).toBe("AB123");
   });
+  it("requires guest plate and make and accepts omitted or blank room and color", () => {
+    const required = { plate: "ABC1234", make: "Toyota", email: "guest@example.com", phone: "2025550123", mode: "hourly", quantity: 60 };
+    expect(registrationSchema.safeParse(required).success).toBe(true);
+    expect(registrationSchema.safeParse({ ...required, room: " ", color: " " }).success).toBe(true);
+    expect(registrationSchema.safeParse({ ...required, make: undefined }).success).toBe(false);
+    expect(registrationSchema.safeParse({ ...required, plate: undefined }).success).toBe(false);
+  });
   it.each([[" a- ", false], [" a-1 ", true], [" abcd-1234 ", true], [" abcd-12345 ", false]])(
     "validates normalized plate length for %s across guest and staff writes", (plate, accepted) => {
       const input = { ...registration, plate };
@@ -106,7 +113,7 @@ describe("registration and staff validation", () => {
     },
   );
   it.each([
-    { room: " " }, { plate: " - " }, { plate: "AB!123" }, { email: "invalid" },
+    { make: " " }, { plate: " - " }, { plate: "AB!123" }, { email: "invalid" },
     { mode: "daily" }, { quantity: 0 }, { quantity: 1.5 }, { quantity: 45 }, { quantity: 59 }, { quantity: 61 },
   ])("rejects invalid guest fields %j", (change) => {
     expect(registrationSchema.safeParse({ ...registration, ...change }).success).toBe(false);

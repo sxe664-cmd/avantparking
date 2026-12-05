@@ -64,7 +64,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
@@ -100,10 +100,16 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await page.goto('/');
   await capture(page,'guest-hourly');
   await page.setViewportSize(sizes[0]);
-  const make = await page.getByLabel('Make (optional)', { exact:true }).boundingBox();
-  const color = await page.getByLabel('Color (optional)', { exact:true }).boundingBox();
-  expect(make?.y).toBeDefined();
-  expect(make?.y).toBe(color?.y);
+  const plate = page.getByRole('textbox', { name: 'License plate', exact: true });
+  const make = page.getByRole('textbox', { name: 'Vehicle make', exact: true });
+  const color = page.getByRole('textbox', { name: 'Vehicle color', exact: true });
+  const room = page.getByRole('textbox', { name: 'Room number', exact: true });
+  await expect(plate).toHaveJSProperty('required', true);
+  await expect(make).toHaveJSProperty('required', true);
+  await expect(color).toHaveJSProperty('required', false);
+  await expect(room).toHaveJSProperty('required', false);
+  expect((await plate.boundingBox())?.y).toBe((await make.boundingBox())?.y);
+  expect((await color.boundingBox())?.y).toBe((await room.boundingBox())?.y);
   await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
   const dial = page.getByRole('slider', { name: 'Parking duration' });
   await dial.scrollIntoViewIfNeeded();
@@ -138,6 +144,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   expect(permitHtml).not.toContain('abcdefghijklmnop');
   await expect.poll(async()=> (await emails()).filter(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR')).length).toBe(1);
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
+  expect(email.text).not.toMatch(/^Room:/m);
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
   const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
   await dial.press('ArrowRight');
@@ -155,7 +162,7 @@ test('cancel and decline never activate; capacity full; tampered token 404',asyn
   await page.getByRole('button',{name:'Release my space'}).click(); await expect(page.getByText('Payment not completed',{exact:true})).toBeVisible();
   expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('void');
   const original=(await pool.query('select capacity from settings')).rows[0].capacity;
-  try { await pool.query('update settings set capacity=1'); await page.goto('/'); await page.getByLabel('Room number').fill('103'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByLabel('Phone number').fill('2025550123'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
+  try { await pool.query('update settings set capacity=1'); await page.goto('/'); await page.getByLabel('Room number').fill('103'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByLabel('Phone number').fill('2025550123'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
   const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
 });
 
