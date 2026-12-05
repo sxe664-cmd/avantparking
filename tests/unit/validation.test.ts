@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  cancelSchema, extensionSchema, normalizePlate, refundSchema, registrationSchema,
+  cancelSchema, extensionSchema, mailAccountSchema, normalizePlate, refundSchema, registrationSchema,
   settingsSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema,
 } from "../../lib/validation";
 
@@ -25,6 +25,9 @@ const schemaCases = [
   ["cancel", cancelSchema, { reason: "Guest request" }],
   ["refund", refundSchema, { amountCents: 100, reason: "Duplicate" }],
   ["settings", settingsSchema, settings],
+  ["mail account", mailAccountSchema, {
+    address: "parking@example.com", senderName: "Parking", appPassword: "abcd efgh ijkl mnop",
+  }],
 ] as const;
 
 describe("plain-English validation feedback", () => {
@@ -63,6 +66,22 @@ describe("plain-English validation feedback", () => {
     if (!result.success) {
       expect(result.error.flatten().fieldErrors.plate).toEqual(["Enter a license plate"]);
     }
+  });
+});
+
+describe("mail account validation", () => {
+  const account = { address: "parking@example.com", senderName: "Parking" };
+  it("accepts a grouped app password and treats a blank password as omitted", () => {
+    expect(mailAccountSchema.parse({ ...account, appPassword: "abcd efgh ijkl mnop" }).appPassword)
+      .toBe("abcdefghijklmnop");
+    expect(mailAccountSchema.parse({ ...account, appPassword: " " }).appPassword).toBeUndefined();
+    expect(mailAccountSchema.parse(account).appPassword).toBeUndefined();
+  });
+  it.each([
+    { address: "not an email" }, { senderName: "Parking\nBcc: another@example.com" }, { senderName: "\rParking" },
+    { senderName: "x".repeat(81) }, { appPassword: "abcdefghijklmno1" }, { appPassword: "abcdefghijklmnop\n" },
+  ])("rejects invalid mail account fields %j", (change) => {
+    expect(mailAccountSchema.safeParse({ ...account, ...change }).success).toBe(false);
   });
 });
 

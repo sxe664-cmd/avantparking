@@ -195,9 +195,13 @@ test('abandoned notification claims are reclaimed and bounded; settings toggles 
 });
 test('all tables have RLS, no policies, and transition functions are invokers without public execute', async () => {
   const tables = (await db.pool.query("SELECT relname,relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname")).rows;
-  expect(tables).toHaveLength(7);
+  expect(tables).toHaveLength(8);
   expect(tables.every(t => t.relrowsecurity)).toBe(true);
   expect((await db.pool.query("SELECT * FROM pg_policies WHERE schemaname='public'")).rows).toHaveLength(0);
+  expect((await db.pool.query(`
+    SELECT a.privilege_type FROM pg_class c, aclexplode(c.relacl) a
+    WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
+  `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
   expect(functions).toHaveLength(15);
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);

@@ -140,7 +140,7 @@ export function SettingsForm({
         <section aria-labelledby="notifications-heading" className={sectionClass}>
           <div className="space-y-1">
             <h2 id="notifications-heading" className="text-lg font-semibold">Notifications</h2>
-            <p className="text-sm text-muted-foreground">Guests always receive a confirmation.</p>
+            <p className="text-sm text-muted-foreground">Guests receive confirmations when email sending is set up below.</p>
           </div>
           <div className={gridClass}>
             {textField("reminderMinutes", "Reminder lead time (minutes)", {

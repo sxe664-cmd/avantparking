@@ -62,6 +62,19 @@ export const staffExtendSchema = z.object({
 export const cancelSchema = z.object({ reason }, { error: "Enter a cancellation reason" });
 export const refundSchema = z.object({ amountCents: wholeNumber("the refund in cents", 1), reason }, { error: "Enter a refund amount and reason" });
 
+export const mailAccountSchema = z.object({
+  address: text("the sending email address", 254)
+    .pipe(z.email({ error: "Enter a valid sending email address" })),
+  senderName: z.string({ error: "Enter a sender name" })
+    .refine((value) => !/[\r\n]/.test(value), { error: "Enter the sender name on one line", abort: true })
+    .pipe(text("a sender name", 80)),
+  appPassword: z.string({ error: "Enter the Gmail app password" })
+    .transform((value) => value.replaceAll(" ", ""))
+    .refine((value) => value === "" || /^[A-Za-z]{16}$/.test(value), "Enter a 16-letter Gmail app password")
+    .transform((value) => value || undefined)
+    .optional(),
+}, { error: "Complete the mail account settings" });
+
 export const settingsSchema = z.object({
   propertyName: text("a property name", 160),
   capacity: wholeNumber("the capacity"),

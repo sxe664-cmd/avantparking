@@ -1,6 +1,6 @@
 import { createServer } from 'node:net';
 
-const defaults = { app: 4310, auth: 4311, stripe: 4312, resend: 4313 } as const;
+const defaults = { app: 4310, auth: 4311, stripe: 4312, smtp: 4313 } as const;
 export const ports = Object.fromEntries(Object.entries(defaults).map(([service, fallback]) => {
   const variable = `LOCAL_${service.toUpperCase()}_PORT`;
   const port = Number(process.env[variable] ?? fallback);
@@ -13,7 +13,7 @@ export const urls = {
   app: `http://localhost:${ports.app}`,
   auth: `http://localhost:${ports.auth}`,
   stripe: `http://localhost:${ports.stripe}`,
-  resend: `http://localhost:${ports.resend}`,
+  smtp: `smtp://127.0.0.1:${ports.smtp}`,
 };
 
 export async function assertPortsAvailable(checkPorts: readonly number[]) {

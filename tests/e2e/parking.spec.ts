@@ -68,6 +68,33 @@ async function purchase(page: Page, plate: string, overnight=false) { await page
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
+test('staff email settings keep credentials private and send a test email', async ({ page, request }) => {
+  const address = 'parking.sender@gmail.com';
+  const password = 'abcdefghijklmnop';
+  await login(page);
+  await page.goto('/staff/settings');
+  await waitForHydration(page);
+  await page.getByLabel('Gmail address', { exact: true }).fill(address);
+  await page.getByLabel('Sender name', { exact: true }).fill('Parking Test');
+  await page.getByLabel('App password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
+  await expect(page.getByText('Email settings saved.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('App password', { exact: true })).toHaveValue('');
+  await page.reload();
+  await expect(page.getByLabel('Gmail address', { exact: true })).toHaveValue(address);
+  await expect(page.getByLabel('App password', { exact: true })).toHaveValue('');
+  expect(await page.content()).not.toContain(password);
+  expect(await (await request.get('/staff/settings')).text()).not.toContain(password);
+  const guestHtml = await (await request.get('/')).text();
+  expect(guestHtml).not.toContain(address);
+  expect(guestHtml).not.toContain(password);
+  await page.getByRole('button', { name: 'Send test email', exact: true }).click();
+  await expect(page.getByText('Test email sent to staff@example.test. Check your inbox.', { exact: true })).toBeVisible();
+  await expect.poll(async () => (await emails()).filter(email =>
+    email.subject === 'Avant Parking test email' && email.to.includes('staff@example.test')).length).toBe(1);
+  await capture(page, 'settings-email');
+});
+
 test('purchase hourly, confirmation link, extension, overnight and responsive guest evidence',async({page})=>{
   await page.setViewportSize(sizes[0]);
   await page.goto('/');
@@ -82,6 +109,9 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.getByRole('alert')).toBeVisible(); await capture(page,'guest-validation-overnight');
   await page.getByRole('button',{name:'Hourly',exact:true}).click(); await capture(page,'guest-validation-hourly');
   await purchase(page,'E2EHOUR'); await pay(page); await capture(page,'success');
+  const permitHtml = await page.content();
+  expect(permitHtml).not.toContain('parking.sender@gmail.com');
+  expect(permitHtml).not.toContain('abcdefghijklmnop');
   await expect.poll(async()=> (await emails()).filter(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR')).length).toBe(1);
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();

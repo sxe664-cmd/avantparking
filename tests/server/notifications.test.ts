@@ -1,76 +1,209 @@
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { createServer, type Server } from 'node:http';
-import { startDatabase } from '../db/harness';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import nodemailer from "nodemailer";
+import { POST } from "../../app/api/cron/route";
+import { sendPermitEmail } from "../../lib/server/email";
+import { getMailAccount, saveMailAccount, sendTestEmail } from "../../lib/server/mail-account";
+import { runNotificationJob } from "../../lib/server/notifications";
+import type { Permit, Settings } from "../../lib/types";
+import { startDatabase } from "../db/harness";
+import { smtpAccount, startFakeSmtp } from "./fake-smtp";
+
+const staffId = "00000000-0000-4000-8000-000000000001";
+const { address, senderName, appPassword } = smtpAccount;
 let database: Awaited<ReturnType<typeof startDatabase>>;
-let server: Server;
-let failure = false;
-const sends = new Map<string, unknown>();
-vi.mock('../../lib/db', () => ({ query: async (text: string, params: unknown[]) => {
-  const { rows } = await database.pool.query(text, params);
-  return rows.map(row => Object.fromEntries(Object.entries(row).map(([key,value]) => [key.replace(/_([a-z])/g, (_,c: string)=>c.toUpperCase()), value instanceof Date ? value.toISOString() : value])));
-} }));
-import { runNotificationJob } from '../../lib/server/notifications';
-import { POST } from '../../app/api/cron/route';
+let smtp: Awaited<ReturnType<typeof startFakeSmtp>>;
+
 beforeAll(async () => {
   database = await startDatabase();
-  server = createServer(async (request,response) => {
-    let body=''; for await (const chunk of request) body += chunk;
-    response.setHeader('content-type','application/json');
-    if (failure) { response.writeHead(503); response.end(JSON.stringify({name:'application_error',message:'Try later'})); return; }
-    const key = String(request.headers['idempotency-key']);
-    sends.set(key,JSON.parse(body));
-    response.end(JSON.stringify({id:'email_'+key}));
-  });
-  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const address=server.address(); if (!address || typeof address==='string') throw new Error('No port');
-  process.env.RESEND_BASE_URL=`http://127.0.0.1:${address.port}`;
-  process.env.RESEND_API_KEY='re_test'; process.env.EMAIL_FROM='parking@example.com';
-  process.env.NEXT_PUBLIC_SITE_URL='http://localhost:3000'; process.env.PERMIT_LINK_SECRET='test-secret-not-production';
-},120000);
-afterAll(async () => { if (server) await new Promise<void>(resolve=>server.close(()=>resolve())); if(database) await database.stop(); vi.unstubAllEnvs(); },30000);
-beforeEach(async () => {
-  failure=false; sends.clear(); process.env.RESEND_API_KEY='re_test';
-  await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
-  await database.pool.query('UPDATE settings SET notify_expiring=false,notify_expired=false');
+  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
+  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
+  vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
+  smtp = await startFakeSmtp();
 });
-async function notification(kind='confirmation') {
-  const {rows:[p]} = await database.pool.query("INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at) VALUES('<b>101</b>','ABC123','','','guest@example.com','hourly','active','online',now(),now()+interval '1 hour') RETURNING id");
-  const key = `${kind}:${p.id}:old`;
-  await database.pool.query('INSERT INTO notifications(permit_id,kind,dedupe_key) VALUES($1,$2,$3)',[p.id,kind,key]);
-  return {id:p.id,key};
+
+afterAll(async () => {
+  await smtp?.stop();
+  await database?.stop();
+  vi.unstubAllEnvs();
+});
+
+beforeEach(async () => {
+  smtp.messages.length = 0;
+  smtp.authAttempts.length = 0;
+  smtp.state.rejectDelivery = false;
+  await database.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits,staff,mail_account CASCADE");
+  await database.pool.query("UPDATE settings SET notify_expiring=false,notify_expired=false");
+});
+
+async function notification(kind = "confirmation") {
+  const { rows: [permit] } = await database.pool.query(`
+    INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at)
+    VALUES('<b>101</b>','ABC123','','','guest@example.com','hourly','active','online',now(),now()+interval '1 hour')
+    RETURNING id
+  `);
+  await database.pool.query("INSERT INTO notifications(permit_id,kind,dedupe_key) VALUES($1,$2,$3)",
+    [permit.id, kind, `${kind}:${permit.id}:old`]);
 }
-test('retries are bounded at five and missing configuration never marks sent',async()=>{
-  await notification(); delete process.env.RESEND_API_KEY;
-  for(let i=0;i<7;i++) {
+
+async function currentNotification() {
+  const { rows: [row] } = await database.pool.query("SELECT * FROM notifications");
+  return row;
+}
+
+test("missing account records a failed attempt without sending", async () => {
+  await notification();
+  await expect(sendTestEmail("guest@example.com")).rejects.toMatchObject({ code: "mail_not_configured" });
+  await runNotificationJob();
+  expect(await currentNotification()).toMatchObject({
+    status: "pending", attempts: 1, sent_at: null, last_error: "Set up the Gmail sending account in Settings.",
+  });
+  expect(smtp.authAttempts).toEqual([]);
+});
+
+test("SMTP failures retry at most five times and store a safe error", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification();
+  smtp.state.rejectDelivery = true;
+  for (let attempt = 0; attempt < 7; attempt++) {
     await runNotificationJob();
     await database.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 minute'");
   }
-  const {rows:[n]}=await database.pool.query('SELECT * FROM notifications');
-  expect(n.status).toBe('failed'); expect(n.attempts).toBe(5); expect(n.last_error).toContain('RESEND_API_KEY'); expect(sends.size).toBe(0);
-});
-test('provider failures retry, stale claims reuse provider key, and HTML escapes guest values',async()=>{
-  const {key}=await notification(); failure=true;
-  await runNotificationJob(); expect(sends.size).toBe(0);
-  failure=false; await database.pool.query('UPDATE notifications SET next_attempt_at=now()');
-  await runNotificationJob(); await runNotificationJob();
-  expect(sends.size).toBe(1);
-  const email=sends.get(key) as {html:string;text:string};
-  expect(email.html).toContain('&lt;b&gt;101&lt;/b&gt;'); expect(email.html).not.toContain('<b>101</b>'); expect(email.text).toContain('/p/');
-  await database.pool.query("UPDATE notifications SET status='sending',locked_at=now()-interval '11 minutes'");
-  await runNotificationJob(); expect(sends.size).toBe(1);
-  expect((await database.pool.query('SELECT status FROM notifications')).rows[0].status).toBe('sent');
-});
-test('both stale reminder types are marked skipped without sending',async()=>{
-  await notification('expiring'); await notification('expired');
-  await runNotificationJob();
-  expect(sends.size).toBe(0);
-  expect((await database.pool.query("SELECT count(*)::int n FROM notifications WHERE status='sent' AND last_error='skipped: stale'")).rows[0].n).toBe(2);
-});
-test('cron rejects absent secret, missing bearer, and wrong bearer',async()=>{
-  delete process.env.CRON_SECRET;
-  expect((await POST(new Request('http://local/api/cron',{method:'POST'}))).status).toBe(401);
-  process.env.CRON_SECRET='secret';
-  expect((await POST(new Request('http://local/api/cron',{method:'POST',headers:{authorization:'Bearer wrong'}}))).status).toBe(401);
-  expect((await POST(new Request('http://local/api/cron',{method:'POST',headers:{authorization:'Bearer secret'}}))).status).toBe(200);
+  expect(await currentNotification()).toMatchObject({
+    status: "failed", attempts: 5, sent_at: null,
+    last_error: "Gmail could not send the email. Check the sending address and app password in Settings.",
+  });
+  expect(smtp.authAttempts).toEqual(Array(5).fill(address));
+  expect(smtp.messages).toEqual([]);
 });
 
+test("retries a failed notification and reuses its Message-ID after a stale claim", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification();
+  smtp.state.rejectDelivery = true;
+  await runNotificationJob();
+  expect(await currentNotification()).toMatchObject({ status: "pending", attempts: 1, sent_at: null });
+
+  smtp.state.rejectDelivery = false;
+  await database.pool.query("UPDATE notifications SET next_attempt_at=now()");
+  await runNotificationJob();
+  await runNotificationJob();
+  expect(smtp.messages).toHaveLength(1);
+  expect(smtp.messages[0].messageId).toMatch(/^<[a-f0-9]{64}@avantparking>$/);
+
+  await database.pool.query("UPDATE notifications SET status='sending',locked_at=now()-interval '11 minutes'");
+  await runNotificationJob();
+  expect(smtp.messages).toHaveLength(2);
+  expect(smtp.messages[1].messageId).toBe(smtp.messages[0].messageId);
+  expect(await currentNotification()).toMatchObject({ status: "sent", attempts: 3 });
+});
+
+test("all notification kinds deliver plain text, escaped HTML and signed links over SMTP", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const permit = {
+    id: staffId, plate: "ABC123", room: "<script>alert(1)</script>",
+    email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
+  } as Permit;
+  const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
+  for (const kind of ["confirmation", "extension", "expiring", "expired"] as const) {
+    await sendPermitEmail(kind, permit, settings, 1234, `${kind}:test`);
+  }
+  expect(smtp.messages.map((message) => message.subject)).toEqual([
+    "Parking confirmed", "Parking extended", "Your parking expires soon", "Your parking has expired",
+  ]);
+  expect(new Set(smtp.messages.map((message) => message.messageId)).size).toBe(4);
+  for (const message of smtp.messages) {
+    expect(message.from?.value).toEqual([{ address, name: senderName }]);
+    expect(message.to).toMatchObject({ value: [{ address: permit.email }] });
+    expect(message.html).toContain("&lt;script&gt;");
+    expect(message.html).not.toContain("<script>");
+    expect(message.html).toContain("Hotel &amp; Spa");
+    expect(message.text).toContain("$12.34");
+    expect(message.text).toContain("1:00 PM EST");
+    expect(message.text).toMatch(/https:\/\/parking.example\/p\/00000000-0000-4000-8000-000000000001\.[\w-]{43}/);
+  }
+});
+
+test("stores encrypted credentials, keeps them on a blank save and authenticates with the decrypted password", async () => {
+  expect(await getMailAccount()).toBeNull();
+  await expect(saveMailAccount({ address, senderName }, staffId))
+    .rejects.toMatchObject({ code: "mail_password_required" });
+  const account = { address, senderName, hasPassword: true };
+  expect(await saveMailAccount({ ...smtpAccount, appPassword: "abcd efgh ijkl mnop" }, staffId)).toEqual(account);
+  expect(await getMailAccount()).toEqual(account);
+  const stored = await database.pool.query("SELECT password_ciphertext, updated_by FROM mail_account");
+  expect(stored.rows[0].password_ciphertext).not.toContain(appPassword);
+  expect(stored.rows[0].updated_by).toBe(staffId);
+
+  await expect(saveMailAccount({ address: "new@example.com", senderName, appPassword: "" }, staffId))
+    .rejects.toMatchObject({ code: "mail_password_required" });
+  await expect(saveMailAccount({ address, senderName: "Front Desk", appPassword: " " }, staffId))
+    .resolves.toEqual({ ...account, senderName: "Front Desk" });
+  expect((await database.pool.query("SELECT password_ciphertext FROM mail_account")).rows[0].password_ciphertext)
+    .toBe(stored.rows[0].password_ciphertext);
+  await sendTestEmail("staff@example.com");
+  expect(smtp.authAttempts).toEqual([address]);
+  expect(smtp.messages[0]).toMatchObject({
+    from: { value: [{ address, name: "Front Desk" }] },
+    to: { value: [{ address: "staff@example.com" }] },
+    subject: "Avant Parking test email",
+  });
+  await expect(saveMailAccount({ ...smtpAccount, address: "new@example.com" }, staffId))
+    .resolves.toEqual({ ...account, address: "new@example.com" });
+  await expect(getMailAccount()).resolves.toMatchObject({ address: "new@example.com" });
+});
+
+test("rejects tampered ciphertext before opening SMTP and fails closed without an encryption key", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const { rows: [account] } = await database.pool.query("SELECT password_ciphertext FROM mail_account");
+  const ciphertext = Buffer.from(account.password_ciphertext, "base64");
+  ciphertext[28] ^= 1;
+  await database.pool.query("UPDATE mail_account SET password_ciphertext=$1", [ciphertext.toString("base64")]);
+  await expect(sendTestEmail("staff@example.com")).rejects.toMatchObject({ code: "configuration_error" });
+  expect(smtp.authAttempts).toEqual([]);
+
+  const secret = process.env.MAIL_SECRET_KEY;
+  vi.stubEnv("MAIL_SECRET_KEY", "too-short");
+  try {
+    await expect(saveMailAccount(smtpAccount, staffId)).rejects.toMatchObject({ code: "configuration_error" });
+  } finally {
+    vi.stubEnv("MAIL_SECRET_KEY", secret);
+  }
+});
+
+test("ignores non-loopback SMTP host and port overrides", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const localHost = process.env.SMTP_HOST;
+  vi.stubEnv("SMTP_HOST", "127.0.0.1.example.com");
+  const createTransport = vi.spyOn(nodemailer, "createTransport").mockImplementation(() => {
+    throw new Error("Block external SMTP connections in tests");
+  });
+  try {
+    await expect(sendTestEmail("staff@example.com")).rejects.toMatchObject({ code: "mail_send_failed" });
+    expect(createTransport).toHaveBeenCalledWith(expect.objectContaining({
+      host: "smtp.gmail.com", port: 465, secure: true, ignoreTLS: false,
+    }));
+  } finally {
+    createTransport.mockRestore();
+    vi.stubEnv("SMTP_HOST", localHost);
+  }
+});
+
+test("both stale reminder types are marked skipped without sending", async () => {
+  await notification("expiring");
+  await notification("expired");
+  await runNotificationJob();
+  expect(smtp.messages).toEqual([]);
+  expect((await database.pool.query(
+    "SELECT count(*)::int n FROM notifications WHERE status='sent' AND last_error='skipped: stale'",
+  )).rows[0].n).toBe(2);
+});
+
+test("cron rejects absent secret, missing bearer, and wrong bearer", async () => {
+  vi.stubEnv("CRON_SECRET", undefined);
+  const request = (headers?: HeadersInit) => new Request("http://local/api/cron", { method: "POST", headers });
+  expect((await POST(request())).status).toBe(401);
+  vi.stubEnv("CRON_SECRET", "secret");
+  expect((await POST(request())).status).toBe(401);
+  expect((await POST(request({ authorization: "Bearer wrong" }))).status).toBe(401);
+  expect((await POST(request({ authorization: "Bearer secret" }))).status).toBe(200);
+});

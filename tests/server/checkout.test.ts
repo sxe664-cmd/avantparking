@@ -5,9 +5,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
 import { getPermitByToken, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
+import { saveMailAccount } from "@/lib/server/mail-account";
 import { getSettings, updateSettings } from "@/lib/server/settings";
 import { cancelPermit, refundOrder } from "@/lib/server/staff";
 import { startDatabase } from "../db/harness";
+import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
@@ -27,11 +29,11 @@ const sessions = new Map<string, SyntheticSession>();
 const refundCalls: { key?: string; amount: number; paymentIntent: string | null; localId: string | null }[] = [];
 type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null } };
 const refundsByKey = new Map<string, SyntheticRefund>();
-const confirmationKeys: string[] = [];
 let declineCreation = false;
 let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
+let smtp: Awaited<ReturnType<typeof startFakeSmtp>>;
 
 const fake = createServer(async (request, response) => {
   const send = (status: number, object: object) => {
@@ -95,10 +97,6 @@ const fake = createServer(async (request, response) => {
     const refund = [...refundsByKey.values()].find((item) => item.id === url.pathname.split("/").at(-1));
     if (refund) return send(200, refund);
   }
-  if (request.url === "/emails" && request.method === "POST") {
-    confirmationKeys.push(String(request.headers["idempotency-key"]));
-    return send(200, { id: "email_synthetic" });
-  }
   return send(404, { error: { type: "invalid_request_error", message: "Unknown synthetic endpoint" } });
 });
 
@@ -117,14 +115,14 @@ beforeAll(async () => {
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", webhookSecret);
   vi.stubEnv("CRON_SECRET", cronSecret);
   vi.stubEnv("STRIPE_API_BASE", base);
-  vi.stubEnv("RESEND_API_KEY", "re_synthetic_checkout");
-  vi.stubEnv("EMAIL_FROM", "parking@example.com");
-  vi.stubEnv("RESEND_BASE_URL", base);
+  smtp = await startFakeSmtp();
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
+  await saveMailAccount(smtpAccount, staffId);
 }, 120_000);
 
 afterAll(async () => {
   if (fake.listening) await new Promise<void>((resolve) => fake.close(() => resolve()));
+  await smtp?.stop();
   if (db) await db.stop();
   vi.unstubAllEnvs();
 }, 30_000);
@@ -133,7 +131,7 @@ beforeEach(async () => {
   sessions.clear();
   refundCalls.length = 0;
   refundsByKey.clear();
-  confirmationKeys.length = 0;
+  smtp.messages.length = 0;
   declineCreation = false;
   loseRefundResponse = false;
   refundStatus = "succeeded";
@@ -189,7 +187,7 @@ async function expectPending(token: string) {
   const permit = await getPermitByToken(token);
   expect(permit).toMatchObject({ status: "pending", orders: [{ status: "pending" }] });
   expect((await db.pool.query("SELECT id FROM notifications")).rowCount).toBe(0);
-  expect(confirmationKeys).toEqual([]);
+  expect(smtp.messages).toEqual([]);
 }
 
 describe("synthetic checkout against embedded Postgres", () => {
@@ -215,7 +213,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     });
     const key = "confirmation:" + session.metadata.order_id;
     expect((await db.pool.query("SELECT dedupe_key FROM notifications")).rows).toEqual([{ dedupe_key: key }]);
-    expect(confirmationKeys).toEqual([key]);
+    expect(smtp.messages.map((message) => message.subject)).toEqual(["Parking confirmed"]);
   });
 
   it("never activates an unpaid session", async () => {
@@ -263,7 +261,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 300 }] });
     expect((await deliver(session)).status).toBe(200);
     expect(refundCalls).toHaveLength(1);
-    expect(confirmationKeys).toEqual([]);
+    expect(smtp.messages).toEqual([]);
   });
 
   it("reconciles a failed refund event before the create response saves the Stripe ID", async () => {

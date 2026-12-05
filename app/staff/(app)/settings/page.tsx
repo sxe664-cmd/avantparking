@@ -1,18 +1,31 @@
 import { Download, ExternalLink } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { EmailForm } from "@/components/staff/settings/email-form";
 import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
 import { SettingsForm } from "@/components/staff/settings/settings-form";
 import { Button } from "@/components/ui/button";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
+import { AppError } from "@/lib/server/errors";
+import { getMailAccount } from "@/lib/server/mail-account";
+import type { MailAccount } from "@/lib/types";
 
 export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
-  await requireStaff();
+  const staff = await requireStaff();
   const [settings, qr] = await Promise.all([getSettings(), getGuestQrCode()]);
+  let mailAccount: MailAccount | null = null;
+  let mailLoadError: string | undefined;
+  try {
+    mailAccount = await getMailAccount();
+  } catch (error) {
+    mailLoadError = error instanceof AppError
+      ? `Email settings could not be loaded. ${error.message}`
+      : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.";
+  }
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
   return (
@@ -56,6 +69,7 @@ export default async function SettingsPage() {
           )}
         </section>
       } />
+      <EmailForm account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
     </main>
   );
 }

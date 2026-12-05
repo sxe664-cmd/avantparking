@@ -6,7 +6,7 @@
   parameterized SQL. No ORM. No supabase-js data access. Queries must work through Supabase's
   transaction pooler (no named prepared statements, no session state).
 - Supabase: Postgres, Auth (staff only, `@supabase/ssr`), pg_cron + pg_net.
-- Stripe hosted Checkout (cards only), Resend, `qrcode`, `zod`, `date-fns-tz`.
+- Stripe hosted Checkout (cards only), Gmail SMTP through `nodemailer`, `qrcode`, `zod`, `date-fns-tz`.
 - RLS enabled on every table with no policies. `anon`/`authenticated` get nothing; all data goes
   through the server. Function EXECUTE revoked from `public`.
 
@@ -30,6 +30,9 @@
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
   notify_expired bool. Seeded with sensible defaults.
+- `mail_account` (single row id=1): address, sender_name, password_ciphertext, updated_by, updated_at.
+  The Gmail app password is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
+  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the password.
 - `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here.
 - `permits`: id uuid, code text unique (short human reference), room, plate (uppercase, no
   spaces/dashes), make, color, email, mode `hourly|overnight`, status `pending|active|cancelled|void`,
@@ -112,18 +115,23 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
   `refund.failed`, and `charge.refund.updated` (reconcile the local staff or automatic refund).
   Non-2xx on processing errors.
+- Issue refunds only through the app staff dashboard. Stripe Dashboard refunds are not tracked by the app.
 - Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".
 
 ## Notifications
-`/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Resend with
-idempotency key = dedupe_key, finish. Also called best-effort after a settlement. Skip (mark
+`/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Gmail SMTP with
+a stable Message-ID derived from dedupe_key, then finish. SMTP has no provider deduplication guarantee.
+A crash after acceptance but before recording success can resend the email. The database still keeps one notification event.
+The job also runs best-effort after a settlement. Skip (mark
 sent with last_error='skipped: stale') an `expiring` notice whose permit was extended, cancelled,
 or has already expired.
 
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
-STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, RESEND_API_KEY, EMAIL_FROM, PERMIT_LINK_SECRET,
-CRON_SECRET. Test only: STRIPE_API_BASE (honoured only for `sk_test_` keys), RESEND_BASE_URL.
+STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
+CRON_SECRET. `MAIL_SECRET_KEY` must have at least 32 characters. Gmail credentials are saved through staff Settings.
+Test only: STRIPE_API_BASE (honoured only for `sk_test_` keys), SMTP_HOST, SMTP_PORT.
+SMTP overrides work only for loopback hosts. Otherwise delivery uses `smtp.gmail.com:465` with TLS.
 Missing configuration must produce a clear error, never a fake success.
 
 ## Routes
@@ -145,6 +153,7 @@ refreshes the session and redirects.
   amountCents, reason, staffId); listPayments()
 - `auth.ts`: requireStaff() -> {userId, email}
 - `notifications.ts`: runNotificationJob()
+- `mail-account.ts`: getMailAccount(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
 - Expected user errors are thrown as `AppError(code, message)`; actions return
   `{ ok: false, error, fieldErrors? }` and never leak internals.
 - Revenue today = paid order amounts with paid_at today (property timezone) minus succeeded

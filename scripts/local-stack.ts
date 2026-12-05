@@ -3,6 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { SMTPServer } from 'smtp-server';
+import { simpleParser } from 'mailparser';
 import { startDatabase } from '../tests/db/harness';
 import { assertPortsAvailable, ports, urls } from '../tests/e2e/local-stack';
 
@@ -85,20 +87,29 @@ const stripe = createServer(async (req, res) => {
     json(res, { error: 'Unknown fake Stripe endpoint' }, 404);
   } catch (error) { json(res, { error: String(error) }, 500); }
 });
-const resend = createServer(async (req, res) => {
-  try {
-    if (req.method !== 'POST' || req.url !== '/emails') return json(res, { error: 'Unknown fake Resend endpoint' }, 404);
-    const key = 'email:'+String(req.headers['idempotency-key']);
-    if (idempotency.has(key)) return json(res, idempotency.get(key));
-    const email = JSON.parse(await body(req)); const value = { id: randomUUID() };
-    emails.push({ ...email, idempotencyKey: req.headers['idempotency-key'], id: value.id });
-    await writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2)); idempotency.set(key, value); json(res, value);
-  } catch (error) { json(res, { error: String(error) }, 500); }
+const smtp = new SMTPServer({
+  secure: false,
+  disabledCommands: ['STARTTLS'],
+  onAuth(auth, _session, callback) {
+    if (auth.username !== 'parking.sender@gmail.com' || auth.password !== 'abcdefghijklmnop') {
+      return callback(new Error('Invalid fake SMTP credentials'));
+    }
+    callback(null, { user: auth.username });
+  },
+  onData(stream, session, callback) {
+    void simpleParser(stream).then(async message => {
+      emails.push({ subject: message.subject, text: message.text,
+        to: session.envelope.rcptTo.map(recipient => recipient.address),
+        idempotencyKey: message.messageId, id: randomUUID() });
+      await writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2));
+      callback();
+    }).catch(callback);
+  },
 });
 let stopping = false;
-async function stop() { if (stopping) return; stopping = true; for (const server of [auth,stripe,resend]) server.closeAllConnections(); await Promise.all([auth,stripe,resend].map(server => new Promise<void>(resolve => server.close(() => resolve())))); await db.stop(); }
+async function stop() { if (stopping) return; stopping = true; for (const server of [auth,stripe]) server.closeAllConnections(); await Promise.all([auth,stripe,smtp].map(server => new Promise<void>(resolve => server.close(() => resolve())))); await db.stop(); }
 try {
-  for (const [server, listenPort] of [[auth,ports.auth],[stripe,ports.stripe],[resend,ports.resend]] as const) {
+  for (const [server, listenPort] of [[auth,ports.auth],[stripe,ports.stripe],[smtp,ports.smtp]] as const) {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(listenPort, '127.0.0.1', () => { server.off('error', reject); resolve(); });
@@ -109,7 +120,7 @@ try {
   await stop();
   process.exit(1);
 }
-const app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)], { stdio: 'inherit', windowsHide: true, env: { ...process.env, DATABASE_URL: databaseUrl, NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_SUPABASE_URL: urls.auth, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, RESEND_API_KEY: 're_local_fake', RESEND_BASE_URL: urls.resend, EMAIL_FROM: 'Fake Parking <parking@example.test>', PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret' } });
+const app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)], { stdio: 'inherit', windowsHide: true, env: { ...process.env, DATABASE_URL: databaseUrl, NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_SUPABASE_URL: urls.auth, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret' } });
 process.on('SIGINT', () => { void stop().then(() => process.exit()); });
 process.on('SIGTERM', () => { void stop().then(() => process.exit()); });
 app.on('error', error => {
@@ -121,4 +132,4 @@ app.on('exit', (code, signal) => {
   console.error(`FAKE LOCAL STACK: Next exited unexpectedly (code ${code}, signal ${signal}).`);
   void stop().finally(() => process.exit(code || 1));
 });
-console.log(`FAKE LOCAL STACK: app ${site}, Auth ${urls.auth}, Stripe ${urls.stripe}, Resend ${urls.resend}; ephemeral database.`);
+console.log(`FAKE LOCAL STACK: app ${site}, Auth ${urls.auth}, Stripe ${urls.stripe}, SMTP ${urls.smtp}; ephemeral database.`);
