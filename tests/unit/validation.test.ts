@@ -5,7 +5,7 @@ import {
 } from "../../lib/validation";
 
 const registration = {
-  room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 2,
+  room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
 const settings = {
   propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
@@ -16,7 +16,7 @@ const settings = {
 
 const schemaCases = [
   ["registration", registrationSchema, registration],
-  ["extension", extensionSchema, { mode: "hourly", quantity: 2 }],
+  ["extension", extensionSchema, { mode: "hourly", quantity: 120 }],
   ["staff create", staffCreateSchema, { ...registration, source: "manual", amountCents: 100 }],
   ["vehicle update", vehicleUpdateSchema, { plate: "AB123", make: "Ford", color: "Blue" }],
   ["staff extend", staffExtendSchema, {
@@ -91,9 +91,17 @@ describe("registration and staff validation", () => {
     expect(registrationSchema.parse(registration).plate).toBe("AB123");
     expect(vehicleUpdateSchema.parse({ plate: "ab-123" }).plate).toBe("AB123");
   });
+  it.each([[" a- ", false], [" a-1 ", true], [" abcd-1234 ", true], [" abcd-12345 ", false]])(
+    "validates normalized plate length for %s across guest and staff writes", (plate, accepted) => {
+      const input = { ...registration, plate };
+      expect(registrationSchema.safeParse(input).success).toBe(accepted);
+      expect(staffCreateSchema.safeParse({ ...input, source: "manual", amountCents: 0 }).success).toBe(accepted);
+      expect(vehicleUpdateSchema.safeParse({ plate }).success).toBe(accepted);
+    },
+  );
   it.each([
     { room: " " }, { plate: " - " }, { plate: "AB!123" }, { email: "invalid" },
-    { mode: "daily" }, { quantity: 0 }, { quantity: 1.5 },
+    { mode: "daily" }, { quantity: 0 }, { quantity: 1.5 }, { quantity: 45 }, { quantity: 59 }, { quantity: 61 },
   ])("rejects invalid guest fields %j", (change) => {
     expect(registrationSchema.safeParse({ ...registration, ...change }).success).toBe(false);
   });
@@ -123,14 +131,14 @@ describe("registration and staff validation", () => {
 describe("settings validation", () => {
   it.each([
     { hourlyRateCents: 49 }, { nightlyRateCents: 0 },
-    { hourlyRateCents: 24, hourlyDurations: [3, 2] },
+    { hourlyRateCents: 49, hourlyDurations: [3, 2] },
   ])("rejects enabled stays below the card minimum %j", (change) => {
     const result = settingsSchema.safeParse({ ...settings, ...change });
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.issues.some((issue) => issue.message.includes("at least $0.50"))).toBe(true);
   });
   it("accepts exactly 50 cents for the shortest duration and ignores disabled rates", () => {
-    expect(settingsSchema.safeParse({ ...settings, hourlyRateCents: 25, hourlyDurations: [3, 2], nightlyRateCents: 50 }).success).toBe(true);
+    expect(settingsSchema.safeParse({ ...settings, hourlyRateCents: 50, hourlyDurations: [24, 2], nightlyRateCents: 50 }).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyRateCents: 0 }).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, overnightEnabled: false, nightlyRateCents: 0 }).success).toBe(true);
   });
@@ -146,7 +154,7 @@ describe("settings validation", () => {
   });
   it.each([
     { timezone: "Not/A_Zone" }, { hourlyEnabled: false, overnightEnabled: false },
-    { hourlyDurations: [] }, { overnightDurations: [] }, { hourlyDurations: [0] },
+    { hourlyDurations: [] }, { overnightDurations: [] }, { hourlyDurations: [0] }, { hourlyDurations: [2, 25] },
     { nightlyRateCents: 10.5 }, { hourlyRateCents: -1 }, { capacity: 1.5 },
   ])("rejects invalid settings %j", (change) => {
     expect(settingsSchema.safeParse({ ...settings, ...change }).success).toBe(false);

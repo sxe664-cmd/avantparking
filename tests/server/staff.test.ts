@@ -15,7 +15,7 @@ beforeEach(async () => {
   await database.pool.query('UPDATE settings SET capacity=20');
 });
 async function create(plate='ABC123',amountCents=1000) {
-  return createStaffPermit({plate,room:'101',email:'guest@example.com',mode:'hourly',quantity:1,source:'manual',amountCents},staff);
+  return createStaffPermit({plate,room:'101',email:'guest@example.com',mode:'hourly',quantity:60,source:'manual',amountCents},staff);
 }
 test('revenue subtracts only succeeded refunds of paid orders, including refunds on older purchases', async () => {
   const a = await create(); const b = await create('SECOND',2000); const c = await create('THIRD',700);
@@ -32,7 +32,7 @@ test('revenue subtracts only succeeded refunds of paid orders, including refunds
 });
 test('capacity counts distinct permits and clamps available when capacity is reduced', async () => {
   await create();
-  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',1,300,300,now(),now()+interval '2 hours',now()+interval '30 minutes')");
+  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes')");
   expect(await getDashboard()).toMatchObject({activeCount:1,held:1,available:18,expiringSoon:1});
   await database.pool.query('UPDATE settings SET capacity=1');
   expect((await getDashboard()).available).toBe(0);
@@ -43,7 +43,9 @@ test('search is isolated, literal wildcards are escaped, plates normalized, expi
   expect(await listPermits({q:'%'})).toHaveLength(0);
   expect(await listPermits({q:'_'})).toHaveLength(0);
   expect(await listPermits({q:'ab-c 123'})).toHaveLength(1);
-  await database.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1",[permit.id]);
+  await database.pool.query("UPDATE permits SET plate='LEGACY123',starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1",[permit.id]);
+  expect(await getPermitDetail(permit.id)).toMatchObject({plate:'LEGACY123'});
+  expect(await listPermits({q:'legacy-123'})).toHaveLength(1);
   expect(await listPermits({status:'expired'})).toHaveLength(1);
   expect(await listPermits({status:'active'})).toHaveLength(0);
 });

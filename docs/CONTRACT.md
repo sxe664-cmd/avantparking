@@ -15,12 +15,17 @@
 - `lib/pricing.ts` is the one pure implementation used by both. Timestamps are `timestamptz`.
 - `quote(settings, mode, quantity, start) -> { startsAt, endsAt, unitRateCents, amountCents }`.
   - `start` is floored to the minute.
-  - hourly: `endsAt = start + quantity hours` (elapsed time, DST safe).
+  - Hourly quantity is elapsed minutes, from 60 through the largest configured quick pick
+    (in hours) times 60, in 15-minute increments. `endsAt = start + quantity minutes`
+    (DST safe). `unitRateCents` is the hourly rate and `amountCents = Math.round(unitRateCents * quantity / 60)`.
   - overnight: quantity = nights. Let d = local date of `start` in property timezone; if local
     time is before 06:00, d = d - 1. `endsAt = (d + quantity days) at checkout_time` local.
     While the elapsed coverage is less than 60 minutes, advance `endsAt` by one local calendar
     day at the same checkout time. The billed quantity stays the same.
-  - amount = quantity * unit rate. Reject disabled mode or quantity not in permitted list.
+    The amount is `quantity * unitRateCents`; the quantity must be in `overnightDurations`.
+  - Disabled modes are rejected.
+- `hourlyDurations` contains whole-hour quick picks up to 24 hours. The minimum card charge
+  for the 60-minute hourly stay is $0.50, regardless of the configured quick picks.
 - `checkout_time` must be 06:00..23:59.
 - Extension: `quote` with `start` = current `endsAt` of the permit and **current** rates.
   The original purchase keeps the rate it was bought at (stored on its order).
@@ -34,14 +39,17 @@
   The Gmail app password is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
   `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the password.
 - `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here.
-- `permits`: id uuid, code text unique (short human reference), room, plate (uppercase, no
-  spaces/dashes), make, color, email, mode `hourly|overnight`, status `pending|active|cancelled|void`,
+- `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
+  staff creates and corrections require 2–8 letters or numbers after uppercasing and removing
+  whitespace and hyphens; legacy values remain readable), make, color, email, mode `hourly|overnight`, status `pending|active|cancelled|void`,
   source `online|manual|complimentary`, starts_at, ends_at, created_by uuid, created_at,
   cancelled_at, cancel_reason. "Expired" is derived: active and ends_at <= now(). Never stored.
 - `orders` (checkout intents and payment history): id, permit_id, kind `initial|extension`,
-  method `stripe|offline`, quantity, mode, unit_rate_cents, amount_cents, previous_ends_at,
+  method `stripe|offline`, quantity (minutes for hourly, nights for overnight), mode, unit_rate_cents, amount_cents, previous_ends_at,
   new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
   stripe_payment_intent_id, paid_at, created_at.
+  Migration `0006_hourly_minutes.sql` multiplies existing hourly quantities by 60 and preserves
+  their dates, rates, and amounts.
 - `refunds`: id, order_id, amount_cents >0, status `pending|succeeded|failed`, stripe_refund_id
   unique, reason, staff_id (null = automatic), created_at, and stripe_idempotency_key for
   automatic requests interrupted before the refund reconciliation migration.
@@ -80,6 +88,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
   Enqueues `confirmation:{order_id}` in the same transaction.
 - `staff_extend(permit_id, new_ends_at, expected_ends_at, amount_cents, staff_id, note)`: audit;
   amount > 0 records a paid offline order. Capacity checked if the permit had expired.
+  This desk adjustment accepts an explicit end time and amount. Hourly orders record the
+  elapsed minutes added, rounded up for partial minutes, and the current hourly rate.
   Enqueues `extension:{order_id}`, or `extension:staff:{permit_id}:{epoch new ends_at}`
   when amount is zero and no order exists, in the same transaction.
 - `cancel_permit(permit_id, reason, staff_id)`: audit; idempotent.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatDuration } from "../../lib/format";
 import { quote } from "../../lib/pricing";
 import type { Settings } from "../../lib/types";
 
@@ -13,7 +14,7 @@ export const settings: Settings = {
 
 describe("quote", () => {
   it("floors minutes and bills elapsed hours through spring DST", () => {
-    expect(quote(settings, "hourly", 2, "2027-03-14T06:30:59.999Z")).toEqual({
+    expect(quote(settings, "hourly", 120, "2027-03-14T06:30:59.999Z")).toEqual({
       startsAt: "2027-03-14T06:30:00.000Z",
       endsAt: "2027-03-14T08:30:00.000Z",
       unitRateCents: 375, amountCents: 750,
@@ -61,16 +62,31 @@ describe("quote", () => {
       .toThrow(RangeError);
   });
 
-  it.each([0, -1, 1.5, 4, NaN])("rejects unlisted or invalid quantity %s", (quantity) => {
+  it.each([0, -1, 45, 59, 61, 75.5, 195, NaN])("rejects invalid hourly minutes %s", (quantity) => {
     expect(() => quote(settings, "hourly", quantity, "2027-03-14T06:00:00Z")).toThrow(RangeError);
   });
 
+  it.each([
+    [60, 300, 300, "07:00"], [75, 300, 375, "07:15"],
+    [180, 300, 900, "09:00"], [90, 301, 452, "07:30"],
+  ])("quotes %i minutes at %i cents per hour", (minutes, hourlyRateCents, amountCents, end) => {
+    expect(quote({ ...settings, hourlyDurations: [3, 2], hourlyRateCents }, "hourly", minutes, "2027-03-14T06:00:00Z"))
+      .toMatchObject({ amountCents, unitRateCents: hourlyRateCents, endsAt: `2027-03-14T${end}:00.000Z` });
+  });
+
+  it.each([
+    [60, "hourly", "1 hour"], [75, "hourly", "1 hour 15 minutes"],
+    [120, "hourly", "2 hours"], [1, "overnight", "1 night"], [2, "overnight", "2 nights"],
+  ] as const)("formats %i %s units as %s", (quantity, mode, label) => {
+    expect(formatDuration(quantity, mode)).toBe(label);
+  });
+
   it("uses current rates when quoting an extension from the previous end", () => {
-    expect(quote({ ...settings, hourlyRateCents: 500 }, "hourly", 1, "2027-03-14T08:30:00Z"))
+    expect(quote({ ...settings, hourlyRateCents: 500 }, "hourly", 60, "2027-03-14T08:30:00Z"))
       .toEqual({ startsAt: "2027-03-14T08:30:00.000Z", endsAt: "2027-03-14T09:30:00.000Z", unitRateCents: 500, amountCents: 500 });
   });
 
   it("rejects invalid dates", () => {
-    expect(() => quote(settings, "hourly", 1, "invalid")).toThrow(RangeError);
+    expect(() => quote(settings, "hourly", 60, "invalid")).toThrow(RangeError);
   });
 });

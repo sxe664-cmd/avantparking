@@ -119,7 +119,7 @@ export function SettingsForm({
                   defaultValue: displayDollars(settings.hourlyRateCents), inputMode: "decimal",
                 })}
                 {textField("hourlyDurations", "Permitted hours", { defaultValue: settings.hourlyDurations.join(", ") },
-                  "Separate whole hours with commas, e.g. 1, 2, 4.")}
+                  "Enter quick-pick hours separated by commas, e.g. 1, 2, 4. The largest is the longest stay a guest can choose (up to 24 hours).")}
               </div>
             </div>
             <div className="space-y-4 border-t pt-5">

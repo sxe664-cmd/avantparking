@@ -32,7 +32,7 @@ beforeEach(async () => {
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
 async function reserve(plate = 'ABC1', email = 'guest@example.com', dbConnection: Pick<typeof db.pool, 'query'> = db.pool) {
-  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',1,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
+  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',60,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
 }
 async function session(order: string) {
   const id = `cs_${order}`;
@@ -117,7 +117,7 @@ test('late payment with full lot must be refunded', async () => {
   expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(0);
 });
 async function extension(pid: string, previous: Date, next: Date) {
-  return (await db.pool.query("SELECT * FROM reserve_extension($1,1,'hourly',300,300,$2,$3,now()+interval '36 minutes')",[pid,previous,next])).rows[0];
+  return (await db.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '36 minutes')",[pid,previous,next])).rows[0];
 }
 test('extensions apply once, reject stale quotes, and superseded payments add their delta', async () => {
   const a = await reserve(); await session(a.order_id); await settle(a.order_id);
@@ -210,10 +210,10 @@ test('all tables have RLS, no policies, and transition functions are invokers wi
 test('manual and complimentary creation enqueue one confirmation for their paid offline order', async () => {
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
   for (const [source, amount] of [['manual', 300], ['complimentary', 0]] as const) {
-    const { rows: [{ id }] } = await db.pool.query(`SELECT create_staff_permit('101','DESK','Ford','Blue','guest@example.com','hourly',$1,1,$2,now(),now()+interval '1 hour',$2,'00000000-0000-0000-0000-000000000001') AS id`, [source, amount]);
+    const { rows: [{ id }] } = await db.pool.query(`SELECT create_staff_permit('101','DESK','Ford','Blue','guest@example.com','hourly',$1,60,$2,now(),now()+interval '1 hour',$2,'00000000-0000-0000-0000-000000000001') AS id`, [source, amount]);
     const orders = (await db.pool.query('SELECT * FROM orders WHERE permit_id=$1', [id])).rows;
     expect(orders).toHaveLength(1);
-    expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', amount_cents: amount });
+    expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', quantity: 60, amount_cents: amount });
     expect((await db.pool.query('SELECT kind,dedupe_key,status FROM notifications WHERE permit_id=$1', [id])).rows)
       .toEqual([{ kind: 'confirmation', dedupe_key: `confirmation:${orders[0].id}`, status: 'pending' }]);
   }
@@ -222,15 +222,15 @@ test('manual and complimentary creation enqueue one confirmation for their paid 
 test('staff paid and free extensions enqueue distinct notices; stale retries add nothing', async () => {
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
   const a = await reserve(); await session(a.order_id); await settle(a.order_id);
-  for (const amount of [300, 0, 0]) {
+  for (const amount of [325, 0, 0]) {
     const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at as Date;
-    const next = new Date(base.getTime() + 3600000);
+    const next = new Date(base.getTime() + (amount ? 4_500_000 : 3_600_000));
     await db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','desk')", [a.permit_id, next, base, amount]);
     await expect(db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','retry')", [a.permit_id, new Date(next.getTime() + 3600000), base, amount])).rejects.toThrow('stale_quote');
   }
   const orders = (await db.pool.query("SELECT * FROM orders WHERE permit_id=$1 AND kind='extension'", [a.permit_id])).rows;
   expect(orders).toHaveLength(1);
-  expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', amount_cents: 300 });
+  expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', quantity: 75, unit_rate_cents: 300, amount_cents: 325 });
   const notices = (await db.pool.query("SELECT kind,dedupe_key,status FROM notifications WHERE permit_id=$1 AND kind='extension' ORDER BY created_at", [a.permit_id])).rows;
   expect(notices).toHaveLength(3);
   expect(notices[0]).toEqual({ kind: 'extension', dedupe_key: `extension:${orders[0].id}`, status: 'pending' });
@@ -244,7 +244,7 @@ test('staff changes and notices roll back together if the audit insert fails', a
   const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at as Date;
   await db.pool.query('ALTER TABLE audit_events ADD CONSTRAINT reject_audit CHECK (false) NOT VALID');
   try {
-    await expect(db.pool.query(`SELECT create_staff_permit('101','FAIL','Ford','Blue','guest@example.com','hourly','manual',1,300,now(),now()+interval '1 hour',300,'00000000-0000-0000-0000-000000000001')`)).rejects.toThrow('reject_audit');
+    await expect(db.pool.query(`SELECT create_staff_permit('101','FAIL','Ford','Blue','guest@example.com','hourly','manual',60,300,now(),now()+interval '1 hour',300,'00000000-0000-0000-0000-000000000001')`)).rejects.toThrow('reject_audit');
     for (const amount of [0, 300]) {
       await expect(db.pool.query("SELECT staff_extend($1,$2,$3,$4,'00000000-0000-0000-0000-000000000001','desk')", [a.permit_id, new Date(base.getTime() + 3600000), base, amount])).rejects.toThrow('reject_audit');
     }

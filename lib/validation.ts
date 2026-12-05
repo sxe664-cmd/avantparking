@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { HOURLY_MIN_MINUTES, HOURLY_STEP_MINUTES } from "./pricing";
+
+export const PLATE_MIN = 2;
+export const PLATE_MAX = 8;
 
 export function normalizePlate(plate: string): string {
   return plate.toUpperCase().replace(/[\s-]/g, "");
@@ -21,7 +25,14 @@ const cents = wholeNumber("the amount in cents");
 const quantity = wholeNumber("the duration", 1);
 const mode = z.enum(["hourly", "overnight"], { error: "Choose hourly or overnight parking" });
 const plate = z.string({ error: "Enter a license plate" }).transform(normalizePlate)
-  .pipe(text("a license plate", 20)).pipe(z.string().regex(/^[A-Z0-9]+$/, "Use letters and numbers only"));
+  .pipe(text("a license plate", PLATE_MAX)).pipe(z.string()
+    .min(PLATE_MIN, { error: `Use at least ${PLATE_MIN} characters for the license plate`, abort: true })
+    .regex(/^[A-Z0-9]+$/, "Use letters and numbers only"));
+const validDuration = (value: { mode: z.infer<typeof mode>; quantity: number }) => value.mode !== "hourly"
+  || (value.quantity >= HOURLY_MIN_MINUTES && value.quantity % HOURLY_STEP_MINUTES === 0);
+const durationIssue = {
+  message: "Choose at least 1 hour, in 15-minute increments", path: ["quantity"],
+};
 const vehicleText = (label: string) => z.string({ error: `Enter ${label} as text` }).pipe(z.string().trim()
   .max(80, { error: `Keep ${label} to 80 characters or fewer`, abort: true })).optional();
 const reason = text("a reason", 1000);
@@ -41,10 +52,11 @@ export const registrationSchema = z.object({
   email: text("an email address", 254).pipe(z.string().email({ error: "Enter a valid email address", abort: true })),
   mode,
   quantity,
-}, { error: "Complete the registration form" });
+}, { error: "Complete the registration form" }).refine(validDuration, durationIssue);
 
-export const extensionSchema = z.object({ quantity, mode }, { error: "Choose parking and duration" });
-export const staffCreateSchema = registrationSchema.extend({
+export const extensionSchema = z.object({ quantity, mode }, { error: "Choose parking and duration" })
+  .refine(validDuration, durationIssue);
+export const staffCreateSchema = registrationSchema.safeExtend({
   source: z.enum(["manual", "complimentary"], { error: "Choose manual or complimentary parking" }),
   amountCents: cents,
 }).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
@@ -82,7 +94,9 @@ export const settingsSchema = z.object({
   nightlyRateCents: wholeNumber("the nightly rate in cents"),
   hourlyEnabled: z.boolean({ error: "Choose whether hourly parking is enabled" }),
   overnightEnabled: z.boolean({ error: "Choose whether overnight parking is enabled" }),
-  hourlyDurations: durations("hourly"),
+  hourlyDurations: durations("hourly").refine((values) => values.every((value) => value <= 24), {
+    message: "The longest hourly stay must be 24 hours or less",
+  }),
   overnightDurations: durations("overnight"),
   checkoutTime: z.string({ error: "Enter a checkout time" }).pipe(z.string()
     .min(1, { error: "Enter a checkout time", abort: true })
@@ -105,8 +119,8 @@ export const settingsSchema = z.object({
   if (value.overnightEnabled && !value.overnightDurations.length) {
     context.addIssue({ code: "custom", message: "Choose at least one overnight duration", path: ["overnightDurations"] });
   }
-  if (value.hourlyEnabled && value.hourlyDurations.length && value.hourlyRateCents * Math.min(...value.hourlyDurations) < 50) {
-    context.addIssue({ code: "custom", message: "The shortest hourly stay must cost at least $0.50 for card payment", path: ["hourlyRateCents"] });
+  if (value.hourlyEnabled && value.hourlyRateCents < 50) {
+    context.addIssue({ code: "custom", message: "The 1-hour minimum stay must cost at least $0.50 for card payment", path: ["hourlyRateCents"] });
   }
   if (value.overnightEnabled && value.overnightDurations.length && value.nightlyRateCents * Math.min(...value.overnightDurations) < 50) {
     context.addIssue({ code: "custom", message: "The shortest overnight stay must cost at least $0.50 for card payment", path: ["nightlyRateCents"] });

@@ -14,16 +14,32 @@ beforeAll(async () => { db = await startDatabase(); }, 120000);
 afterAll(async () => { await db?.stop(); }, 30000);
 
 test('setup runs twice without replaying migrations or replacing settings, and protects tracking', async () => {
+  const previous = await mkdtemp(join(tmpdir(), 'parking-previous-migrations-'));
   const client = await db.pool.connect();
   try {
     await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE ROLE anon; CREATE ROLE authenticated;');
     await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
+    await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !file.endsWith('0006_hourly_minutes.sql') });
+    await applyMigrations(client, previous);
+    const legacy = (await client.query(`
+      WITH permits_to_seed AS (
+        INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at)
+        VALUES ('101','OLDHOUR','','','old@example.com','hourly','active','online',now(),now()+interval '2 hours'),
+          ('102','OLDNIGHT','','','old@example.com','overnight','active','online',now(),now()+interval '2 days')
+        RETURNING id,mode,ends_at
+      )
+      INSERT INTO orders(permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,paid_at)
+      SELECT id,'initial','stripe',2,mode,300,600,ends_at,'paid',now() FROM permits_to_seed
+      RETURNING *`)).rows;
     await applyMigrations(client);
     await client.query("UPDATE settings SET property_name='Keep this property'");
     const first = (await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows;
     await applyMigrations(client);
     expect((await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows).toEqual(first);
-    expect(first.map(row => row.filename)).toContain('0001_init.sql');
+    expect(first.map(row => row.filename)).toContain('0006_hourly_minutes.sql');
+    expect((await client.query('SELECT * FROM orders ORDER BY mode')).rows)
+      .toEqual(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
+        order.mode === 'hourly' ? { ...order, quantity: 120 } : order));
     expect(first.length).toBeGreaterThanOrEqual(2);
     expect((await client.query('SELECT property_name FROM settings')).rows[0].property_name).toBe('Keep this property');
     expect((await client.query("SELECT relrowsecurity FROM pg_class WHERE oid='parking_schema_migrations'::regclass")).rows[0].relrowsecurity).toBe(true);
@@ -36,7 +52,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
       FROM pg_class WHERE oid='mail_account'::regclass`)).rows[0]).toEqual({
       owned_by_app_role: true, owner_can_read: true, service_role_allowed: false,
     });
-  } finally { client.release(); }
+  } finally { client.release(); await rm(previous, { recursive: true, force: true }); }
 });
 
 test('a failed migration rolls back both its changes and tracking row and can be retried', async () => {

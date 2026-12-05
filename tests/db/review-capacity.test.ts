@@ -34,7 +34,7 @@ beforeAll(async () => {
     INSERT INTO staff(user_id,email) VALUES (gen_random_uuid(),'desk@example.com') RETURNING user_id
   `)).rows[0];
   const cancelled = (await db.pool.query(`
-    SELECT * FROM reserve_permit('102','CANCEL1','','','cancelled@example.com','hourly',1,300,300,
+    SELECT * FROM reserve_permit('102','CANCEL1','','','cancelled@example.com','hourly',60,300,300,
       now(),now()+interval '1 hour',now()+interval '36 minutes')
   `)).rows[0];
   await db.pool.query("UPDATE orders SET stripe_session_id='cs_cancelled' WHERE id=$1", [cancelled.order_id]);

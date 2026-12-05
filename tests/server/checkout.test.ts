@@ -14,7 +14,7 @@ import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
 const signer = new Stripe("sk_test_synthetic_checkout");
-const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", mode: "hourly", quantity: 1 } as const;
+const registration = { room: "101", plate: "TEST-1", email: "guest@example.com", mode: "hourly", quantity: 60 } as const;
 type SyntheticSession = {
   id: string;
   url: string;
@@ -392,15 +392,16 @@ describe("synthetic checkout against embedded Postgres", () => {
     const settings = await getSettings();
     expect(await updateSettings({ ...settings, hourlyRateCents: 475, overnightEnabled: false, overnightDurations: [] }, "synthetic"))
       .toMatchObject({ hourlyRateCents: 475, checkoutTime: "11:00", overnightDurations: [] });
-    const result = await startExtension(token, 1, "hourly");
+    const result = await startExtension(token, 75, "hourly");
     const extension = [...sessions.values()].find((item) => item.url === result.url)!;
     expect(extension.form.get("wallet_options[link][display]")).toBe("never");
     expect(extension.form.get("line_items[0][price_data][product_data][name]")).toBe("Avant Parking");
-    expect(extension.amount_total).toBe(475);
+    expect(extension.amount_total).toBe(594);
     markPaid(extension);
     expect((await deliver(extension)).status).toBe(200);
     const after = await getPermitByToken(token);
-    expect(Date.parse(after!.endsAt) - Date.parse(before!.endsAt)).toBe(3_600_000);
+    expect(Date.parse(after!.endsAt) - Date.parse(before!.endsAt)).toBe(4_500_000);
+    expect(after!.orders.find((order) => order.kind === "extension")).toMatchObject({ quantity: 75, unitRateCents: 475, amountCents: 594 });
     expect(after!.orders.find((order) => order.kind === "initial")?.amountCents).toBe(300);
   });
 });

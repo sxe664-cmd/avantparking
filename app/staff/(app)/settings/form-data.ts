@@ -45,7 +45,7 @@ export function parseSettingsForm(form: FormData) {
     capacity: "Enter the capacity as a non-negative whole number.",
     hourlyRateCents: "Enter a dollar amount with up to two decimal places.",
     nightlyRateCents: "Enter a dollar amount with up to two decimal places.",
-    hourlyDurations: "Enter positive whole hours separated by commas.",
+    hourlyDurations: "Enter whole hours from 1 to 24, separated by commas.",
     overnightDurations: "Enter positive whole nights separated by commas.",
     reminderMinutes: "Enter the lead time as a non-negative whole number.",
   };
@@ -63,7 +63,7 @@ export function parseSettingsForm(form: FormData) {
   for (const field of ["hourlyDurations", "overnightDurations"] as const) {
     if (!input[field].length) {
       fieldErrors[field] ??= ["Keep at least one permitted duration."];
-    } else if (input[field].some((value) => value > maxDbInteger)) {
+    } else if (field === "overnightDurations" && input[field].some((value) => value > maxDbInteger)) {
       fieldErrors[field] = ["Enter durations of 2,147,483,647 or less."];
     }
   }

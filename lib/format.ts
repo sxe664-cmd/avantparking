@@ -12,6 +12,11 @@ export function formatDateTime(date: Date | string, timezone: string): string {
 }
 
 export function formatDuration(quantity: number, mode: ParkingMode = "hourly"): string {
-  const unit = mode === "hourly" ? "hour" : "night";
-  return `${quantity} ${unit}${quantity === 1 ? "" : "s"}`;
+  if (mode === "overnight") return quantity === 1 ? "1 night" : `${quantity} nights`;
+  const hours = Math.floor(quantity / 60);
+  const minutes = quantity % 60;
+  if (!hours) return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  const label = hours === 1 ? "1 hour" : `${hours} hours`;
+  if (!minutes) return label;
+  return `${label} ${minutes === 1 ? "1 minute" : `${minutes} minutes`}`;
 }

@@ -64,7 +64,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); else await page.getByRole('button',{name:'1 hour',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
@@ -116,18 +116,20 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
   const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
+  await page.getByLabel('Hours',{exact:true}).selectOption('1');
+  await page.getByLabel('Minutes',{exact:true}).selectOption('15');
   await page.getByRole('button',{name:/Pay for extension/}).click(); await pay(page);
-  expect((await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at.getTime()).toBeGreaterThan(before.getTime());
+  expect((await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at.getTime() - before.getTime()).toBe(4_500_000);
   expect((await emails()).some(e=>e.subject==='Parking extended'&&e.text.includes('E2EHOUR'))).toBe(true);
   await purchase(page,'E2ENIGHT',true); await pay(page); expect((await pool.query("select mode,status from permits where plate='E2ENIGHT'")).rows[0]).toEqual({mode:'overnight',status:'active'});
 });
 
 test('cancel and decline never activate; capacity full; tampered token 404',async({page,request})=>{
-  await purchase(page,'E2EUNPAID'); await page.getByRole('button',{name:'Decline',exact:true}).click(); await expect(page.getByRole('heading',{name:/card declined/})).toBeVisible();
-  expect((await pool.query("select status from permits where plate='E2EUNPAID' order by created_at desc limit 1")).rows[0].status).toBe('pending');
+  await purchase(page,'E2EUNPAY'); await page.getByRole('button',{name:'Decline',exact:true}).click(); await expect(page.getByRole('heading',{name:/card declined/})).toBeVisible();
+  expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('pending');
   await page.getByRole('link',{name:'Try again'}).click(); await page.getByRole('button',{name:'Cancel',exact:true}).click(); await expect(page.getByText('Payment pending',{exact:true})).toBeVisible(); await capture(page,'pending');
   await page.getByRole('button',{name:'Release my space'}).click(); await expect(page.getByText('Payment not completed',{exact:true})).toBeVisible();
-  expect((await pool.query("select status from permits where plate='E2EUNPAID' order by created_at desc limit 1")).rows[0].status).toBe('void');
+  expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('void');
   const original=(await pool.query('select capacity from settings')).rows[0].capacity;
   try { await pool.query('update settings set capacity=1'); await page.goto('/'); await page.getByLabel('Room number').fill('103'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
   const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
@@ -151,7 +153,7 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await page.getByRole('button',{name:'Refund',exact:true}).first().click(); await page.getByLabel('Refund amount (USD)').fill('1.00'); await page.getByLabel('Reason',{exact:true}).fill('E2E refund'); await page.getByRole('button',{name:'Refund payment',exact:true}).click(); await expect(page.getByText('Refund request recorded.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await page.getByLabel('Reason',{exact:true}).fill('E2E cancellation'); await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await expect(page.getByText('Permit cancelled.',{exact:true})).toBeVisible();
   const confirmation=(await emails()).find(e=>e.text.includes('E2EHOUR'))!; const link=confirmation.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; const guest=await page.context().newPage(); await guest.goto(link); await expect(guest.getByText('Cancelled',{exact:true})).toBeVisible(); await capture(guest,'cancelled'); await guest.close();
-  for(const [plate,source,amount] of [['E2EMANUAL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
+  for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
   // Hand calculation: hourly initial + hourly extension + overnight + desk extension $3 + manual $7 - refund $1.
   const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT') and o.method='stripe' and o.status='paid'")).rows;
   const expected=orders.reduce((sum,row)=>sum+row.amount_cents,0)+300+700-100;
@@ -160,7 +162,7 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await statusFilter.selectOption({ label:'Not paid' });
   await page.getByRole('button', { name:'Apply filters' }).click();
   await expect(page).toHaveURL(/status=void/);
-  const unpaidRow = page.getByRole('row').filter({ hasText:'E2EUNPAID' });
+  const unpaidRow = page.getByRole('row').filter({ hasText:'E2EUNPAY' });
   await expect(unpaidRow.getByText('Not paid', { exact:true })).toBeVisible();
   await unpaidRow.getByRole('link').click();
   await expect(page.getByRole('dialog').getByText('Not paid', { exact:true })).toHaveCount(2);
@@ -179,10 +181,10 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
 });
 
 test('cron expiring and expired emails sent exactly once across two runs',async({request})=>{
-  await pool.query("update permits set ends_at=now()+interval '5 minutes' where plate='E2EMANUAL'; update permits set starts_at=now()-interval '1 hour', ends_at=now()-interval '5 minutes' where plate='E2ECOMP'; update settings set notify_expiring=true,notify_expired=true");
+  await pool.query("update permits set ends_at=now()+interval '5 minutes' where plate='E2EMANUL'; update permits set starts_at=now()-interval '1 hour', ends_at=now()-interval '5 minutes' where plate='E2ECOMP'; update settings set notify_expiring=true,notify_expired=true");
   const run=()=>request.post('/api/cron',{headers:{Authorization:'Bearer local-fake-cron-secret'}});
   expect((await run()).ok()).toBe(true); const first=await emails(); expect((await run()).ok()).toBe(true); expect(await emails()).toEqual(first);
-  expect(first.filter(e=>e.subject==='Your parking expires soon'&&e.text.includes('E2EMANUAL'))).toHaveLength(1);
+  expect(first.filter(e=>e.subject==='Your parking expires soon'&&e.text.includes('E2EMANUL'))).toHaveLength(1);
   expect(first.filter(e=>e.subject==='Your parking has expired'&&e.text.includes('E2ECOMP'))).toHaveLength(1);
 });
 

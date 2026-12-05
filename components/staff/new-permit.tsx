@@ -4,31 +4,33 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { createPermit } from "@/app/staff/actions";
+import { HourlyDuration } from "@/components/hourly-duration";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { formatDateTime, formatDuration } from "@/lib/format";
-import { quote } from "@/lib/pricing";
-import type { ParkingMode, Settings } from "@/lib/types";
+import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
+import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
+import type { ParkingMode, Quote, Settings } from "@/lib/types";
 import { staffCreateSchema } from "@/lib/validation";
 import { AmountField, selectClass, usdToCents, VehicleFields } from "./permit-fields";
 
 export function NewPermit({ settings }: { settings: Settings }) {
   const defaultMode = settings.hourlyEnabled ? "hourly" : "overnight";
-  const durationsFor = (mode: ParkingMode) => mode === "hourly" ? settings.hourlyDurations : settings.overnightDurations;
+  const overnightDefault = settings.overnightDurations[0] ?? 0;
+  const defaultQuantity = defaultMode === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault;
   const formId = useId();
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState<"manual" | "complimentary">("manual");
   const [mode, setMode] = useState<ParkingMode>(defaultMode);
-  const [quantity, setQuantity] = useState(durationsFor(defaultMode)[0] ?? 0);
+  const [quantity, setQuantity] = useState(defaultQuantity);
   const [now, setNow] = useState<Date | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const durations = durationsFor(mode);
-  const expiry = now && durations.includes(quantity)
-    ? formatDateTime(quote(settings, mode, quantity, now).endsAt, settings.timezone)
-    : null;
+  let preview: Quote | null = null;
+  try {
+    if (now) preview = quote(settings, mode, quantity, now);
+  } catch { /* An unavailable quote must keep permit creation disabled. */ }
 
   useEffect(() => {
     if (!open) return;
@@ -41,7 +43,7 @@ export function NewPermit({ settings }: { settings: Settings }) {
     if (next) {
       setSource("manual");
       setMode(defaultMode);
-      setQuantity(durationsFor(defaultMode)[0] ?? 0);
+      setQuantity(defaultQuantity);
       setNow(new Date());
       setError("");
     }
@@ -99,30 +101,35 @@ export function NewPermit({ settings }: { settings: Settings }) {
               <Label className="grid gap-1.5">Guest email<Input name="email" type="email" required maxLength={254} /></Label>
             </div>
             <VehicleFields />
-            <div className="grid grid-cols-2 gap-2">
+            <div className={mode === "overnight" ? "grid grid-cols-2 gap-2" : undefined}>
               <Label className="grid gap-1.5">Parking type
                 <select className={selectClass} value={mode} onChange={(event) => {
                   const nextMode = event.target.value === "overnight" ? "overnight" : "hourly";
                   setMode(nextMode);
-                  setQuantity(durationsFor(nextMode)[0] ?? 0);
+                  setQuantity(nextMode === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
                 }}>
                   {settings.hourlyEnabled && <option value="hourly">Hourly</option>}
                   {settings.overnightEnabled && <option value="overnight">Overnight</option>}
                 </select>
               </Label>
-              <Label className="grid gap-1.5">Duration
+              {mode === "overnight" && <Label className="grid gap-1.5">Duration
                 <select className={selectClass} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))}>
-                  {durations.map((duration) => <option key={duration} value={duration}>{formatDuration(duration, mode)}</option>)}
+                  {settings.overnightDurations.map((duration) => <option key={duration} value={duration}>{formatDuration(duration, mode)}</option>)}
                 </select>
-              </Label>
+              </Label>}
             </div>
+            {mode === "hourly" && <fieldset>
+              <legend className="mb-2 text-sm font-medium">Duration</legend>
+              <HourlyDuration quantity={quantity} quickPickHours={settings.hourlyDurations} onChange={setQuantity} />
+            </fieldset>}
             {source === "manual" && <AmountField />}
             <div className="rounded-md bg-muted px-3 py-2 text-sm">
               <span className="text-muted-foreground">Valid until</span>
-              <p className="font-medium">{expiry ?? "Choose a parking duration."}</p>
+              <p className="font-medium">{preview ? formatDateTime(preview.endsAt, settings.timezone) : "Choose a parking duration."}</p>
+              {preview && source === "manual" && <p className="mt-1 text-muted-foreground">Parking rate total: {formatMoney(preview.amountCents)}</p>}
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={!expiry || pending}>{pending ? "Creating…" : "Create permit"}</Button>
+            <Button type="submit" disabled={!preview || pending}>{pending ? "Creating…" : "Create permit"}</Button>
           </fieldset>
         </form>
       </DialogContent>
