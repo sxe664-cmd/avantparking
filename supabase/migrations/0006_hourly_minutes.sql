@@ -1,6 +1,10 @@
 BEGIN;
 
-UPDATE orders SET quantity=quantity*60 WHERE mode='hourly';
+UPDATE orders SET quantity=CASE
+ WHEN kind='extension' AND method='offline' AND status='paid'
+ THEN greatest(1,ceil(extract(epoch FROM new_ends_at-previous_ends_at)/60)::integer)
+ ELSE quantity*60
+END WHERE mode='hourly';
 
 CREATE OR REPLACE FUNCTION staff_extend(p_permit_id uuid,p_new_ends_at timestamptz,p_expected_ends_at timestamptz,p_amount_cents integer,p_staff_id uuid,p_note text)
 RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path=public AS $$
@@ -19,7 +23,7 @@ BEGIN
  IF p_amount_cents>0 THEN
   INSERT INTO orders(permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,previous_ends_at,new_ends_at,status,paid_at)
   VALUES(p.id,'extension','offline',
-   CASE WHEN p.mode='hourly' THEN ceil(extract(epoch FROM p_new_ends_at-p.ends_at)/60)::integer ELSE 1 END,
+   CASE WHEN p.mode='hourly' THEN greatest(1,ceil(extract(epoch FROM p_new_ends_at-p.ends_at)/60)::integer) ELSE 1 END,
    p.mode,CASE WHEN p.mode='hourly' THEN hourly_rate ELSE p_amount_cents END,
    p_amount_cents,p.ends_at,p_new_ends_at,'paid',now()) RETURNING id INTO oid;
  END IF;

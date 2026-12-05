@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
-export async function startDatabase() {
+export async function startDatabase(beforeMigration?: string) {
   // Linux installs omit this optional package, so resolve it only at runtime.
   const windowsPackage = '@embedded-postgres/windows-x64';
   const windows: { initdb: string; postgres: string; pg_ctl: string } | undefined =
@@ -70,6 +70,7 @@ export async function startDatabase() {
     }
     const migrations = join(process.cwd(), 'supabase', 'migrations');
     for (const file of (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()) {
+      if (file === beforeMigration) break;
       await pool.query(await readFile(join(migrations, file), 'utf8'));
     }
     return { pool, stop };

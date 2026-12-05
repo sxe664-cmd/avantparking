@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test as vitestTest } from 'vitest';
+import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startDatabase } from './harness';
 let db: Awaited<ReturnType<typeof startDatabase>>;
@@ -216,6 +217,36 @@ test('manual and complimentary creation enqueue one confirmation for their paid 
     expect(orders[0]).toMatchObject({ method: 'offline', status: 'paid', quantity: 60, amount_cents: amount });
     expect((await db.pool.query('SELECT kind,dedupe_key,status FROM notifications WHERE permit_id=$1', [id])).rows)
       .toEqual([{ kind: 'confirmation', dedupe_key: `confirmation:${orders[0].id}`, status: 'pending' }]);
+  }
+});
+
+test('hourly migration records 90 minutes for existing and new paid desk extensions', async () => {
+  const migration = '0006_hourly_minutes.sql';
+  const { pool, stop } = await startDatabase(migration);
+  const staffId = '00000000-0000-0000-0000-000000000001';
+  try {
+    await pool.query("INSERT INTO staff(user_id,email) VALUES ($1,'staff@example.com')", [staffId]);
+    const { rows: [{ id }] } = await pool.query(`
+      SELECT create_staff_permit('101','DESK','Ford','Blue','guest@example.com','hourly',
+        'manual',1,300,now(),now()+interval '1 hour',300,$1) AS id
+    `, [staffId]);
+    const extend = () => pool.query(`
+      SELECT staff_extend(id,ends_at+interval '90 minutes',ends_at,450,$2,'desk')
+      FROM permits WHERE id=$1
+    `, [id, staffId]);
+    const quantities = async () => (await pool.query(`
+      SELECT quantity FROM orders WHERE permit_id=$1 AND kind='extension'
+      ORDER BY new_ends_at
+    `, [id])).rows.map(order => order.quantity);
+
+    await extend();
+    expect(await quantities()).toEqual([1]);
+    await pool.query(await readFile(`supabase/migrations/${migration}`, 'utf8'));
+    expect(await quantities()).toEqual([90]);
+    await extend();
+    expect(await quantities()).toEqual([90, 90]);
+  } finally {
+    await stop();
   }
 });
 
