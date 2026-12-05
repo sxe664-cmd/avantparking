@@ -1,17 +1,17 @@
 import Image from "next/image";
 import Link from "next/link";
+import avantStayLogo from "@/components/guest/avantstay-logo.png";
 import { PrintSign } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
 import { Button } from "@/components/ui/button";
 import { requireStaff } from "@/lib/server/auth";
-import { getSettings } from "@/lib/server/settings";
 import styles from "./signage.module.css";
 
 export const metadata = { title: "Parking signage | Avant Parking" };
 
 export default async function SignagePage() {
   await requireStaff();
-  const [{ propertyName }, qr] = await Promise.all([getSettings(), getGuestQrCode()]);
+  const qr = await getGuestQrCode();
 
   return (
     <main className="mx-auto max-w-3xl space-y-5 print:max-w-none print:space-y-0">
@@ -25,8 +25,9 @@ export default async function SignagePage() {
 
       {qr ? (
         <article className={styles.sign} aria-labelledby="sign-title">
-          <p className={styles.property}>{propertyName}</p>
+          <Image src={avantStayLogo} alt="AvantStay" unoptimized loading="eager" className={styles.logo} />
           <h2 id="sign-title" className={styles.title}>Register your parking</h2>
+          <p className={styles.subtitle}>Scan to register your vehicle and pay for parking.</p>
           <Image
             src={qr.png}
             unoptimized
@@ -36,10 +37,10 @@ export default async function SignagePage() {
             height={340}
             className={styles.qr}
           />
-          <ol className={styles.steps}>
-            <li>Scan the QR code.</li>
-            <li>Enter your room and vehicle details.</li>
-            <li>Choose your parking and pay.</li>
+          <ol role="list" className={styles.steps}>
+            <li>Scan the QR code</li>
+            <li>Enter your room and vehicle details</li>
+            <li>Choose your parking and pay</li>
           </ol>
           <p className={styles.url}>{qr.url}</p>
         </article>

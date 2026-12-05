@@ -14,9 +14,8 @@ export default async function StaffLayout({ children }: { children: React.ReactN
     <>
       <header className={`${styles.staff} border-b bg-card print:hidden`}>
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-6">
-          <Link href="/staff" className="flex flex-1 items-center gap-3 font-semibold sm:flex-none">
+          <Link href="/staff" className="flex flex-1 items-center sm:flex-none">
             <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 shrink-0" />
-            <span>Parking</span>
           </Link>
           <StaffNav />
           <SignOutButton compact />
