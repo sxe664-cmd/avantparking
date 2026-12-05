@@ -8,6 +8,10 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 export async function startDatabase() {
+  // Linux installs omit this optional package, so resolve it only at runtime.
+  const windowsPackage = '@embedded-postgres/windows-x64';
+  const windows: { initdb: string; postgres: string; pg_ctl: string } | undefined =
+    process.platform === 'win32' ? await import(windowsPackage) : undefined;
   const port = await new Promise<number>((resolve, reject) => {
     const server = createServer();
     server.once('error', reject);
@@ -20,7 +24,6 @@ export async function startDatabase() {
   const directory = await mkdtemp(join(tmpdir(), 'avant-db-'));
   const data = join(directory, 'data');
   const exec = promisify(execFile);
-  const windows = process.platform === 'win32' ? await import('@embedded-postgres/windows-x64') : undefined;
   let database: EmbeddedPostgres | undefined;
   let windowsStarted = false;
   const pool = new Pool({ host: '127.0.0.1', port, user: 'postgres', password: 'test-only', database: 'postgres', max: 40 });
