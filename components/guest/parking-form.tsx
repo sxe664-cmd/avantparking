@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
@@ -13,6 +13,10 @@ import { extendAction, registerAction } from "@/app/(guest)/actions";
 const selectedButton = "aria-pressed:bg-[#02254a] aria-pressed:hover:bg-[#02254a]/90";
 
 export function ParkingForm({ settings, initialNow, extension }: { settings: Settings; initialNow: string; extension?: { token: string; endsAt: string } }) {
+  const parkingTypeLabel = useId();
+  const modes = (["hourly", "overnight"] as const).filter((value) =>
+    value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled,
+  );
   const [mode, setMode] = useState<ParkingMode>(settings.hourlyEnabled ? "hourly" : "overnight");
   const overnightDefault = settings.overnightDurations[0] ?? 0;
   const [quantity, setQuantity] = useState(settings.hourlyEnabled ? HOURLY_MIN_MINUTES : overnightDefault);
@@ -40,11 +44,32 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
         <Input id={name} name={name} type={type} autoComplete={autoComplete} autoCapitalize={name === "plate" ? "characters" : name === "email" ? "none" : undefined} autoCorrect="off" spellCheck={false} required={name !== "make" && name !== "color"} maxLength={name === "plate" ? 20 : name === "room" ? 30 : name === "email" ? 254 : name === "phone" ? 40 : 80} className={`h-12 border-slate-500/80 bg-slate-50 shadow-none focus-visible:border-sky-800 focus-visible:ring-sky-800/25 ${name === "plate" ? "uppercase" : ""}`} value={fields[name]} onChange={(event) => setFields({ ...fields, [name]: event.target.value })} aria-invalid={Boolean(errors?.[name])} aria-describedby={errors?.[name] ? `${name}-error` : undefined} />
         {errors?.[name] && <p id={`${name}-error`} className="mt-1 text-sm text-destructive">{errors[name]?.join(". ")}</p>}
       </div>)}</div>}
-      <fieldset><legend className="mb-3 text-sm font-medium">Parking type</legend><div className="flex gap-2 rounded-lg bg-muted p-1">{(["hourly", "overnight"] as const).filter((value) => value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled).map((value) => <Button key={value} type="button" variant={value === mode ? "default" : "ghost"} className={`h-11 flex-1 ${selectedButton}`} aria-pressed={value === mode} onClick={() => {
-        if (value === mode) return;
-        setMode(value);
-        setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
-      }}>{value === "hourly" ? "Hourly" : "Overnight"}</Button>)}</div><input type="hidden" name="mode" value={mode} />{errors?.mode && <p className="mt-2 text-sm text-destructive">{errors.mode.join(". ")}</p>}</fieldset>
+      <fieldset>
+        <legend id={parkingTypeLabel} className="mb-3 text-sm font-medium">Parking type</legend>
+        <div
+          role="radiogroup"
+          aria-labelledby={parkingTypeLabel}
+          className={`relative isolate grid rounded-full bg-muted p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
+        >
+          <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
+            <div className={`h-full rounded-full bg-[#02254a] shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "translate-x-full" : ""}`} />
+          </div>
+          {modes.map((value) => (
+            <label key={value} className="relative z-10">
+              <input type="radio" name="mode" value={value} checked={mode === value}
+                className="peer absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default"
+                onChange={() => {
+                  setMode(value);
+                  setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
+                }} />
+              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground transition-colors duration-200 ease-out peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 motion-reduce:transition-none">
+                {value === "hourly" ? "Hourly" : "Overnight"}
+              </span>
+            </label>
+          ))}
+        </div>
+        {errors?.mode && <p className="mt-2 text-sm text-destructive">{errors.mode.join(". ")}</p>}
+      </fieldset>
       <fieldset>
         <legend className="mb-3 text-sm font-medium">{extension ? "Add more time" : "How long are you parking?"}</legend>
         {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={Math.max(...settings.hourlyDurations) * 60} disabled={pending} onChange={setQuantity} /> :

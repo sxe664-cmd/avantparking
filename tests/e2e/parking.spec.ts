@@ -64,7 +64,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('button',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('Room number').fill('101'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
@@ -119,11 +119,19 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await expect(page.getByRole('button', { name: /Continue to payment.*\$3\.75/ })).toBeVisible();
   await page.mouse.up();
-  await page.getByRole('button',{name:'Overnight',exact:true}).click(); await capture(page,'guest-overnight');
+  const parkingType = page.getByRole('radiogroup', { name: 'Parking type' });
+  const overnight = parkingType.getByRole('radio', { name: 'Overnight' });
+  const hourly = parkingType.getByRole('radio', { name: 'Hourly' });
+  await overnight.click();
+  await expect(overnight).toBeChecked();
+  await capture(page,'guest-overnight');
   await expect(dial).toHaveCount(0);
   await page.locator('form').evaluate(form=>form.setAttribute('novalidate',''));
   await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.getByRole('alert')).toBeVisible(); await capture(page,'guest-validation-overnight');
-  await page.getByRole('button',{name:'Hourly',exact:true}).click(); await capture(page,'guest-validation-hourly');
+  await overnight.press('ArrowLeft');
+  await expect(hourly).toBeChecked();
+  await expect(dial).toBeVisible();
+  await capture(page,'guest-validation-hourly');
   await purchase(page,'E2EHOUR'); await pay(page); await capture(page,'success');
   const permitHtml = await page.content();
   expect(permitHtml).not.toContain('parking.sender@gmail.com');
