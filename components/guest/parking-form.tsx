@@ -52,7 +52,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
           className={`relative isolate grid rounded-full bg-muted p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
         >
           <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
-            <div className={`h-full rounded-full bg-[#02254a] shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "translate-x-full" : ""}`} />
+            <div className={`h-full rounded-full bg-[#02254a] shadow-sm transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`} />
           </div>
           {modes.map((value) => (
             <label key={value} className="relative z-10">
@@ -62,7 +62,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
                   setMode(value);
                   setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
                 }} />
-              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground transition-colors duration-200 ease-out peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 motion-reduce:transition-none">
+              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground transition-colors delay-[100ms] duration-[160ms] ease-in-out peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 motion-reduce:transition-none">
                 {value === "hourly" ? "Hourly" : "Overnight"}
               </span>
             </label>
