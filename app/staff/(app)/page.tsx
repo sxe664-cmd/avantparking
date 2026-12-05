@@ -85,7 +85,6 @@ export default async function StaffDashboard({ searchParams }: {
         </div>
         <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-primary" />{activeCount} active</span>
-          <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-amber-400" />{held} held for checkout</span>
           <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-muted ring-1 ring-border" />{available} available</span>
         </div>
       </section>
