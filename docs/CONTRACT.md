@@ -130,7 +130,12 @@ or has already expired.
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
 CRON_SECRET. `MAIL_SECRET_KEY` must have at least 32 characters. Gmail credentials are saved through staff Settings.
-Test only: STRIPE_API_BASE (honoured only for `sk_test_` keys), SMTP_HOST, SMTP_PORT.
+`STRIPE_SECRET_KEY` accepts `sk_test_` and `rk_test_` keys only. For a restricted key, grant
+**Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds**
+(create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID
+from Checkout when calling the Refunds API. Webhook signature verification uses
+`STRIPE_WEBHOOK_SECRET` locally.
+Test only: STRIPE_API_BASE (honoured only for `sk_test_` and `rk_test_` keys), SMTP_HOST, SMTP_PORT.
 SMTP overrides work only for loopback hosts. Otherwise delivery uses `smtp.gmail.com:465` with TLS.
 Missing configuration must produce a clear error, never a fake success.
 

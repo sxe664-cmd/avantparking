@@ -8,8 +8,8 @@ export const STRIPE_REQUEST_TIMEOUT_MS = 5_000;
 
 export function getStripe(): Stripe {
   const key = process.env.STRIPE_SECRET_KEY;
-  if (!key?.startsWith("sk_test_")) {
-    throw new AppError("configuration_error", "STRIPE_SECRET_KEY must be a Stripe test secret key.");
+  if (!key?.startsWith("sk_test_") && !key?.startsWith("rk_test_")) {
+    throw new AppError("configuration_error", "STRIPE_SECRET_KEY must start with sk_test_ or rk_test_ (Stripe test mode only).");
   }
   if (stripe) return stripe;
 

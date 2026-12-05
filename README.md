@@ -18,7 +18,9 @@ Database tests start disposable embedded PostgreSQL. E2e uses fake Auth, Stripe,
 
 1. Create a Supabase project. Copy its project URL, anon key, and database connection URL into the matching `.env.local` variables. Use the transaction pooler for the app. Set `DATABASE_URL_DIRECT` to a direct or session-pooler connection for setup. Set `DATABASE_CA_CERT` to the downloaded database CA PEM if needed. TLS certificate verification stays enabled.
 2. In Supabase, open **Authentication > Users > Add user** and create the staff user. Set `STAFF_EMAIL` locally to that email. Under **Authentication > Sign In / Providers**, disable **Allow new users to sign up**. Set the Auth site URL to the deployment origin.
-3. Create a Stripe test webhook at `https://YOUR_HOST/api/stripe/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, and `charge.refund.updated`. Set `STRIPE_SECRET_KEY` to the `sk_test_` key and `STRIPE_WEBHOOK_SECRET` to this endpoint's signing secret.
+3. Create a Stripe test webhook at `https://YOUR_HOST/api/stripe/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, and `charge.refund.updated`. Set `STRIPE_SECRET_KEY` to your test secret key (`sk_test_`) or restricted test key (`rk_test_`). Set `STRIPE_WEBHOOK_SECRET` to this endpoint's signing secret.
+
+   For a restricted key, grant **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds** (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID from Checkout when calling the Refunds API and verifies webhooks locally with the endpoint signing secret. [Stripe API key setup](https://docs.stripe.com/keys)
 4. Create a dedicated Gmail sending account. Enable **2-Step Verification**, then create an [app password](https://support.google.com/accounts/answer/185833?hl=en). Google Workspace administrators may disable app passwords. You do not need an email domain when you use a Gmail address.
 5. Set the `.env.example` variables in Vercel. Use the final HTTPS origin for `NEXT_PUBLIC_SITE_URL`. Generate separate random `PERMIT_LINK_SECRET`, `CRON_SECRET`, and `MAIL_SECRET_KEY` values. `MAIL_SECRET_KEY` must have at least 32 characters. Keep it stable because it encrypts the saved Gmail app password. Changing it requires saving the app password again. Leave `STRIPE_API_BASE`, `SMTP_HOST`, and `SMTP_PORT` unset for hosted services. Keep the permit secret stable because rotation invalidates existing links.
 6. Put that same HTTPS origin and cron secret in `.env.local`. Run `npm run db:setup` from a machine that can reach the setup database connection. This applies each migration once, upserts the staff allow-list, updates the Vault secret, and replaces the every-minute cron job. Rerun after adding a missing Auth user or changing the cron secret or origin. Migration files are immutable after application. An existing database migrated outside this runner needs its history reconciled before use.
@@ -29,11 +31,11 @@ Setup needs database-owner privileges for migrations, Vault, `pg_cron`, and `pg_
 
 ## Enable live payments later
 
-Live payments require a code change. `lib/server/stripe.ts` deliberately refuses every key that does not start with `sk_test_`.
+Live payments require a code change. `lib/server/stripe.ts` accepts only `sk_test_` and `rk_test_` keys.
 
-1. Change `getStripe()` to explicitly accept `sk_live_` keys as well as test keys. Update its configuration error and add tests for both modes. Keep `STRIPE_API_BASE` overrides restricted to test keys. The current test-key gate is what enforces that restriction.
+1. Change `getStripe()` to explicitly support the chosen live key type (`sk_live_` or `rk_live_`). Update its configuration error and add tests for both modes, including that a live key cannot use `STRIPE_API_BASE`.
 2. Activate the Stripe account. Create a live-mode webhook with the six event types above (including `refund.created`).
-3. Replace `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` with the live credentials. Remove API base overrides. Redeploy.
+3. Set `STRIPE_SECRET_KEY` to the live key. If using a restricted live key, grant the same permissions listed in test setup. Set `STRIPE_WEBHOOK_SECRET` to the live endpoint's signing secret, remove `STRIPE_API_BASE`, and redeploy.
 4. Verify a controlled live purchase and refund, webhook retries, and email delivery before advertising the parking link. Test-mode payments do not become live payments.
 
 ## Gmail sending limits
