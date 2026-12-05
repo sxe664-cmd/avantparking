@@ -1,0 +1,10 @@
+# Never upload local secrets, verification copies or build output
+.env*
+!.env.example
+.worktrees
+.claude
+.npm-cache
+.next
+artifacts
+node_modules
+*.tsbuildinfo
