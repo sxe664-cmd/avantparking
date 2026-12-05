@@ -1,22 +1,22 @@
+import Image from "next/image";
 import Link from "next/link";
-import { ParkingSquare } from "lucide-react";
+import avantStayLogo from "@/components/guest/avantstay-logo.png";
 import { SignOutButton } from "@/components/staff/auth-forms";
 import { StaffNav } from "@/components/staff/staff-nav";
 import { requireStaff } from "@/lib/server/auth";
-import { getSettings } from "@/lib/server/settings";
+import styles from "../staff.module.css";
 
 export const dynamic = "force-dynamic";
 
 export default async function StaffLayout({ children }: { children: React.ReactNode }) {
   await requireStaff();
-  const { propertyName } = await getSettings();
   return (
     <>
-      <header className="border-b bg-card print:hidden">
+      <header className={`${styles.staff} border-b bg-card print:hidden`}>
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-6">
-          <Link href="/staff" className="flex min-w-0 flex-1 items-center gap-2.5 font-semibold sm:max-w-[40%] sm:flex-none">
-            <ParkingSquare aria-hidden="true" className="size-5 shrink-0" />
-            <span className="truncate">{propertyName}</span>
+          <Link href="/staff" className="flex flex-1 items-center gap-3 font-semibold sm:flex-none">
+            <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 shrink-0" />
+            <span>Parking</span>
           </Link>
           <StaffNav />
           <SignOutButton compact />

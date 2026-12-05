@@ -1,6 +1,6 @@
 .sign {
   background: #fff;
-  color: #171717;
+  color: var(--foreground);
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   text-align: center;

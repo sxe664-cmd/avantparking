@@ -11,6 +11,7 @@ import { getSettings } from "@/lib/server/settings";
 import { AppError } from "@/lib/server/errors";
 import { getMailAccount } from "@/lib/server/mail-account";
 import type { MailAccount } from "@/lib/types";
+import styles from "../../staff.module.css";
 
 export const metadata = { title: "Settings | Avant Parking" };
 
@@ -29,7 +30,7 @@ export default async function SettingsPage() {
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
   return (
-    <main className="mx-auto max-w-3xl space-y-6">
+    <main className={`${styles.settings} mx-auto max-w-3xl space-y-6`}>
       <h1 className="text-3xl font-semibold tracking-tight">Settings</h1>
       <SettingsForm settings={settings} timezones={timezones} qrSection={
         <section aria-labelledby="qr-heading" className="space-y-5 rounded-xl border bg-card p-5 sm:p-6">

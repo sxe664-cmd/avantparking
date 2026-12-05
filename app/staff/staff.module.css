@@ -1,0 +1,12 @@
+:global(body):has(> .staff) {
+  --primary: #02254a;
+  --foreground: var(--primary);
+  --muted: #eaf0f7;
+  --muted-foreground: #465a70;
+  --ring: #42638b;
+}
+
+.settings :is([data-slot="input"], select) {
+  --border: #8395aa;
+  background-color: var(--muted);
+}
