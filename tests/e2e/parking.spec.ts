@@ -286,7 +286,11 @@ test('remembered parking survives reload, stays private to the browser, and expi
 
 test('permit countdown advances and expiry refreshes status without reloading', async ({ page }) => {
   await purchase(page, 'E2ECLOCK');
+  await page.clock.install({ time: Date.now() + 2 * 60 * 60_000 });
   await pay(page);
+  await waitForHydration(page);
+  await page.clock.fastForward(61_000);
+  await expect(page.getByRole('button', { name: /Pay for extension/ })).toBeEnabled();
   const countdown = page.getByLabel('Parking time remaining');
   await expect(countdown).toBeVisible();
   const initial = await countdown.textContent();

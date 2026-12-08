@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
+import { startServerClock } from "./countdown";
 import { DurationDial } from "./duration-dial";
 import { PaymentPolicyNotice } from "./legal-links";
 import type { CheckoutResult } from "./quote-confirmation";
@@ -23,10 +24,22 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const previousPanelHeight = useRef<number | null>(null);
   const overnightDefault = settings.overnightDurations[0] ?? 0;
   const [quantity, setQuantity] = useState(settings.hourlyEnabled ? HOURLY_MIN_MINUTES : overnightDefault);
-  const [now, setNow] = useState(initialNow);
+  const isExtension = Boolean(extension);
+  const serverNow = Date.parse(initialNow);
+  const [clock, setClock] = useState({ serverNow, now: serverNow });
+  const now = clock.serverNow === serverNow ? clock.now : serverNow;
   const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "", phone: "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
-  useEffect(() => { const timer = setInterval(() => setNow(new Date().toISOString()), 60_000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    const readNow = isExtension ? startServerClock(serverNow) : Date.now;
+    const update = () => setClock({ serverNow, now: readNow() });
+    const timer = setInterval(update, isExtension ? 1000 : 60_000);
+    if (isExtension) document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(timer);
+      if (isExtension) document.removeEventListener("visibilitychange", update);
+    };
+  }, [isExtension, serverNow]);
   const formRef = useRef<HTMLFormElement>(null);
   // On a slow connection a guest can type before React loads. Adopt that text, or the next render erases it.
   useLayoutEffect(() => {
@@ -58,11 +71,11 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     };
   }, [mode]);
   let preview: Quote | null = null;
-  try { preview = quote(settings, mode, quantity, extension?.endsAt ?? now); } catch { /* Invalid settings must never look like a free permit. */ }
+  try { preview = quote(settings, mode, quantity, extension?.endsAt ?? new Date(now)); } catch { /* Invalid settings must never look like a free permit. */ }
   const confirming = state.updatedQuote && state.mode === mode && state.quantity === quantity;
   if (confirming) preview = state.updatedQuote ?? preview;
   const errors = !state.ok ? state.fieldErrors : undefined;
-  const expired = extension && Date.parse(extension.endsAt) <= Date.parse(now);
+  const expired = extension && Date.parse(extension.endsAt) <= now;
 
   return <form ref={formRef} action={action} className="space-y-6">
     <input type="hidden" name="endsAt" value={preview?.endsAt ?? ""} />

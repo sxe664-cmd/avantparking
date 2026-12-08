@@ -2,24 +2,18 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { countdownStage, formatCountdown } from "./countdown";
-
-// Device time at which each server render was first seen. Going Back reuses the old render,
-// so restarting from "now" would hand the guest the time they spent away.
-const firstSeen = new Map<number, number>();
+import { countdownStage, formatCountdown, startServerClock } from "./countdown";
 
 export function PermitCountdown({ endsAt, serverNow, reminderMinutes }: { endsAt: string; serverNow: number; reminderMinutes: number }) {
   const router = useRouter();
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
   useEffect(() => {
-    const deviceStart = firstSeen.get(serverNow) ?? Date.now();
-    firstSeen.set(serverNow, deviceStart);
+    const readNow = startServerClock(serverNow);
     const end = Date.parse(endsAt);
     let stage = countdownStage(end, serverNow, reminderMinutes);
     const update = () => {
-      // Elapsed wall time includes phone sleep; the server anchor removes device clock skew.
-      const current = serverNow + Date.now() - deviceStart;
+      const current = readNow();
       setClock({ serverNow, now: current });
       const next = countdownStage(end, current, reminderMinutes);
       // Refreshing with no signal would replace the permit with the browser's error page.
