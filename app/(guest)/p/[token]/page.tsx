@@ -1,3 +1,4 @@
+import { PermitCountdown } from "@/components/guest/permit-countdown";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -47,6 +48,7 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
     <section className="rounded-xl border bg-white p-6 sm:p-7">
       <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Permit {permit.code}</p><p className="mt-4 break-all text-4xl font-semibold tracking-tight">{permit.plate}</p>
       {vehicleDetails && <p className="mt-2 text-sm text-muted-foreground">{vehicleDetails}</p>}
+      {active && <PermitCountdown endsAt={permit.endsAt} serverNow={now.getTime()} reminderMinutes={settings.reminderMinutes} />}
       <dl className="mt-6 space-y-4 border-t pt-5"><div><dt className="text-xs text-muted-foreground">Valid from</dt><dd className="mt-1 text-sm">{formatDateTime(permit.startsAt, settings.timezone)}</dd></div><div><dt className="text-xs text-muted-foreground">Valid until</dt><dd className="mt-1 text-base font-semibold">{formatDateTime(permit.endsAt, settings.timezone)}</dd></div><div className="flex items-center justify-between border-t pt-4"><dt className="text-sm text-muted-foreground">Amount paid</dt><dd className="font-semibold">{formatMoney(paid)}</dd></div></dl>
       {active && search.checkout === "cancelled" && <p role="status" className="mt-5 text-sm leading-6 text-muted-foreground">Extension not paid. Your current permit is unchanged.</p>}
       {state === "active" && <p className="mt-5 text-sm text-success">Your parking is confirmed. Keep this link to view or extend your permit.</p>}

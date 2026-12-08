@@ -23,8 +23,8 @@ export default function PrivacyPage() {
       </ul>
     </section>
     <section>
-      <h2>Sign-in cookies</h2>
-      <p>The parking app uses sign-in cookies for staff only. Guest parking does not require an account.</p>
+      <h2>Cookies</h2>
+      <p>The parking app uses sign-in cookies for staff. Guest parking does not require an account. When you start payment, we save a cookie on this browser for up to one year so you can return to your five most recent permits from the booking page. This cookie contains private permit links, is available only to the server, and is not used for advertising. Anyone using this browser can open those permits. Clearing your cookies removes this shortcut; your permit links still work.</p>
     </section>
     <p>For questions about your information, contact the front desk.</p>
   </GuestLegalPage>;

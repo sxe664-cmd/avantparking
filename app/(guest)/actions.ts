@@ -1,5 +1,6 @@
 "use server";
 
+import { rememberPermit } from "./remember-permit";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { registrationSchema, extensionSchema } from "@/lib/validation";
@@ -28,7 +29,9 @@ export async function registerAction(_previous: CheckoutResult, form: FormData):
     if (needsQuoteConfirmation(String(form.get("endsAt") ?? ""), priced.endsAt) || Number(form.get("amountCents")) !== priced.amountCents) {
       return { ok: false, error: "Your parking quote has changed. Review the updated expiry and total, then confirm to continue.", updatedQuote: priced, mode: parsed.data.mode, quantity: parsed.data.quantity };
     }
-    ({ url } = await startCheckout(parsed.data));
+    const checkout = await startCheckout(parsed.data);
+    url = checkout.url;
+    await rememberPermit(checkout.token);
   } catch (error) { return failure(error); }
   redirect(url);
 }
@@ -45,6 +48,7 @@ export async function extendAction(token: string, _previous: CheckoutResult, for
       return { ok: false, error: "Your extension quote has changed. Review the updated expiry and total, then confirm to continue.", updatedQuote: priced, mode: parsed.data.mode, quantity: parsed.data.quantity };
     }
     ({ url } = await startExtension(token, parsed.data.quantity, parsed.data.mode));
+    await rememberPermit(token);
   } catch (error) { return failure(error); }
   redirect(url);
 }

@@ -250,3 +250,54 @@ test('cron expiring and expired emails sent exactly once across two runs',async(
 });
 
 
+
+test('remembered parking survives reload, stays private to the browser, and expires live', async ({ page, browser }) => {
+  await purchase(page, 'E2ERET');
+  await pay(page);
+  const permitUrl = page.url();
+  await page.goto('/');
+  const remembered = page.getByRole('link', { name: /View your parking.*E2ERET/ });
+  await expect(remembered).toBeVisible();
+  await page.reload();
+  await expect(remembered).toBeVisible();
+  const fresh = await browser.newContext();
+  try {
+    const other = await fresh.newPage();
+    await other.goto(urls.app);
+    await expect(other.getByRole('navigation', { name: 'Your parking' })).toHaveCount(0);
+  } finally { await fresh.close(); }
+  await remembered.click();
+  await expect(page).toHaveURL(new URL(permitUrl).origin + new URL(permitUrl).pathname);
+  await pool.query("update permits set ends_at=now()-interval '1 second' where plate='E2ERET'");
+  await page.goto('/');
+  await expect(remembered).toHaveCount(0);
+  await pool.query("update permits set ends_at=now()+interval '1 hour',status='cancelled' where plate='E2ERET'");
+  await page.reload();
+  await expect(remembered).toHaveCount(0);
+});
+
+test('permit countdown advances and expiry refreshes status without reloading', async ({ page }) => {
+  await purchase(page, 'E2ECLOCK');
+  await pay(page);
+  const countdown = page.getByLabel('Parking time remaining');
+  await expect(countdown).toBeVisible();
+  const initial = await countdown.textContent();
+  await expect.poll(() => countdown.textContent()).not.toBe(initial);
+  // Leaving the page and coming back must not hand the guest the time spent away.
+  const secondsLeft = async () => {
+    const [, h, m, s] = (await countdown.textContent())!.match(/(?:(\d+)h )?(\d+)m (\d+)s/)!;
+    return Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s);
+  };
+  const before = await secondsLeft();
+  await page.getByRole('navigation', { name: 'Parking policies' }).getByRole('link', { name: 'Terms', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Parking Terms' })).toBeVisible();
+  await page.waitForTimeout(6_000);
+  await page.goBack();
+  await page.waitForTimeout(1_500);
+  expect(before - await secondsLeft()).toBeGreaterThanOrEqual(6);
+  await pool.query("update permits set ends_at=now()+interval '8 seconds' where plate='E2ECLOCK'");
+  await page.reload();
+  await expect(countdown).toBeVisible();
+  await expect(page.getByText('Expired', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('heading', { name: 'Extend your parking' })).toHaveCount(0);
+});

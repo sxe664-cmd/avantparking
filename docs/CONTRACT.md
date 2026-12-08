@@ -111,8 +111,10 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
   `finish_notification(id, ok, error)` with backoff 1,5,15,60 minutes.
 
 ## Guest access
+A server-set HttpOnly, SameSite=Lax cookie (Secure in production, path `/`, one-year lifetime) remembers up to five newest unique permit tokens when checkout starts.
+The booking page verifies each token and offers only active/expiring permits and live payment holds; cookie or lookup failures never block booking or payment.
 Permit link is `/p/{token}`, token = `{permitId}.{base64url HMAC-SHA256(permitId, PERMIT_LINK_SECRET)}`.
-Nothing stored. Verify with constant-time compare. Invalid token = 404. No lookup by plate, room
+No token stored in the database. Verify with constant-time compare. Invalid token = 404. No lookup by plate, room
 or email is exposed to guests.
 Guest orders expose `refundedCents`, the sum of succeeded refunds for that order. Unapplied
 payments show “Refund in progress” until the succeeded refunds cover the full amount.
@@ -162,7 +164,7 @@ refreshes the session and redirects.
 
 ## Server interface (`lib/server/`, types in `lib/types.ts`)
 - `settings.ts`: getSettings(), updateSettings(input, staffId)
-- `checkout.ts`: startCheckout(registrationInput) -> {url}; startExtension(token, quantity, mode) -> {url};
+- `checkout.ts`: startCheckout(registrationInput) -> {url, token}; startExtension(token, quantity, mode) -> {url};
   getPermitByToken(token) -> GuestPermit|null; settleCheckoutSession(sessionId); releaseHold(token);
   resumeCheckout(token) -> {url}
 - `staff.ts`: getDashboard() -> {activeCount, capacity, available, expiringSoon, revenueTodayCents,

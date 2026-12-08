@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({ cookies: vi.fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("@/lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),
@@ -9,6 +10,7 @@ vi.mock("@/lib/server/checkout", () => ({
 }));
 
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 import { getSettings } from "../../lib/server/settings";
 import { getPermitByToken, startCheckout, startExtension } from "../../lib/server/checkout";
 import { extendAction, registerAction } from "../../app/(guest)/actions";
@@ -33,7 +35,7 @@ describe("guest quote confirmation actions", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2027-03-14T10:00:00Z"));
     vi.mocked(getSettings).mockResolvedValue(settings);
-    vi.mocked(startCheckout).mockResolvedValue({ url: "https://checkout.example/test" });
+    vi.mocked(startCheckout).mockResolvedValue({ url: "https://checkout.example/test", token: "unused" });
   });
   afterEach(() => vi.useRealTimers());
 
@@ -58,5 +60,20 @@ describe("guest quote confirmation actions", () => {
     const result = await registerAction({ ok: true }, form("2027-03-15T15:00:00Z", "2000"));
     expect(result).toMatchObject({ ok: false, updatedQuote: { amountCents: 2500 } });
     expect(startCheckout).not.toHaveBeenCalled();
+  });
+
+  it("remembers an extension before redirecting, and cookie failure cannot prevent checkout", async () => {
+    const token = `00000000-0000-4000-8000-000000000001.${"a".repeat(43)}`;
+    const set = vi.fn();
+    vi.mocked(cookies).mockResolvedValue({ get: () => undefined, set } as unknown as Awaited<ReturnType<typeof cookies>>);
+    vi.mocked(getPermitByToken).mockResolvedValue({ endsAt: "2027-03-15T15:00:00Z" } as GuestPermit);
+    vi.mocked(startExtension).mockResolvedValue({ url: "https://checkout.example/extension" });
+    await extendAction(token, { ok: true }, form("2027-03-16T15:00:00Z"));
+    expect(set).toHaveBeenCalledWith("guest_permits", JSON.stringify([token]), expect.objectContaining({ httpOnly: true, sameSite: "lax", path: "/", maxAge: 31622400 }));
+    expect(redirect).toHaveBeenCalledWith("https://checkout.example/extension");
+    set.mockImplementation(() => { throw new Error("Cookie unavailable"); });
+    vi.mocked(redirect).mockClear();
+    await extendAction(token, { ok: true }, form("2027-03-16T15:00:00Z"));
+    expect(redirect).toHaveBeenCalledWith("https://checkout.example/extension");
   });
 });

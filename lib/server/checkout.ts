@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 import type Stripe from "stripe";
 import { query } from "../db";
 import { refundLatePayment } from "./refunds";
@@ -114,7 +114,7 @@ async function openCheckout(
   }
 }
 
-export async function startCheckout(registrationInput: RegistrationInput): Promise<{ url: string }> {
+export async function startCheckout(registrationInput: RegistrationInput): Promise<{ url: string; token: string }> {
   const parsed = registrationSchema.safeParse(registrationInput);
   if (!parsed.success) throw new AppError("invalid_registration", parsed.error.issues[0].message);
   const { room, plate, make, color, email, phone, mode, quantity } = parsed.data;
@@ -128,7 +128,8 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
     [room || null, plate, make, color ?? "", email, mode, quantity, priced.unitRateCents,
       priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, phone],
   );
-  return openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt);
+  const { url } = await openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt);
+  return { url, token: createPermitToken(reservation.permitId) };
 }
 
 async function findPermit(token: string): Promise<Permit | null> {
