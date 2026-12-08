@@ -87,15 +87,16 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   if (!order) throw new AppError("not_found", "Order not found.");
   const stripe = order.method === "stripe" ? getStripe() : null;
   if (stripe && !order.stripePaymentIntentId) throw new AppError("payment_unavailable", "Payment reference missing.");
-  const [requested] = await db<{ id: string }>("SELECT request_refund($1,$2,$3,$4) AS id", [orderId,v.amountCents,v.reason,staffId]);
+  const [requested] = await db<{ id: string }>(stripe
+    ? "SELECT request_refund($1,$2,$3,$4) AS id"
+    : "SELECT id, finish_refund(id,'succeeded',NULL) FROM (SELECT request_refund($1,$2,$3,$4) AS id) requested",
+    [orderId,v.amountCents,v.reason,staffId]);
   if (stripe) {
     try {
       await submitStripeRefund(stripe, { id: requested.id, amountCents: v.amountCents, staffId }, order.stripePaymentIntentId!);
     } catch {
       throw new AppError("refund_pending", "Refund could not be confirmed. Check its status before retrying.");
     }
-  } else {
-    await db("SELECT finish_refund($1,$2,$3)", [requested.id, "succeeded", null]);
   }
   const [refund] = await db<Refund>("SELECT * FROM refunds WHERE id=$1", [requested.id]);
   return refund;

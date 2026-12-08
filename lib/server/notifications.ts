@@ -34,7 +34,7 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
       const [permit] = await query<Permit & { currentDedupeKey: string }>(
         "SELECT p.*, $2::text || ':' || p.id || ':' || extract(epoch FROM p.ends_at)::text AS current_dedupe_key FROM permits p WHERE p.id=$1", [job.permitId, job.kind]);
       if (!permit) throw new Error("Notification permit not found");
-      if ((job.kind === "expiring" || job.kind === "expired") && (permit.status !== "active" || job.dedupeKey !== permit.currentDedupeKey)) {
+      if (permit.status !== "active" || ((job.kind === "expiring" || job.kind === "expired") && job.dedupeKey !== permit.currentDedupeKey)) {
         ok = true;
         error = "skipped: stale";
       } else {

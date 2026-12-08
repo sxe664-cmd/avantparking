@@ -78,6 +78,9 @@ export const staffExtendSchema = z.object({
   note: text("an extension note", 1000),
 }, { error: "Complete the extension form" }).refine((value) => Date.parse(value.newEndsAt) > Date.parse(value.expectedEndsAt), {
   message: "New end time must be later than the current end time", path: ["newEndsAt"],
+  abort: true,
+}).refine((value) => Date.parse(value.newEndsAt) > Date.now(), {
+  message: "New end time must be in the future", path: ["newEndsAt"],
 });
 export const cancelSchema = z.object({ reason }, { error: "Enter a cancellation reason" });
 export const refundSchema = z.object({ amountCents: wholeNumber("the refund in cents", 1), reason }, { error: "Enter a refund amount and reason" });

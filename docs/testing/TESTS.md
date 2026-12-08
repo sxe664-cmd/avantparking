@@ -2,6 +2,14 @@
 
 Reference for financial and authorization coverage. Run `npm run test` for Vitest, `npm run typecheck -- --incremental false`, and `npm run lint`. This inventory describes assertions, not a claim that every listed command passed in this assignment.
 
+Three-defect regression run, 2026-12-08 (Windows uses `npx.cmd` / `npm.cmd` because PowerShell blocks the `.ps1` launchers):
+
+- `tests/server/staff.test.ts`: `failed offline refund completion leaves no reservation and the full amount refundable` forces a real PostgreSQL constraint failure during completion. RED: expected no refunds, received a `pending` 1000-cent refund. GREEN: no row remains after failure and a subsequent full 1000-cent refund succeeds.
+- `tests/server/staff.test.ts`: `rejects a paid extension ending in the past without changing the permit, orders or emails`. RED: `promise resolved "undefined" instead of rejecting`. GREEN: rejected with `New end time must be in the future`, all persisted details unchanged; a future paid extension still succeeds. `tests/unit/validation.test.ts`: `requires staff extensions to end in the future with a form field message` covers past, exactly now, and future. RED: expected the field message, received `undefined`. GREEN: the shared form/server schema returns the plain-English field message.
+- `tests/server/notifications.test.ts`: `skips a queued %s after cancellation` covers confirmation and extension. RED: expected no messages, received `Parking confirmed` / `Parking extended` over fake SMTP. GREEN: no SMTP authentication or message, notification marked sent with `skipped: stale`. `delivers a queued %s for an active permit` confirms both normal deliveries still work.
+
+After the fixes, `npx.cmd vitest run tests/server/staff.test.ts tests/server/notifications.test.ts tests/unit/validation.test.ts` passed all 87 tests across three files. Full verification: `npx.cmd vitest run` PASS (236 tests, 19 files); `npm.cmd run typecheck` PASS; `npm.cmd run lint` PASS. These regressions use embedded PostgreSQL and fake SMTP; hosted services and browser presentation are not verified by this run.
+
 E2e in `tests/e2e/parking.spec.ts` uses fake Auth, Stripe, and SMTP with embedded PostgreSQL. It does not prove hosted provider integration. The E2e flow saves the sending account through the staff Settings UI before purchases. Fake SMTP captures messages in `artifacts/emails.json`, with event keys derived from Message-ID.
 
 "Killed" means a test rejected the changed safeguard. Signature verification, token HMAC, and the staff allow-list were later confirmed killed by the fix worker, per the assignment. Those later results are reported evidence, not reruns here. Other rows marked untested have no recorded mutation result.

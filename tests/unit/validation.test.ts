@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   cancelSchema, extensionSchema, mailAccountSchema, normalizePlate, refundSchema, registrationSchema,
   settingsSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema,
@@ -92,6 +92,17 @@ describe("mail account validation", () => {
 });
 
 describe("registration and staff validation", () => {
+  it("requires staff extensions to end in the future with a form field message", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-08T15:00:00Z"));
+    try {
+      const input = { expectedEndsAt: "2026-12-08T13:00:00Z", amountCents: 500, note: "Desk extension" };
+      for (const newEndsAt of ["2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z"]) {
+        expect(staffExtendSchema.safeParse({ ...input, newEndsAt }).error?.flatten().fieldErrors.newEndsAt)
+          .toEqual(["New end time must be in the future"]);
+      }
+      expect(staffExtendSchema.safeParse({ ...input, newEndsAt: "2026-12-08T15:00:01Z" }).success).toBe(true);
+    } finally { clock.mockRestore(); }
+  });
   it("normalizes plates for registration and vehicle corrections", () => {
     expect(normalizePlate(" ab-12 3\t")).toBe("AB123");
     expect(registrationSchema.parse(registration).plate).toBe("AB123");

@@ -55,6 +55,25 @@ async function currentNotification() {
   return row;
 }
 
+test.each(["confirmation", "extension"])("skips a queued %s after cancellation", async (kind) => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification(kind);
+  await database.pool.query("UPDATE permits SET status='cancelled',cancelled_at=now()");
+  await runNotificationJob(cronDeadline());
+  expect(smtp.messages).toEqual([]);
+  expect(smtp.authAttempts).toEqual([]);
+  expect(await currentNotification()).toMatchObject({status:"sent",last_error:"skipped: stale"});
+});
+
+test.each(["confirmation", "extension"])("delivers a queued %s for an active permit", async (kind) => {
+  await saveMailAccount(smtpAccount, staffId);
+  await notification(kind);
+  await runNotificationJob(cronDeadline());
+  expect(smtp.messages).toHaveLength(1);
+  expect(smtp.messages[0].subject).toBe(kind === "confirmation" ? "Parking confirmed" : "Parking extended");
+  expect(await currentNotification()).toMatchObject({status:"sent",last_error:null});
+});
+
 test("claims a notification only when its full delivery and finish fit the deadline", async () => {
   await saveMailAccount(smtpAccount, staffId);
   await notification();
