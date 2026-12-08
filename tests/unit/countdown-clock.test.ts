@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { countdownStage, startServerClock } from "../../components/guest/countdown";
+import { countdownStage, startServerClock } from "../../lib/countdown";
 
 test("a phone two hours ahead keeps the permit active until server-based expiry", () => {
   const serverNow = Date.parse("2026-12-08T14:00:00Z");

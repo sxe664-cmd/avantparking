@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { Search } from "lucide-react";
 import { z } from "zod";
+import { DashboardFilters } from "@/components/staff/dashboard-filters";
+import { DashboardRefresh } from "@/components/staff/dashboard-refresh";
+import { PermitsTable } from "@/components/staff/permits-table";
 import { NewPermit } from "@/components/staff/new-permit";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
-import { StaffStatus, staffStatusLabel } from "@/components/staff/staff-status";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { StaffStatus } from "@/components/staff/staff-status";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import { requireStaff } from "@/lib/server/auth";
@@ -13,7 +13,7 @@ import { getSettings } from "@/lib/server/settings";
 import { getDashboard, getPermitDetail, listPayments, listPermits } from "@/lib/server/staff";
 import type { Permit } from "@/lib/types";
 
-const statuses = ["all", "active", "expired", "pending", "cancelled", "void"] as const;
+const statuses = ["now", "all", "active", "expired", "pending", "cancelled", "void"] as const;
 
 function displayStatus(permit: Permit, now: number) {
   return permit.status === "active" && Date.parse(permit.endsAt) <= now ? "expired" : permit.status;
@@ -30,12 +30,13 @@ export default async function StaffDashboard({ searchParams }: {
   await requireStaff();
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 254) : "";
-  const status = z.enum(statuses).safeParse(params.status).data ?? "all";
+  const explicitStatus = z.enum(statuses).safeParse(params.status).data;
+  const status = explicitStatus ?? (q ? "all" : "now");
   const id = z.uuid().safeParse(params.permit).data;
   const paymentsTab = params.tab === "payments";
   const search = new URLSearchParams();
   if (q) search.set("q", q);
-  if (status !== "all") search.set("status", status);
+  if (explicitStatus) search.set("status", explicitStatus);
 
   function href(tab = paymentsTab, permitId?: string) {
     const next = new URLSearchParams(search);
@@ -68,6 +69,7 @@ export default async function StaffDashboard({ searchParams }: {
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Parking dashboard</h1>
         <NewPermit settings={settings} />
       </div>
+      <DashboardRefresh serverNow={now} timezone={settings.timezone} />
       <section aria-label="Parking metrics" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
         {metrics.map(([label, value]) => (
           <div key={label} className="rounded-lg border bg-card p-3 sm:p-4">
@@ -85,6 +87,7 @@ export default async function StaffDashboard({ searchParams }: {
         </div>
         <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-primary" />{activeCount} active</span>
+          {held > 0 && <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-amber-400" />{held} being paid for</span>}
           <span><span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-muted ring-1 ring-border" />{available} available</span>
         </div>
       </section>
@@ -122,46 +125,8 @@ export default async function StaffDashboard({ searchParams }: {
           </Table>
         ) : (
           <>
-            <form action="/staff" method="get" className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 border-b p-3 sm:flex">
-              <div className="relative col-span-2 sm:w-full sm:max-w-sm">
-                <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-                <Input key={q} name="q" aria-label="Search by plate, room, email or code" placeholder="Plate, room, email or code" defaultValue={q} maxLength={254} className="bg-background pl-9" />
-              </div>
-              <select key={status} name="status" aria-label="Permit status" defaultValue={status} className="h-9 rounded-md border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring">
-                {statuses.map((value) => <option key={value} value={value}>{value === "all" ? "All statuses" : staffStatusLabel(value)}</option>)}
-              </select>
-              <Button type="submit" variant="outline">Apply filters</Button>
-              {(q || status !== "all") && <Button asChild variant="ghost"><Link href="/staff">Clear</Link></Button>}
-            </form>
-            <Table className="table-fixed sm:table-auto">
-              <TableHeader><TableRow>
-                <TableHead>Vehicle</TableHead><TableHead className="hidden sm:table-cell">Room</TableHead>
-                <TableHead className="hidden lg:table-cell">Email</TableHead>
-                <TableHead>Status</TableHead><TableHead className="hidden sm:table-cell">Valid until</TableHead>
-              </TableRow></TableHeader>
-              <TableBody>
-                {permits.map((permit) => {
-                  return (
-                    <TableRow key={permit.id}>
-                      <TableCell className="whitespace-normal">
-                        <Link href={href(false, permit.id)} prefetch={false} scroll={false} id={`permit-${permit.id}`}
-                          aria-label={`Open permit ${permit.code} for ${permit.plate}`}
-                          className="font-semibold break-words hover:underline">{permit.plate}</Link>
-                        <p className="text-xs text-muted-foreground">{permit.code}{permit.room && <span className="sm:hidden"> · Room {permit.room}</span>}</p>
-                      </TableCell>
-                      <TableCell className="hidden sm:table-cell">{permit.room || "—"}</TableCell>
-                      <TableCell className="hidden whitespace-normal break-all lg:table-cell">{permit.email}</TableCell>
-                      <TableCell className="whitespace-normal">
-                        <StaffStatus status={displayStatus(permit, now)} />
-                        <p className="mt-0.5 text-xs text-muted-foreground sm:hidden">{date(permit.endsAt)}</p>
-                      </TableCell>
-                      <TableCell className="hidden whitespace-normal sm:table-cell">{date(permit.endsAt)}</TableCell>
-                    </TableRow>
-                  );
-                })}
-                {!permits.length && <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">No permits match these filters.</TableCell></TableRow>}
-              </TableBody>
-            </Table>
+            <DashboardFilters key={`${q}:${status}:${Boolean(explicitStatus)}`} q={q} status={status} explicit={Boolean(explicitStatus)} />
+            <PermitsTable permits={permits} serverNow={now} reminderMinutes={settings.reminderMinutes} timezone={settings.timezone} baseHref={href(false)} />
           </>
         )}
       </section>

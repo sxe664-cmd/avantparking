@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countdownStage, formatCountdown } from "../../components/guest/countdown";
+import { countdownStage, formatCountdown } from "../../lib/countdown";
 import { readPermitTokens, rememberPermitToken } from "../../components/guest/remembered-permits";
 import { verifyPermitToken, createPermitToken } from "../../lib/token";
 

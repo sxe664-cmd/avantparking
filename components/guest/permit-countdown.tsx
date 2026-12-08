@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { countdownStage, formatCountdown, startServerClock } from "./countdown";
+import { countdownStage, formatCountdown, startServerClock } from "@/lib/countdown";
 
 export function PermitCountdown({ endsAt, serverNow, reminderMinutes }: { endsAt: string; serverNow: number; reminderMinutes: number }) {
   const router = useRouter();

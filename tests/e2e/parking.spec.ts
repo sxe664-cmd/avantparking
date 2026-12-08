@@ -336,3 +336,64 @@ test('a second booking for a car that already has parking says why', async ({ pa
   await page.getByRole('button', { name: /Continue to payment/ }).click();
   await expect(page.getByText(/This car already has parking/)).toBeVisible();
 });
+
+test('the open dashboard shows new cars and time left by itself and keeps what staff type', async ({ page, browser }) => {
+  await page.clock.install();
+  await login(page);
+  await waitForHydration(page);
+  const search = page.getByLabel('Search by plate, room, email or code');
+  await search.fill('half typed');
+  const guest = await (await browser.newContext({ baseURL: urls.app })).newPage();
+  await purchase(guest, 'E2ELIVE');
+  await pay(guest);
+  await purchase(guest, 'E2EHOLD');
+  await guest.context().close();
+  const row = page.locator('tr', { hasText: 'E2ELIVE' });
+  const endIn = (minutes: number) => pool.query(
+    "UPDATE permits SET starts_at=now()-interval '2 hours', ends_at=now()+make_interval(mins=>$1) WHERE plate='E2ELIVE'", [minutes]);
+  await expect(row).toHaveCount(0);
+  await page.clock.fastForward(31_000);
+  await expect(row).toContainText(/(1h 0m|59m) left/);
+  await expect(search).toHaveValue('half typed');
+  // Unpaid holds stay out of the default list.
+  await expect(page.locator('tr', { hasText: 'E2EHOLD' })).toHaveCount(0);
+
+  await page.getByRole('link', { name: /Open permit .*E2ELIVE/ }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Cancel permit', exact: true }).click();
+  await sheet.getByLabel('Reason', { exact: true }).fill('half typed reason');
+  await endIn(10);
+  await page.clock.fastForward(31_000);
+  await expect(row).toContainText(/(10|9)m left/);
+  await expect(sheet.getByLabel('Reason', { exact: true })).toHaveValue('half typed reason');
+
+  await page.goto('/staff');
+  await waitForHydration(page);
+  await page.getByRole('button', { name: 'New permit' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Guest email').fill('half@typed.test');
+  await endIn(-5);
+  await page.clock.fastForward(31_000);
+  await expect(row).toContainText(/Ended [56]m ago/);
+  await expect(dialog.getByLabel('Guest email')).toHaveValue('half@typed.test');
+
+  await page.goto('/staff');
+  await capture(page, 'dashboard-live');
+  await search.fill('E2EHOLD');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.locator('tr', { hasText: 'E2EHOLD' })).toContainText('Pending');
+});
+
+// Plain test: the outage logs the server error this journey is about.
+base('the open dashboard comes back by itself after a database outage', async ({ page }) => {
+  await page.clock.install();
+  await login(page);
+  await waitForHydration(page);
+  await pool.query('ALTER TABLE staff RENAME TO staff_down');
+  try {
+    await page.clock.fastForward(31_000);
+    await expect(page.getByRole('heading', { name: 'We can’t reach the parking system' })).toBeVisible();
+  } finally { await pool.query('ALTER TABLE staff_down RENAME TO staff'); }
+  await page.clock.fastForward(31_000);
+  await expect(page.getByLabel('Search by plate, room, email or code')).toBeVisible();
+});

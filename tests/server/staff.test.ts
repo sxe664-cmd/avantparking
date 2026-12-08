@@ -19,6 +19,22 @@ async function create(plate='ABC123',amountCents=1000) {
   return createStaffPermit({plate,room:'101',email:'guest@example.com',mode:'hourly',quantity:60,source:'manual',amountCents},staff);
 }
 
+test('parked now filters recent active permits, suppresses replaced overstays and orders by end time', async () => {
+  const rows = [];
+  for (const plate of ['SOON','LATER','OVER','OLD','REBOOK','REBOOK','UNPAID','CANCEL','VOID']) rows.push(await create(plate));
+  const hours = [1,3,-2,-25,-1,2,4,4,4];
+  for (let i=0;i<rows.length;i++) await database.pool.query(
+    "UPDATE permits SET starts_at=now()-interval '48 hours',ends_at=now()+$2*interval '1 hour',created_at=now()+$3*interval '1 minute' WHERE id=$1",
+    [rows[i].id,hours[i],i]);
+  for (const [i,status] of [[6,'pending'],[7,'cancelled'],[8,'void']] as const)
+    await database.pool.query('UPDATE permits SET status=$2 WHERE id=$1',[rows[i].id,status]);
+  expect((await listPermits()).map(p=>p.id)).toEqual([rows[2].id,rows[0].id,rows[5].id,rows[1].id]);
+  expect((await listPermits({status:'active'})).map(p=>p.id)).toEqual([rows[0].id,rows[5].id,rows[1].id]);
+  expect((await listPermits({status:'all'})).map(p=>p.id)).toEqual(rows.toReversed().map(p=>p.id));
+  expect((await listPermits({q:'UNPAID'})).map(p=>p.id)).toEqual([rows[6].id]);
+  expect(await listPermits({q:'UNPAID',status:'now'})).toEqual([]);
+});
+
 test('cancellation expires every voided Stripe checkout, including a pending extension', async () => {
   vi.stubEnv('STRIPE_SECRET_KEY','sk_test_staff_cancel');
   vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');

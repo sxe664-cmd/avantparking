@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
-import { startServerClock } from "./countdown";
+import { startServerClock } from "@/lib/countdown";
 import { DurationDial } from "./duration-dial";
 import { PaymentPolicyNotice } from "./legal-links";
 import type { CheckoutResult } from "./quote-confirmation";

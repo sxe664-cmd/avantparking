@@ -37,10 +37,12 @@ export async function getDashboard(): Promise<Dashboard> {
 export async function listPermits(filters: PermitListFilters = {}): Promise<PermitListItem[]> {
   const escape = (value: string) => value.replace(/[\\%_]/g, "\\$&");
   const q = filters.q?.trim() ?? "";
-  return db<Permit>(`SELECT * FROM permits WHERE
+  return db<Permit>(`SELECT p.* FROM permits p WHERE
     ($1='' OR ($2<>'%%' AND plate ILIKE $2 ESCAPE '\\') OR room ILIKE $3 ESCAPE '\\' OR email ILIKE $3 ESCAPE '\\' OR code ILIKE $3 ESCAPE '\\')
-    AND ($4='all' OR ($4='expired' AND status='active' AND ends_at<=now()) OR ($4='active' AND status='active' AND ends_at>now()) OR ($4 NOT IN ('expired','active') AND status=$4))
-    ORDER BY created_at DESC,id`, [q, `%${escape(normalizePlate(q))}%`, `%${escape(q)}%`, filters.status ?? "all"]);
+    AND ($4='all' OR ($4='now' AND status='active' AND ends_at>now()-interval '24 hours'
+      AND (ends_at>now() OR NOT EXISTS (SELECT 1 FROM permits current WHERE current.plate=p.plate AND current.status='active' AND current.ends_at>now()))) OR ($4='expired' AND status='active' AND ends_at<=now()) OR ($4='active' AND status='active' AND ends_at>now()) OR ($4 NOT IN ('expired','active','now') AND status=$4))
+    ORDER BY CASE WHEN $4 IN ('now','active') THEN ends_at END ASC,
+      CASE WHEN $4 NOT IN ('now','active') THEN created_at END DESC,id`, [q, `%${escape(normalizePlate(q))}%`, `%${escape(q)}%`, filters.status ?? (q ? "all" : "now")]);
 }
 export async function getPermitDetail(id: string): Promise<PermitDetail | null> {
   const [permit] = await db<Permit & { phone: string | null }>("SELECT * FROM permits WHERE id=$1", [id]);

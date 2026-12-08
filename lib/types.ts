@@ -164,7 +164,7 @@ export interface StaffExtendInput {
 export interface CancelInput { reason: string }
 export interface RefundInput { amountCents: number; reason: string }
 export type SettingsInput = Omit<Settings, "id">;
-export interface PermitListFilters { q?: string; status?: PermitStatus | "expired" | "all" }
+export interface PermitListFilters { q?: string; status?: PermitStatus | "expired" | "now" | "all" }
 export interface Quote {
   startsAt: string;
   endsAt: string;

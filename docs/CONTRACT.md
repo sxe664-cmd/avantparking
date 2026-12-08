@@ -189,6 +189,12 @@ refreshes the session and redirects.
   refunds created today. `refund_due` amounts are not revenue.
 - Validation: zod schemas in `lib/validation.ts`, shared by client and server.
 
+## Staff dashboard
+- The default permit filter is `now` ("Parked now"): active permits with `ends_at > now() - 24 hours`. An ended permit is hidden if the same plate has an active, unended permit.
+- `now` and `active` sort by end time ascending; other filters sort newest first. An unfiltered search covers all statuses; an explicitly chosen status is respected.
+- The permits table shares one browser timer anchored to the dashboard server timestamp. Active rows show time left, amber within the reminder window, or red elapsed overstay time. Other statuses have no countdown.
+- The dashboard refreshes every 30 seconds while visible and online, and immediately on visibility or connectivity recovery. Stable client component keys preserve search and dialog edits. The update timestamp uses the property timezone. Staff errors retry every 30 seconds while online and retain manual retry.
+
 ## Ownership
 - C (data/payments): `supabase/`, `lib/server/` (except auth.ts), `lib/db.ts`, `lib/token.ts`,
   `app/api/`, `tests/db/`, `tests/server/`.
