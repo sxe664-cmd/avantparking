@@ -284,7 +284,7 @@ test('remembered parking survives reload, stays private to the browser, and expi
   await expect(remembered).toHaveCount(0);
 });
 
-test('permit countdown advances and expiry refreshes status without reloading', async ({ page }) => {
+test('permit countdown advances and expiry updates the status by itself', async ({ page }) => {
   await purchase(page, 'E2ECLOCK');
   await page.clock.install({ time: Date.now() + 2 * 60 * 60_000 });
   await pay(page);
@@ -421,14 +421,21 @@ base('a gateway error during a refresh keeps the open form and updating resumes'
   await page.getByRole('button', { name: 'New permit' }).click();
   const email = page.getByRole('dialog').getByLabel('Guest email');
   await email.fill('half@typed.test');
+  // A health check still answers but every page and data read fails, however the screen asks.
+  const gateway = /\/staff(\/|\?|$)/;
   let failed = 0;
-  await page.route(/\/staff(\?.*)?$/, route => { failed++; return route.fulfill({ status: 502, body: 'Bad gateway' }); });
+  await page.route(gateway, route => {
+    if (route.request().method() === 'HEAD') return route.continue();
+    failed++; return route.fulfill({ status: 502, body: 'Bad gateway' });
+  });
   await page.clock.fastForward(31_000);
   await expect.poll(() => failed).toBeGreaterThan(0);
+  // Give a page reload time to happen before looking for the typed text.
+  await page.waitForTimeout(1_000);
   await expect(email).toHaveValue('half@typed.test');
-  await page.unroute(/\/staff(\?.*)?$/);
-  const refreshed = page.waitForResponse(response => response.request().headers()['rsc'] === '1' && response.ok());
+  await expect(page.getByText(/Not updating/)).toBeVisible();
+  await page.unroute(gateway);
   await page.clock.fastForward(31_000);
-  await refreshed;
+  await expect(page.getByText(/Not updating/)).toBeHidden();
   await expect(email).toHaveValue('half@typed.test');
 });

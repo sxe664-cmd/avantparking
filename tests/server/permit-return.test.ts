@@ -6,7 +6,7 @@ vi.mock("@/lib/server/checkout", () => ({ getPermitByToken: vi.fn(), settleCheck
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => null }));
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));
 
-const permit = { orders: [{ stripeSessionId: "cs_owned" }] } as Awaited<ReturnType<typeof getPermitByToken>>;
+const permit = { orders: [{ stripeSessionId: "cs_owned", status: "pending" }] } as Awaited<ReturnType<typeof getPermitByToken>>;
 const page = (sessionId: string) => PermitPage({
   params: Promise.resolve({ token: "permit-token" }),
   searchParams: Promise.resolve({ session_id: sessionId }),
@@ -29,8 +29,8 @@ it("settles only sessions recorded on the permit", async () => {
   expect(settleCheckoutSession).toHaveBeenCalledExactlyOnceWith("cs_owned");
 });
 
-it("does not settle again once the order is recorded as paid", async () => {
-  vi.mocked(getPermitByToken).mockResolvedValue({ orders: [{ stripeSessionId: "cs_owned", status: "paid" }] } as Awaited<ReturnType<typeof getPermitByToken>>);
+it.each(["paid", "refund_due"])("does not settle again once the order is recorded as %s", async (status) => {
+  vi.mocked(getPermitByToken).mockResolvedValue({ orders: [{ stripeSessionId: "cs_owned", status }] } as Awaited<ReturnType<typeof getPermitByToken>>);
   await page("cs_owned");
   expect(settleCheckoutSession).not.toHaveBeenCalled();
 });

@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { startServerClock } from "@/lib/countdown";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
 import { staffCreateSchema } from "@/lib/validation";
 import { AmountField, selectClass, usdToCents, VehicleFields } from "./permit-fields";
 
-export function NewPermit({ settings }: { settings: Settings }) {
+export function NewPermit({ settings, serverNow }: { settings: Settings; serverNow: number }) {
   const defaultMode = settings.hourlyEnabled ? "hourly" : "overnight";
   const overnightDefault = settings.overnightDurations[0] ?? 0;
   const defaultQuantity = defaultMode === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault;
@@ -33,10 +34,11 @@ export function NewPermit({ settings }: { settings: Settings }) {
   } catch { /* An unavailable quote must keep permit creation disabled. */ }
 
   useEffect(() => {
+    const readNow = startServerClock(serverNow);
     if (!open) return;
-    const timer = window.setInterval(() => setNow(new Date()), 1_000);
+    const timer = window.setInterval(() => setNow(new Date(readNow())), 1_000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, [open, serverNow]);
 
   function changeOpen(next: boolean) {
     if (pending) return;
@@ -44,7 +46,7 @@ export function NewPermit({ settings }: { settings: Settings }) {
       setSource("manual");
       setMode(defaultMode);
       setQuantity(defaultQuantity);
-      setNow(new Date());
+      setNow(new Date(startServerClock(serverNow)()));
       setError("");
     }
     setOpen(next);

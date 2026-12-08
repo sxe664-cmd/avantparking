@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
-import { startDashboardRefresh } from "@/components/staff/refresh";
 import { Button } from "@/components/ui/button";
+import { useJsonPolling } from "@/lib/use-json-polling";
+import { parseDashboardData } from "./dashboard-data";
 
 export default function StaffError({ retry }: { error: unknown; retry: () => void }) {
-  useEffect(() => startDashboardRefresh(retry, false), [retry]);
+  // Retry only after the system has answered, so a retry cannot land on a browser error page.
+  const { data } = useJsonPolling("/staff/dashboard-data", 15_000, parseDashboardData);
+  useEffect(() => { if (data) retry(); }, [data, retry]);
   return (
     <main className="mx-auto max-w-lg px-4 py-8">
       <section className="rounded-xl border bg-card p-6">

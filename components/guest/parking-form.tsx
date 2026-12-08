@@ -77,7 +77,9 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const errors = !state.ok ? state.fieldErrors : undefined;
   const expired = extension && Date.parse(extension.endsAt) <= now;
 
-  return <form ref={formRef} action={action} className="space-y-6">
+  const editingExtension = isExtension && (pending || !state.ok || mode !== modes[0]
+    || quantity !== (mode === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault));
+  return <form ref={formRef} action={action} data-permit-editing={editingExtension || undefined} className="space-y-6">
     <input type="hidden" name="endsAt" value={preview?.endsAt ?? ""} />
     <input type="hidden" name="amountCents" value={preview?.amountCents ?? ""} />
     <fieldset disabled={pending} className="space-y-6 disabled:opacity-70">

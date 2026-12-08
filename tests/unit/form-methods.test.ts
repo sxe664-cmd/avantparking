@@ -76,7 +76,7 @@ test.each([
   { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "propertyName" },
   { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now }), field: "email" },
   { name: "guest extension", form: createElement(ParkingForm, { settings, initialNow: now, extension: { token: "test-token", endsAt: permit.endsAt } }), field: "quantity" },
-  { name: "new permit", form: createElement(NewPermit, { settings }), field: "email", state: true as const },
+  { name: "new permit", form: createElement(NewPermit, { settings, serverNow: 0 }), field: "email", state: true as const },
   { name: "permit detail", form: createElement(PermitDetailSheet, { permit, closeHref: "/staff", status: "active", timezone: settings.timezone }), field: "plate", state: "vehicle" as const },
 ])("$name renders a POST form before hydration", async ({ form, field, state }) => {
   dialogState.value = state;

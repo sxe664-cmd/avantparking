@@ -5,12 +5,12 @@ import { useEffect, useState } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { countdownStage, startServerClock } from "@/lib/countdown";
 import { formatDateTime } from "@/lib/format";
-import type { PermitListItem } from "@/lib/types";
+import type { DashboardData } from "@/app/staff/dashboard-data";
 import { StaffStatus } from "./staff-status";
 import { permitTimeLeft } from "./permit-time";
 
 export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, baseHref }: {
-  permits: PermitListItem[]; serverNow: number; reminderMinutes: number; timezone: string; baseHref: string;
+  permits: DashboardData["permits"]; serverNow: number; reminderMinutes: number; timezone: string; baseHref: string;
 }) {
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
