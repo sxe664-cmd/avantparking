@@ -4,8 +4,8 @@ Single-hotel parking registration and payment app. One Next.js app. Stripe test 
 
 ## Read first
 - `docs/CONTRACT.md`: data shapes, state machines, interfaces, ownership. Authoritative.
-- `C:\Users\santi\.claude\skills\ponytail\SKILL.md`: apply to all work (smallest complete change).
-- P-stack skills at `C:\Users\santi\.claude\skills\pStack\skills\<name>\SKILL.md`. Apply
+- Make the smallest complete change (the `ponytail` skill, if installed).
+- P-stack skills, if installed. Apply
   `principle-prove-it-works` and `principle-fix-root-causes` always;
   `principle-type-system-discipline` and `principle-boundary-discipline` for server code;
   `principle-experience-first` for UI; `principle-test-behavior-not-implementation` for tests.
