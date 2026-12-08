@@ -2,6 +2,8 @@ import { z } from "zod";
 import { settingsSchema } from "@/lib/validation";
 
 const maxDbInteger = 2_147_483_647;
+const maxEnabledRateCents = 100_000;
+const maxEnabledNights = 365;
 
 function wholeNumber(value: string) {
   return /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -66,6 +68,15 @@ export function parseSettingsForm(form: FormData) {
     } else if (field === "overnightDurations" && input[field].some((value) => value > maxDbInteger)) {
       fieldErrors[field] = ["Enter durations of 2,147,483,647 or less."];
     }
+  }
+  if (input.hourlyEnabled && input.hourlyRateCents > maxEnabledRateCents) {
+    fieldErrors.hourlyRateCents = ["Enter $1,000 or less per hour."];
+  }
+  if (input.overnightEnabled && input.nightlyRateCents > maxEnabledRateCents) {
+    fieldErrors.nightlyRateCents = ["Enter $1,000 or less per night."];
+  }
+  if (input.overnightEnabled && input.overnightDurations.some((value) => value > maxEnabledNights)) {
+    fieldErrors.overnightDurations = ["Enter durations of 365 nights or less."];
   }
 
   if (parsed.success && Object.keys(fieldErrors).length === 0) return parsed;
