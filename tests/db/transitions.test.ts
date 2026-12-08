@@ -76,6 +76,31 @@ test('active parking rejects the same plate and email without another order or o
   expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(1);
 });
 
+for (const email of ['guest@example.com', 'Guest@EXAMPLE.COM']) {
+  for (const firstToSettle of ['original', 'replacement']) {
+    test(`two paid initial checkouts refund the second settlement with spare capacity: ${email}, ${firstToSettle} first`, async () => {
+      const original = await reserve();
+      await session(original.order_id);
+      const replacement = await reserve('ABC1', email);
+      await session(replacement.order_id);
+      expect(replacement.replaced_session_ids).toEqual([`cs_${original.order_id}`]);
+      const [first, second] = firstToSettle === 'original'
+        ? [original, replacement] : [replacement, original];
+
+      expect(await settle(first.order_id)).toBe('activated');
+      expect(await settle(second.order_id)).toBe('refund_due');
+      expect(await settle(second.order_id)).toBe('refund_due');
+      expect((await db.pool.query('SELECT status,stripe_payment_intent_id,paid_at IS NOT NULL AS paid FROM orders WHERE id=$1', [second.order_id])).rows)
+        .toEqual([{ status: 'refund_due', stripe_payment_intent_id: `pi_${second.order_id}`, paid: true }]);
+      expect((await db.pool.query("SELECT id FROM permits WHERE status='active' AND ends_at>now()")).rows)
+        .toEqual([{ id: first.permit_id }]);
+      expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBeLessThan(20);
+      expect((await db.pool.query('SELECT permit_id FROM notifications')).rows)
+        .toEqual([{ permit_id: first.permit_id }]);
+    });
+  }
+}
+
 test('duplicate parking check allows ended permits and different identities', async () => {
   for (const status of ['expired', 'cancelled', 'void']) {
     const plate = status.toUpperCase();

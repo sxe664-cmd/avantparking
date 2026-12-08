@@ -86,7 +86,10 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
   `activated|extended|already_settled|refund_due`. Idempotent. Amount and session must match
   (raise otherwise). A pending or void order that was paid late is activated only if the permit
   is not cancelled, the resulting coverage is still valid, and (it still occupies or capacity
-  is free); else `refund_due`.
+  is free); else `refund_due`. An initial order also returns `refund_due` if a different permit
+  with the same plate and case-insensitive email is active with `ends_at > now()`, even with
+  spare capacity. The existing automatic refund returns this duplicate payment; extensions
+  and staff creation are unaffected.
   Extension applies `new_ends_at` if permit.ends_at = previous_ends_at, else adds
   (new_ends_at - previous_ends_at) to ends_at. Enqueues `confirmation:{order_id}` or
   `extension:{order_id}` in the same transaction. A superseded order can never apply twice.
