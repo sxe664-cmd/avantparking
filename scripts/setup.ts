@@ -233,7 +233,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       }
       const stored = production.filter(entry => entry.key.startsWith(fingerprintPrefix));
       if (stored.length && !stored.some(entry => entry.key === fingerprint())) throw new SetupError('Production secrets fingerprint differs from .env.local. Use the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
-      if (!stored.length && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint. Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
+      if (!stored.length && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint (set up by hand, or an earlier run was interrupted). Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
     }
     const save = (updates: Record<string, string>) => {
       original = saveEnv(path, original, updates);
@@ -296,8 +296,9 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     await deps.provision(env);
     const fingerprintKey = fingerprint();
     env[fingerprintKey] = '1';
-    // Write the fingerprint first so interrupted secret uploads can resume with the same local values.
-    for (const name of [fingerprintKey, ...runtimeVars]) {
+    // The fingerprint goes up only after both secrets it describes, so it can never approve values production lacks.
+    const afterSecrets = runtimeVars.indexOf('MAIL_SECRET_KEY') + 1;
+    for (const name of [...runtimeVars.slice(0, afterSecrets), fingerprintKey, ...runtimeVars.slice(afterSecrets)]) {
       const value = env[name];
       if (!value) continue;
       step = `push Vercel production variable ${name}`;

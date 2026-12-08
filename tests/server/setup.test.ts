@@ -197,16 +197,31 @@ describe('npm run setup', () => {
     await expect(fake.run()).rejects.toThrow(`push Vercel production variable ${name}`);
     const saved = parseEnv(fake.read());
     fake.remote.failUpload = '';
-    await fake.run();
+    // Between the first secret and the fingerprint, setup cannot prove the values match and asks.
+    const unproven = name === 'MAIL_SECRET_KEY' || name === 'SETUP_SECRETS_';
+    if (unproven) await expect(fake.run()).rejects.toThrow('--adopt-secrets');
+    await fake.run(unproven);
     expect(fake.uploads.get('PERMIT_LINK_SECRET')).toBe(saved.PERMIT_LINK_SECRET);
     expect(fake.uploads.get('MAIL_SECRET_KEY')).toBe(saved.MAIL_SECRET_KEY);
+  });
+
+  it('an interrupted run leaves nothing that later approves replacing another run\'s secrets', async () => {
+    const fake = fixture();
+    fake.remote.failUpload = 'PERMIT_LINK_SECRET';
+    await expect(fake.run()).rejects.toThrow();
+    const first = fake.read();
+    fake.remote.failUpload = '';
+    fake.write(fake.original);
+    await fake.run();
+    fake.write(first);
+    await expect(fake.run()).rejects.toThrow('fingerprint differs');
   });
 
   it.each(['provision', 'upload', 'deploy'])('keeps the old webhook on %s failure and cleans it up on retry', async failure => {
     const fake = fixture('NEXT_PUBLIC_SITE_URL=https://parking.vercel.app\n');
     fake.remote.endpoints.push({ id: 'we_old', url, livemode: false });
     fake.remote.failProvision = failure === 'provision';
-    fake.remote.failUpload = failure === 'upload' ? 'MAIL_SECRET_KEY' : '';
+    fake.remote.failUpload = failure === 'upload' ? 'CRON_SECRET' : '';
     fake.remote.failDeploy = failure === 'deploy';
     await expect(fake.run()).rejects.toThrow();
     expect(fake.remote.endpoints.map(endpoint => endpoint.id)).toContain('we_old');
