@@ -15,11 +15,11 @@ This runs the app with a throwaway database and fake sign-in, payments and email
 
 ## Set up and deploy
 
-Use a Stripe **test** key the first time.
+Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) and Node.js 24 or newer. On Windows, use **Command Prompt** and type `copy` where these steps say `cp` (PowerShell can block `npm`).
 
 ### 1. Create the accounts
 
-- **Supabase**: create a project. Under **Authentication > Users > Add user**, create your staff login. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
+- **Supabase**: create a project with a database password made of letters and numbers only (symbols break the connection addresses below). Under **Authentication > Users > Add user > Create new user**, create your staff login with **Auto Confirm User** on. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
 - **Stripe**: use an account that takes payments for parking only (other online payments on it would make the app's webhook fail), set its business name and logo (guests see them at checkout), and copy a test secret key (`sk_test_...`).
 - **Vercel**: create an account. Business use needs a paid plan.
 - **Gmail**: use a dedicated sending account, enable 2-Step Verification, and create an [app password](https://support.google.com/accounts/answer/185833?hl=en).
@@ -36,13 +36,13 @@ cp .env.example .env.local
 | Variable | Where to find it |
 | --- | --- |
 | `DATABASE_URL` | Supabase **Connect** > transaction pooler. Put your database password in it. |
-| `DATABASE_URL_DIRECT` | Supabase **Connect** > session pooler (or direct connection). Used for setup. |
+| `DATABASE_URL_DIRECT` | Supabase **Connect** > session pooler. Used for setup. (The direct connection only works on IPv6 networks.) |
 | `DATABASE_CA_CERT` | Supabase **Database settings > SSL Configuration**. Paste the PEM if the connection fails certificate checks. |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon (public) key. |
 | `STRIPE_SECRET_KEY` | Stripe **Developers > API keys**. |
 | `STAFF_EMAIL` | The staff login you created in step 1. |
-| `NEXT_PUBLIC_SITE_URL` | Only for a custom domain (`https://...`). Add the domain to the Vercel project first. Otherwise setup uses the Vercel address. |
+| `NEXT_PUBLIC_SITE_URL` | Leave empty the first time; setup uses the Vercel address. See **Custom domain** below. |
 
 Setup fills in the other secrets itself.
 
@@ -61,9 +61,14 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.
 2. Sign in at `/staff/login`. Under **Settings**, set capacity, rates, checkout time and timezone.
 3. Save the Gmail address, sender name and app password, then send a test email.
-4. Buy parking with Stripe's test card `4242 4242 4242 4242`. Check the confirmation email, then extend, cancel and refund it from the staff dashboard.
-5. Wait for a reminder email to confirm the scheduled job works.
-6. Print the QR sign last, and scan it with a phone. Changing the address afterwards makes printed signs wrong.
+4. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
+5. Leave that permit alone until its reminder email arrives, about 30 minutes later with the default settings. That proves the scheduled job works.
+6. Then extend it, cancel it and refund it from the staff dashboard.
+7. Print the QR sign last, and scan it with a phone. Changing the address afterwards makes printed signs wrong.
+
+### Custom domain
+
+Do this before printing the QR sign. Add the domain to the Vercel project, wait until Vercel shows it as valid, set `NEXT_PUBLIC_SITE_URL=https://your.domain` in `.env.local`, and run `npm run setup` again. Then update the Supabase **Site URL** and delete the old address's webhook in Stripe.
 
 ## Go live
 
@@ -75,7 +80,7 @@ Review these before going live.
 
 Then:
 
-1. Test permits stay in the database: they use spaces and count as revenue. For a clean start, create a new Supabase project and put its values in `.env.local`. Otherwise cancel every test permit and finish every test refund **before** switching keys.
+1. Test permits stay in the database: they use spaces and count as revenue. For a clean start, create a new Supabase project (with a staff user and sign-ups turned off, as in step 1), put its values in `.env.local`, and after setup redo step 4: Site URL, settings and Gmail. Pause or delete the old project. Otherwise cancel every test permit and finish every test refund **before** switching keys.
 2. Activate your Stripe account.
 3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
 4. Make one small real purchase and refund it from the staff dashboard.
@@ -85,11 +90,9 @@ To use a restricted key (`rk_test_` or `rk_live_`), grant **Write** on **Checkou
 ## Day to day
 
 - **Deploy an update:** `git pull`, `npm ci`, `npm run setup`.
-- **Add a staff member:** create the user in Supabase, set `STAFF_EMAIL` to their email, run `npm run db:setup`.
-- **Reset a staff password:** the app has no reset screen. In the Supabase SQL editor run:
-  ```sql
-  update auth.users set encrypted_password = extensions.crypt('NEW-PASSWORD', extensions.gen_salt('bf')) where email = 'staff@example.com';
-  ```
+- **Add a staff member:** create the user in Supabase (**Auto Confirm User** on), set `STAFF_EMAIL` to their email, run `npm run db:setup`.
+- **Remove a staff member:** delete their user in Supabase.
+- **Reset a staff password:** the app has no reset screen. Delete the user in Supabase, then add them again as above with a new password.
 - **Refunds:** issue them only from the staff dashboard. Refunds made in the Stripe Dashboard are not tracked.
 - **Secrets:** do not change `PERMIT_LINK_SECRET` (it breaks existing permit links) or `MAIL_SECRET_KEY` (you would have to save the Gmail password again).
 - **Migrations:** never edit an applied file in `supabase/migrations/`. Add a new one.
