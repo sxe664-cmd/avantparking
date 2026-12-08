@@ -151,7 +151,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await page.getByRole('button',{name:/Pay for extension/}).click(); await pay(page);
   expect((await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at.getTime() - before.getTime()).toBe(4_500_000);
-  expect((await emails()).some(e=>e.subject==='Parking extended'&&e.text.includes('E2EHOUR'))).toBe(true);
+  await expect.poll(async()=>(await emails()).some(e=>e.subject==='Parking extended'&&e.text.includes('E2EHOUR'))).toBe(true);
   await purchase(page,'E2ENIGHT',true); await pay(page); expect((await pool.query("select mode,status from permits where plate='E2ENIGHT'")).rows[0]).toEqual({mode:'overnight',status:'active'});
 });
 

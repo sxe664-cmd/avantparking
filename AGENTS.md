@@ -1,6 +1,6 @@
 # Avant Parking: worker rules
 
-Single-hotel parking registration and payment app. One Next.js app. Test mode only.
+Single-hotel parking registration and payment app. One Next.js app. Stripe test and live modes supported.
 
 ## Read first
 - `docs/CONTRACT.md`: data shapes, state machines, interfaces, ownership. Authoritative.

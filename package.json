@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=24" },
   "scripts": {
+    "setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup.ts",
     "db:setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup-supabase.ts",
     "dev": "next dev",
     "build": "next build",

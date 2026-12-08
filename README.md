@@ -1,10 +1,101 @@
 # Avant Parking
 
-Single-hotel parking registration, Stripe test Checkout, signed guest permit links, and a staff dashboard. Next.js, Supabase Postgres and Auth, and Gmail SMTP. Payments are test mode only.
+Single-hotel parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Gmail SMTP.
 
-## Verify locally
+## Try it without any accounts
 
-Use Node.js 24 or newer. Install dependencies with `npm ci`. Copy `.env.example` to `.env.local` and fill in the values for your test services.
+Needs Node.js 24 or newer.
+
+```sh
+npm ci
+npm run local-stack
+```
+
+This runs the app with a throwaway database and fake sign-in, payments and email. Open the address Next.js prints. Staff sign-in is `staff@example.test` with password `test-password`. No money moves and no email leaves your machine.
+
+## Set up and deploy
+
+Use a Stripe **test** key the first time.
+
+### 1. Create the accounts
+
+- **Supabase**: create a project. Under **Authentication > Users > Add user**, create your staff login. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
+- **Stripe**: copy a test secret key (`sk_test_...`).
+- **Vercel**: create an account. Business use needs a paid plan.
+- **Gmail**: use a dedicated sending account, enable 2-Step Verification, and create an [app password](https://support.google.com/accounts/answer/185833?hl=en).
+
+### 2. Fill in `.env.local`
+
+```sh
+git clone <this repo>
+cd avantparking
+npm ci
+cp .env.example .env.local
+```
+
+| Variable | Where to find it |
+| --- | --- |
+| `DATABASE_URL` | Supabase **Connect** > transaction pooler. Put your database password in it. |
+| `DATABASE_URL_DIRECT` | Supabase **Connect** > session pooler (or direct connection). Used for setup. |
+| `DATABASE_CA_CERT` | Supabase **Database settings > SSL Configuration**. Paste the PEM if the connection fails certificate checks. |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon (public) key. |
+| `STRIPE_SECRET_KEY` | Stripe **Developers > API keys**. |
+| `STAFF_EMAIL` | The staff login you created in step 1. |
+| `NEXT_PUBLIC_SITE_URL` | Only for a custom domain (`https://...`). Add the domain to the Vercel project first. Otherwise setup uses the Vercel address. |
+
+Setup fills in the other secrets itself.
+
+### 3. Run setup
+
+```sh
+npm run setup
+```
+
+It checks your keys, links the Vercel project (signing you in if needed), generates the app secrets, creates the Stripe webhook, prepares the database and the reminder job, sends the settings to Vercel, and deploys. If a step fails, fix what it reports and run it again. If Vercel reports that you are not signed in, run `npx vercel@68 login` first.
+
+**Back up `.env.local`** somewhere private, such as a password manager. It holds the secrets that keep guest permit links and the saved Gmail password working. Anyone else who deploys needs a copy of this file, not a new one. Never commit it.
+
+### 4. Finish in the browser
+
+1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.
+2. Sign in at `/staff/login`. Under **Settings**, set capacity, rates, checkout time and timezone.
+3. Save the Gmail address, sender name and app password, then send a test email.
+4. Buy parking with Stripe's test card `4242 4242 4242 4242`. Check the confirmation email, then extend, cancel and refund it from the staff dashboard.
+5. Wait for a reminder email to confirm the scheduled job works.
+6. Print the QR sign last, and scan it with a phone. Changing the address afterwards makes printed signs wrong.
+
+## Go live
+
+Fix or accept these first. None of them is handled by the app yet:
+
+- Anyone can fill the lot with unpaid holds. There is no rate limit or bot check.
+- There are no privacy, terms or refund policy pages.
+- There are no error alerts. Failures only appear in Vercel logs.
+- Check that your Supabase plan includes backups.
+
+Then:
+
+1. Test permits stay in the database: they use spaces and count as revenue. For a clean start, create a new Supabase project and put its values in `.env.local`. Otherwise cancel every test permit and finish every test refund **before** switching keys.
+2. Activate your Stripe account.
+3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
+4. Make one small real purchase and refund it from the staff dashboard.
+
+To use a restricted key (`rk_test_` or `rk_live_`), grant **Write** on **Checkout Sessions**, **Charges and Refunds**, and **Webhook Endpoints**.
+
+## Day to day
+
+- **Deploy an update:** `git pull`, `npm ci`, `npm run setup`.
+- **Add a staff member:** create the user in Supabase, set `STAFF_EMAIL` to their email, run `npm run db:setup`.
+- **Reset a staff password:** the app has no reset screen. In the Supabase SQL editor run:
+  ```sql
+  update auth.users set encrypted_password = extensions.crypt('NEW-PASSWORD', extensions.gen_salt('bf')) where email = 'staff@example.com';
+  ```
+- **Refunds:** issue them only from the staff dashboard. Refunds made in the Stripe Dashboard are not tracked.
+- **Secrets:** do not change `PERMIT_LINK_SECRET` (it breaks existing permit links) or `MAIL_SECRET_KEY` (you would have to save the Gmail password again).
+- **Migrations:** never edit an applied file in `supabase/migrations/`. Add a new one.
+
+## Check your changes
 
 ```sh
 npm run test
@@ -12,35 +103,11 @@ npm run typecheck -- --incremental false
 npm run lint
 ```
 
-Database tests start disposable embedded PostgreSQL. E2e uses fake Auth, Stripe, and SMTP. See [test inventory and gaps](docs/testing/TESTS.md).
-
-## Deploy a test installation
-
-1. Create a Supabase project. Copy its project URL, anon key, and database connection URL into the matching `.env.local` variables. Use the transaction pooler for the app. Set `DATABASE_URL_DIRECT` to a direct or session-pooler connection for setup. Set `DATABASE_CA_CERT` to the downloaded database CA PEM if needed. TLS certificate verification stays enabled.
-2. In Supabase, open **Authentication > Users > Add user** and create the staff user. Set `STAFF_EMAIL` locally to that email. Under **Authentication > Sign In / Providers**, disable **Allow new users to sign up**. Set the Auth site URL to the deployment origin.
-3. Create a Stripe test webhook at `https://YOUR_HOST/api/stripe/webhook`. Subscribe to `checkout.session.completed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, and `charge.refund.updated`. Set `STRIPE_SECRET_KEY` to your test secret key (`sk_test_`) or restricted test key (`rk_test_`). Set `STRIPE_WEBHOOK_SECRET` to this endpoint's signing secret.
-
-   For a restricted key, grant **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds** (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID from Checkout when calling the Refunds API and verifies webhooks locally with the endpoint signing secret. [Stripe API key setup](https://docs.stripe.com/keys)
-4. Create a dedicated Gmail sending account. Enable **2-Step Verification**, then create an [app password](https://support.google.com/accounts/answer/185833?hl=en). Google Workspace administrators may disable app passwords. You do not need an email domain when you use a Gmail address.
-5. Set the `.env.example` variables in Vercel. Use the final HTTPS origin for `NEXT_PUBLIC_SITE_URL`. Generate separate random `PERMIT_LINK_SECRET`, `CRON_SECRET`, and `MAIL_SECRET_KEY` values. `MAIL_SECRET_KEY` must have at least 32 characters. Keep it stable because it encrypts the saved Gmail app password. Changing it requires saving the app password again. Leave `STRIPE_API_BASE`, `SMTP_HOST`, and `SMTP_PORT` unset for hosted services. Keep the permit secret stable because rotation invalidates existing links.
-6. Put that same HTTPS origin and cron secret in `.env.local`. Run `npm run db:setup` from a machine that can reach the setup database connection. This applies each migration once, upserts the staff allow-list, updates the Vault secret, and replaces the every-minute cron job. Rerun after adding a missing Auth user or changing the cron secret or origin. Migration files are immutable after application. An existing database migrated outside this runner needs its history reconciled before use.
-7. Deploy the app to Vercel. Confirm the guest page loads and staff login works. Configure capacity, rates, checkout time, and property timezone under staff settings. Save the Gmail address, sender name, and app password in **Settings**. Send a test email from the deployed app and confirm receipt. This checks that Vercel can reach Gmail over outbound SMTP with TLS on port 465.
-8. Smoke test a test-card purchase, signed email link, extension, cancelled Checkout, staff complimentary permit, cancellation, and refund through the app staff dashboard. Issue all refunds there. Refunds initiated in the Stripe Dashboard are not tracked by the app. Replay a Stripe event and confirm there is one payment and notification. Check cron job history and received reminder email. Download the signage QR and scan it with a physical phone.
-
-Setup needs database-owner privileges for migrations, Vault, `pg_cron`, and `pg_net`. An empty staff allow-list without STAFF_EMAIL, or a STAFF_EMAIL with no matching Auth user, fails setup after migrations with instructions to fix staff access. Missing cron configuration prints a skip message. Setup failures return a nonzero exit code without printing credentials. Store setup-only `DATABASE_URL_DIRECT` and `STAFF_EMAIL` locally. Never expose database or provider secrets through `NEXT_PUBLIC_` variables.
-
-## Enable live payments later
-
-Live payments require a code change. `lib/server/stripe.ts` accepts only `sk_test_` and `rk_test_` keys.
-
-1. Change `getStripe()` to explicitly support the chosen live key type (`sk_live_` or `rk_live_`). Update its configuration error and add tests for both modes, including that a live key cannot use `STRIPE_API_BASE`.
-2. Activate the Stripe account. Create a live-mode webhook with the six event types above (including `refund.created`).
-3. Set `STRIPE_SECRET_KEY` to the live key. If using a restricted live key, grant the same permissions listed in test setup. Set `STRIPE_WEBHOOK_SECRET` to the live endpoint's signing secret, remove `STRIPE_API_BASE`, and redeploy.
-4. Verify a controlled live purchase and refund, webhook retries, and email delivery before advertising the parking link. Test-mode payments do not become live payments.
+Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
 
 ## Gmail sending limits
 
-A personal Gmail account can send up to [500 messages per day](https://support.google.com/mail/answer/22839?hl=en). Google Workspace has [account-specific sending limits](https://knowledge.workspace.google.com/admin/gmail/gmail-sending-limits-in-google-workspace), including lower limits for trial accounts. Check the account limit before deployment. Confirmations, extensions, reminders, and test messages share that limit.
+A personal Gmail account can send up to [500 messages per day](https://support.google.com/mail/answer/22839?hl=en). Google Workspace has [account-specific limits](https://knowledge.workspace.google.com/admin/gmail/gmail-sending-limits-in-google-workspace). Confirmations, extensions, reminders and test messages share the limit.
 
 ## Known limitations
 
@@ -48,5 +115,4 @@ A personal Gmail account can send up to [500 messages per day](https://support.g
 - Hold replacement can reveal a matching plate and email registration and invalidate its pending Checkout. See the test inventory.
 - Extensions charge current rates. Original orders retain their purchased rates.
 - Capacity counts authorized permits and holds, not physical vehicles. There is no gate or occupancy sensor integration.
-- SMTP has no provider deduplication guarantee. A crash after sending but before recording success can resend an email. The database still keeps one notification event.
-- Hosted Auth and pooler behavior, real providers, cron delivery, and physical QR scans require deployment smoke tests.
+- SMTP has no provider deduplication guarantee. A crash after sending but before recording success can resend an email.
