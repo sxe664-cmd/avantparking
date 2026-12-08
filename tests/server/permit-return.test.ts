@@ -34,3 +34,9 @@ it.each(["paid", "refund_due"])("does not settle again once the order is recorde
   await page("cs_owned");
   expect(settleCheckoutSession).not.toHaveBeenCalled();
 });
+
+it("does not ask Stripe again about a checkout already known to be closed", async () => {
+  vi.mocked(getPermitByToken).mockResolvedValue({ orders: [{ stripeSessionId: "cs_owned", status: "void", stripeSessionClosedAt: "2026-12-08T10:00:00Z" }] } as Awaited<ReturnType<typeof getPermitByToken>>);
+  await page("cs_owned");
+  expect(settleCheckoutSession).not.toHaveBeenCalled();
+});

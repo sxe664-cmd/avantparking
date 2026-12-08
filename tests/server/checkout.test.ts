@@ -28,7 +28,7 @@ type SyntheticSession = {
 };
 const sessions = new Map<string, SyntheticSession>();
 const refundCalls: { key?: string; amount: number; paymentIntent: string | null; localId: string | null }[] = [];
-type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null } };
+type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null }; created?: number };
 const refundsByKey = new Map<string, SyntheticRefund>();
 let declineCreation = false;
 let declineExpiry = false;
@@ -94,7 +94,8 @@ const fake = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   if (url.pathname === "/v1/refunds" && request.method === "GET") {
     if (declineRefundListing) return send(503, { error: { type: "api_error", message: "Refund listing unavailable" } });
-    const data = [...refundsByKey.values()].filter((refund) => (!url.searchParams.has("payment_intent") || refund.payment_intent === url.searchParams.get("payment_intent")));
+    const data = [...refundsByKey.values()].filter((refund) => (!url.searchParams.has("payment_intent") || refund.payment_intent === url.searchParams.get("payment_intent"))
+      && (refund.created ?? Infinity) >= Number(url.searchParams.get("created[gte]") ?? 0));
     return send(200, { object: "list", data, has_more: false, url: url.pathname });
   }
   if (url.pathname.startsWith("/v1/refunds/") && request.method === "GET") {
@@ -621,4 +622,23 @@ it("stops asking about checkouts Stripe no longer knows, such as test ones after
   await age("4 days");
   expect((await tick()).status).toBe(200);
   expect(await closed()).not.toBeNull();
+});
+
+const daysAgo = (days: number) => Math.floor(Date.now() / 1_000) - days * 86_400;
+
+it("notices a refund that bounced weeks later even though its notice was lost", async () => {
+  const { session, token } = await paidOrder();
+  const refund = { id: "re_bounced", amount: 100, payment_intent: session.payment_intent, metadata: { parking_refund_id: null }, status: "succeeded", created: daysAgo(30) };
+  expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
+  refundsByKey.set("bounced", { ...refund, status: "failed" });
+  await runScheduledJob();
+  expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 0 }] });
+});
+
+it("dates a Stripe refund by when Stripe made it, not when the app noticed", async () => {
+  const { session } = await paidOrder();
+  const refund = { id: "re_old", amount: 100, payment_intent: session.payment_intent, metadata: {}, status: "succeeded", created: daysAgo(2) };
+  expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
+  const { rows: [row] } = await db.pool.query("SELECT extract(epoch FROM created_at)::int AS created FROM refunds");
+  expect(row.created).toBe(refund.created);
 });

@@ -145,7 +145,7 @@ test("recent refund discovery stops before recording exceeds the deadline and co
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const deadline = 58_000;
   const remote = { id: "re_recent", amount: 100, payment_intent: "pi_local", metadata: {}, status: "succeeded" };
-  const list = vi.fn().mockResolvedValue({ data: [remote, { ...remote, id: "re_next" }, { ...remote, id: "re_deferred" }] });
+  const list = vi.fn(async function* () { yield remote; yield { ...remote, id: "re_next" }; yield { ...remote, id: "re_deferred" }; });
   vi.mocked(getStripe).mockReturnValue({ refunds: { list } } as unknown as ReturnType<typeof getStripe>);
   const recorded: unknown[][] = [];
   vi.mocked(query).mockImplementation(async (sql, params) => {
@@ -160,7 +160,7 @@ test("recent refund discovery stops before recording exceeds the deadline and co
   });
   try {
     await expect(runRecentRefundJob(deadline)).rejects.toThrow("Recent Stripe refund reconciliation failed");
-    expect(recorded).toEqual([["pi_local", "re_next", 100, "succeeded"]]);
+    expect(recorded).toEqual([["pi_local", "re_next", 100, "succeeded", null]]);
     expect(list).toHaveBeenCalledOnce();
     expect(list).toHaveBeenCalledWith({ created: { gte: expect.any(Number) }, limit: 100 });
   } finally {

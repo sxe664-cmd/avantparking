@@ -7,7 +7,8 @@ import type { GuestPermit } from "@/lib/types";
  */
 export async function settleReturn(permit: GuestPermit, sessionId: unknown): Promise<"skipped" | "settled" | "failed"> {
   const unconfirmed = typeof sessionId === "string" && permit.orders.some((order) =>
-    order.stripeSessionId === sessionId && (order.status === "pending" || order.status === "void"));
+    order.stripeSessionId === sessionId && !order.stripeSessionClosedAt
+    && (order.status === "pending" || order.status === "void"));
   if (!unconfirmed) return "skipped";
   try {
     await settleCheckoutSession(sessionId);

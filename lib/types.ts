@@ -77,6 +77,7 @@ export interface Order {
   status: OrderStatus;
   holdExpiresAt: string | null;
   stripeSessionId: string | null;
+  stripeSessionClosedAt?: string | null;
   stripePaymentIntentId: string | null;
   paidAt: string | null;
   createdAt: string;

@@ -93,7 +93,7 @@ To use a restricted key (`rk_test_` or `rk_live_`), grant **Write** on **Checkou
 - **Add a staff member:** create the user in Supabase (**Auto Confirm User** on), set `STAFF_EMAIL` to their email, run `npm run db:setup`.
 - **Remove a staff member:** delete their user in Supabase.
 - **Reset a staff password:** the app has no reset screen. Delete the user in Supabase, then add them again as above with a new password.
-- **Refunds:** issue them from the staff dashboard. A refund made in the Stripe Dashboard is picked up within a few minutes, as long as it is less than seven days old.
+- **Refunds:** issue them from the staff dashboard. A refund made in the Stripe Dashboard is picked up within a few minutes.
 - **Secrets:** do not change `PERMIT_LINK_SECRET` (it breaks existing permit links) or `MAIL_SECRET_KEY` (you would have to save the Gmail password again).
 - **Migrations:** never edit an applied file in `supabase/migrations/`. Add a new one.
 

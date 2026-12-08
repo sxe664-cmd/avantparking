@@ -8,14 +8,12 @@ export async function runRecentRefundJob(deadline: number): Promise<void> {
   if (deadline - performance.now() < DB_QUERY_BUDGET_MS + STRIPE_REQUEST_TIMEOUT_MS + recordBudget) return;
   const orders = await query("SELECT 1 FROM orders WHERE method='stripe' AND stripe_payment_intent_id IS NOT NULL LIMIT 1");
   if (!orders.length || deadline - performance.now() < STRIPE_REQUEST_TIMEOUT_MS + recordBudget) return;
-  // shortcut: inspect the newest 100 refunds over seven days; add a durable cursor if volume exceeds this window.
-  const page = await getStripe().refunds.list({
-    created: { gte: Math.floor(Date.now() / 1_000) - 7 * 24 * 3_600 },
-    limit: 100,
-  });
+  // A card issuer can bounce a refund up to 30 days after it was made, so look back further than that.
+  const refunds = getStripe().refunds.list({ created: { gte: Math.floor(Date.now() / 1_000) - 40 * 24 * 3_600 }, limit: 100 });
   const errors: unknown[] = [];
-  for (const refund of page.data) {
-    if (deadline - performance.now() < recordBudget) break;
+  for await (const refund of refunds) {
+    // The next step of this loop may fetch another page.
+    if (deadline - performance.now() < STRIPE_REQUEST_TIMEOUT_MS + recordBudget) break;
     try {
       await reconcileStripeRefund(refund);
     } catch (error) {
