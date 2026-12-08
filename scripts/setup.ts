@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +14,7 @@ const events = [
   'refund.updated', 'refund.failed', 'charge.refund.updated',
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
+const fingerprintKey = 'SETUP_SECRETS_FINGERPRINT';
 const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_SITE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
@@ -136,7 +137,7 @@ function saveEnv(path: string, original: string, updates: Record<string, string>
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const projectLink = z.object({ projectId: identifier, orgId: identifier });
-const environmentVariable = z.object({ key: z.string(), target: z.union([z.string(), z.array(z.string())]).optional() });
+const environmentVariable = z.object({ key: z.string(), value: z.string().nullish(), target: z.union([z.string(), z.array(z.string())]).optional() });
 const projectEnv = z.object({ envs: z.array(environmentVariable), sharedEnvVars: z.array(environmentVariable).optional() });
 const projectDomains = z.object({
   domains: z.array(z.object({
@@ -149,7 +150,7 @@ const projectDomains = z.object({
   pagination: z.object({ next: z.number().nullish() }).optional(),
 });
 
-export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}) {
+export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}, adoptSecrets = false) {
   let step = 'preflight (.env.local)';
   try {
     const path = join(cwd, '.env.local');
@@ -163,6 +164,14 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       invalid.push(`${name} is missing or invalid. ${locations[name]}`);
     }
     if (!result.success || invalid.length) throw new SetupError(invalid.join('\n'));
+    const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
+      if (!local[name]) return [];
+      const url = new URL(local[name]);
+      const ref = url.hostname.match(/^(?:db\.)?([\w-]+)\.supabase\.co$/)?.[1]
+        ?? (url.hostname.endsWith('.pooler.supabase.com') ? decodeURIComponent(url.username).match(/^postgres\.([\w-]+)$/)?.[1] : undefined);
+      return ref ? [ref] : [];
+    });
+    if (new Set(refs).size > 1) throw new SetupError('NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL and DATABASE_URL_DIRECT refer to different Supabase projects.');
     const env: Record<string, string | undefined> = { ...local };
     const stripe = deps.stripe(result.data.STRIPE_SECRET_KEY);
     const live = /^(sk|rk)_live_/.test(result.data.STRIPE_SECRET_KEY);
@@ -189,7 +198,15 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
         await deps.vercel(['link'], { interactive: true });
       } finally {
         // Vercel link may pull development variables or refresh its OIDC token in .env.local.
-        if (!existsSync(path) || readFileSync(path, 'utf8') !== original) replaceEnvFile(path, original);
+        const changed = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+        if (changed !== original) {
+          if (changed !== undefined) {
+            const backup = `${path}.${Date.now()}.bak`;
+            writeFileSync(backup, changed, { flag: 'wx', mode: 0o600 });
+            deps.log(`Saved changed .env.local content to ${backup} before restoring the setup input.`);
+          }
+          replaceEnvFile(path, original);
+        }
       }
     }
     const project = projectLink.parse(JSON.parse(readFileSync(link, 'utf8')));
@@ -200,13 +217,19 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     };
 
     step = 'check existing Vercel production secrets';
-    const missing = stableSecrets.filter(name => !local[name]);
-    if (missing.length) {
-      const remote = projectEnv.parse(await api(`/v10/projects/${project.projectId}/env`, 'target=production'));
-      if ([...remote.envs, ...(remote.sharedEnvVars ?? [])].some(entry =>
-        missing.some(name => name === entry.key) && (entry.target === undefined || [entry.target].flat().includes('production')))) {
+    const remote = projectEnv.parse(await api(`/v10/projects/${project.projectId}/env`, 'target=production'));
+    const production = [...remote.envs, ...(remote.sharedEnvVars ?? [])].filter(entry =>
+      entry.target === undefined || [entry.target].flat().includes('production'));
+    const remoteOverrides = overrides.filter(name => production.some(entry => entry.key === name));
+    if (remoteOverrides.length) throw new SetupError(`Remove hosted test overrides from Vercel production: ${remoteOverrides.join(', ')}.`);
+    const fingerprint = () => createHash('sha256').update(JSON.stringify(stableSecrets.map(name => env[name]))).digest('hex');
+    if (production.some(entry => stableSecrets.some(name => name === entry.key))) {
+      if (stableSecrets.some(name => !local[name]?.trim())) {
         throw new SetupError('Copy the original .env.local with PERMIT_LINK_SECRET and MAIL_SECRET_KEY from the person who deployed this project. Rotating them breaks existing permit links and the saved Gmail password.');
       }
+      const stored = production.find(entry => entry.key === fingerprintKey);
+      if (stored && stored.value !== fingerprint()) throw new SetupError('Production secrets fingerprint differs from .env.local. Use the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
+      if (!stored && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint. Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
     }
     const save = (updates: Record<string, string>) => {
       original = saveEnv(path, original, updates);
@@ -265,18 +288,21 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       webhookId = created.id;
       save({ STRIPE_WEBHOOK_SECRET: created.secret, STRIPE_WEBHOOK_ENDPOINT_ID: webhookId });
     }
-    for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
-
     step = 'provision database and cron';
     await deps.provision(env);
-    for (const name of runtimeVars) {
+    env[fingerprintKey] = fingerprint();
+    // Write the fingerprint first so interrupted secret uploads can resume with the same local values.
+    for (const name of [fingerprintKey, ...runtimeVars]) {
       const value = env[name];
       if (!value) continue;
       step = `push Vercel production variable ${name}`;
-      await deps.vercel(['env', 'add', name, '--environment', 'production', '--force', '--yes'], { stdin: value });
+      const type = name.startsWith('NEXT_PUBLIC_') || name === fingerprintKey ? ['--type', 'config'] : ['--sensitive'];
+      await deps.vercel(['env', 'add', name, '--environment', 'production', '--force', '--yes', ...type], { stdin: value });
     }
     step = 'deploy Vercel production';
     await deploy();
+    step = 'remove replaced Stripe webhooks';
+    for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
     deps.log(`Disable Supabase Auth sign-ups and set the Auth Site URL to ${site}.`);
     deps.log('In staff Settings, configure capacity, rates and timezone. Save Gmail credentials and send a test email.');
@@ -344,7 +370,7 @@ async function main() {
     },
     provision: env => withDatabase(env, client => provision(client, env)),
     log: console.log,
-  }, process.env);
+  }, process.env, process.argv.includes('--adopt-secrets'));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

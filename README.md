@@ -56,6 +56,8 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 
 **Back up `.env.local`** somewhere private, such as a password manager. It holds the secrets that keep guest permit links and the saved Gmail password working. Anyone else who deploys needs a copy of this file, not a new one. Never commit it.
 
+For an already hand-deployed project without a setup fingerprint, run `npm run setup -- --adopt-secrets` only if `.env.local` holds the original permit and mail secrets. Setup then records their fingerprint for future runs.
+
 ### 4. Finish in the browser
 
 1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.

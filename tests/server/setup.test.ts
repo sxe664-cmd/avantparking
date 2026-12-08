@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
@@ -38,12 +39,15 @@ function fixture(extra = '') {
   const logs: string[] = [];
   const uploads = new Map<string, string>();
   const remote = {
-    envs: [] as { key: string; target: string[] }[],
+    envs: [] as { key: string; target: string[]; value?: string }[],
     hasDomain: true,
     staff: true,
     endpoints: [] as { id: string; livemode: boolean; url: string; secret?: string }[],
     failEnvironment: false,
     linkPullsEnv: false,
+    failUpload: '',
+    failDeploy: false,
+    failProvision: false,
   };
   const deps: Parameters<typeof setup>[1] = {
     stripe: key => {
@@ -81,7 +85,6 @@ function fixture(extra = '') {
         if (remote.linkPullsEnv) write('PERMIT_LINK_SECRET=development\n');
       }
       if (args[1] === envEndpoint) {
-        expect(read()).toBe(original);
         if (remote.failEnvironment) throw new Error(required.DATABASE_URL);
         return JSON.stringify({ envs: remote.envs });
       }
@@ -93,11 +96,16 @@ function fixture(extra = '') {
         ] : [] });
       }
       if (args[0] === 'env') {
-        expect(args.slice(3)).toEqual(['--environment', 'production', '--force', '--yes']);
+        const readable = args[2].startsWith('NEXT_PUBLIC_') || args[2] === 'SETUP_SECRETS_FINGERPRINT';
+        expect(args.slice(3)).toEqual(['--environment', 'production', '--force', '--yes', ...(readable ? ['--type', 'config'] : ['--sensitive'])]);
         expect(options?.stdin).toBeTruthy();
+        if (remote.failUpload === args[2]) throw new Error('upload failed');
         uploads.set(args[2], options!.stdin!);
+        remote.envs = remote.envs.filter(entry => entry.key !== args[2]);
+        remote.envs.push({ key: args[2], target: ['production'], ...(readable ? { value: options!.stdin! } : {}) });
       }
       if (args[0] === 'deploy') {
+        if (remote.failDeploy) throw new Error('deploy failed');
         remote.hasDomain = true;
         return 'https://parking-ephemeral.vercel.app';
       }
@@ -106,7 +114,7 @@ function fixture(extra = '') {
     async fetch(input, init) {
       seen.push('auth');
       expect(String(input)).toBe('https://supabase.example.com/auth/v1/settings');
-      expect(init?.headers).toEqual({ apikey: required.NEXT_PUBLIC_SUPABASE_ANON_KEY });
+      expect(init?.headers).toEqual({ apikey: parseEnv(read()).NEXT_PUBLIC_SUPABASE_ANON_KEY });
       return new Response('{}');
     },
     async checkDatabase(env) {
@@ -117,15 +125,119 @@ function fixture(extra = '') {
     },
     async provision(env) {
       seen.push('db provision');
+      if (remote.failProvision) throw new Error('provision failed');
       expect(env.NEXT_PUBLIC_SITE_URL).toMatch(/^https:\/\//);
       expect(env.CRON_SECRET).toMatch(/^[a-f0-9]{64}$/);
     },
     log: message => logs.push(message),
   };
-  return { write, read, original, seen, logs, uploads, remote, run: () => setup(cwd, deps) };
+  return { cwd, write, read, original, seen, logs, uploads, remote, run: (adoptSecrets = false) => setup(cwd, deps, {}, adoptSecrets) };
 }
 
 describe('npm run setup', () => {
+  it('uploads a legacy anon JWT as readable config and keeps server values secret', async () => {
+    const fake = fixture();
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role: 'anon' })).toString('base64url')}.signature`;
+    fake.write(fake.original.replace(required.NEXT_PUBLIC_SUPABASE_ANON_KEY, jwt));
+    await fake.run();
+    expect(fake.uploads.get('NEXT_PUBLIC_SUPABASE_ANON_KEY')).toBe(jwt);
+    expect(fake.seen).toContain('env add NEXT_PUBLIC_SUPABASE_ANON_KEY --environment production --force --yes --type config');
+    expect(fake.seen).toContain('env add MAIL_SECRET_KEY --environment production --force --yes --sensitive');
+  });
+
+  it('rejects different local secrets even with adoption enabled', async () => {
+    const fake = fixture();
+    await fake.run();
+    const secret = parseEnv(fake.read()).PERMIT_LINK_SECRET;
+    if (!secret) throw new Error('Missing persisted permit secret');
+    fake.write(fake.read().replace(secret, 'another-installation'));
+    fake.seen.length = 0;
+    await expect(fake.run(true)).rejects.toThrow('fingerprint differs');
+    expect(fake.seen.some(command => /^(env |deploy |stripe (create|update|delete)|db provision)/.test(command))).toBe(false);
+  });
+
+  it('requires explicit adoption of original secrets for a hand-deployed project', async () => {
+    const fake = fixture(`PERMIT_LINK_SECRET=original-permit\nMAIL_SECRET_KEY=${'m'.repeat(32)}\n`);
+    fake.remote.envs.push({ key: 'PERMIT_LINK_SECRET', target: ['production'] });
+    await expect(fake.run()).rejects.toThrow('npm run setup -- --adopt-secrets');
+    expect(fake.uploads.size).toBe(0);
+    await fake.run(true);
+    expect(fake.uploads.get('PERMIT_LINK_SECRET')).toBe('original-permit');
+    await expect(fake.run()).resolves.toBeUndefined();
+  });
+
+  it.each(['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'])('never adopts blank local %s', async key => {
+    const fake = fixture(`PERMIT_LINK_SECRET=original-permit\nMAIL_SECRET_KEY=${'m'.repeat(32)}\n`);
+    fake.write(fake.original.replace(new RegExp(`${key}=.*`), `${key}="   "`));
+    fake.remote.envs.push({ key: 'PERMIT_LINK_SECRET', target: ['production'] });
+    await expect(fake.run(true)).rejects.toThrow();
+    expect(fake.uploads.size).toBe(0);
+    expect(fake.seen).not.toContain('stripe create');
+  });
+
+  it.each(['SETUP_SECRETS_FINGERPRINT', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET'])('recovers after an interrupted %s upload', async name => {
+    const fake = fixture();
+    fake.remote.failUpload = name;
+    await expect(fake.run()).rejects.toThrow(`push Vercel production variable ${name}`);
+    const saved = parseEnv(fake.read());
+    fake.remote.failUpload = '';
+    await fake.run();
+    expect(fake.uploads.get('PERMIT_LINK_SECRET')).toBe(saved.PERMIT_LINK_SECRET);
+    expect(fake.uploads.get('MAIL_SECRET_KEY')).toBe(saved.MAIL_SECRET_KEY);
+  });
+
+  it.each(['provision', 'upload', 'deploy'])('keeps the old webhook on %s failure and cleans it up on retry', async failure => {
+    const fake = fixture('NEXT_PUBLIC_SITE_URL=https://parking.vercel.app\n');
+    fake.remote.endpoints.push({ id: 'we_old', url, livemode: false });
+    fake.remote.failProvision = failure === 'provision';
+    fake.remote.failUpload = failure === 'upload' ? 'MAIL_SECRET_KEY' : '';
+    fake.remote.failDeploy = failure === 'deploy';
+    await expect(fake.run()).rejects.toThrow();
+    expect(fake.remote.endpoints.map(endpoint => endpoint.id)).toContain('we_old');
+    expect(fake.seen).not.toContain('stripe delete we_old');
+    fake.remote.failProvision = false;
+    fake.remote.failUpload = '';
+    fake.remote.failDeploy = false;
+    await fake.run();
+    expect(fake.remote.endpoints.map(endpoint => endpoint.id)).toEqual(['we_test']);
+    expect(fake.seen.slice(-2)).toEqual(['deploy --prod --yes', 'stripe delete we_old']);
+  });
+
+  it('backs up content changed during Vercel link before restoring the original', async () => {
+    const fake = fixture();
+    fake.remote.linkPullsEnv = true;
+    await fake.run();
+    const backups = readdirSync(fake.cwd).filter(name => /^\.env\.local\.\d+\.bak$/.test(name));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(fake.cwd, backups[0]), 'utf8')).toBe('PERMIT_LINK_SECRET=development\n');
+    expect(fake.logs.some(message => message.includes(backups[0]))).toBe(true);
+    expect(fake.read()).toContain(required.DATABASE_URL);
+  });
+
+  it('always rejects named production test overrides before changing resources', async () => {
+    const fake = fixture();
+    await fake.run();
+    fake.remote.envs.push(...['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT'].map(key => ({ key, target: ['production'] })));
+    const before = fake.read();
+    fake.seen.length = 0;
+    const error = await fake.run().catch((reason: Error) => reason.message);
+    for (const name of ['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT']) expect(error).toContain(name);
+    expect(fake.read()).toBe(before);
+    expect(fake.seen).toEqual(['db check', 'auth', 'stripe list', `api ${envEndpoint} --raw`]);
+  });
+
+  it.each([
+    ['NEXT_PUBLIC_SUPABASE_URL', 'https://other.supabase.co'],
+    ['DATABASE_URL', 'postgresql://postgres.other:password@aws-0.pooler.supabase.com/postgres'],
+    ['DATABASE_URL_DIRECT', 'postgresql://postgres:password@db.other.supabase.co/postgres'],
+  ])('rejects a mismatched project in %s before any external call', async (key, value) => {
+    const fake = fixture();
+    const matching = { ...required, NEXT_PUBLIC_SUPABASE_URL: 'https://original.supabase.co', DATABASE_URL: 'postgresql://postgres.original:password@aws-0.pooler.supabase.com/postgres', DATABASE_URL_DIRECT: 'postgresql://postgres:password@db.original.supabase.co/postgres', [key]: value };
+    fake.write(Object.entries(matching).map(([name, entry]) => `${name}=${entry}\n`).join(''));
+    await expect(fake.run()).rejects.toThrow('different Supabase projects');
+    expect(fake.seen).toEqual([]);
+  });
+
   it('reports all malformed inputs before making any external or local change', async () => {
     const fake = fixture();
     const bad = 'DATABASE_URL_DIRECT=bad\nDATABASE_CA_CERT=bad\nSTRIPE_API_BASE=http://127.0.0.1:1\nSMTP_HOST=private\nSMTP_PORT=25\n';
@@ -157,19 +269,20 @@ describe('npm run setup', () => {
     const fake = fixture(`${multiline}NEXT_PUBLIC_SITE_URL=http://localhost:3000\r\n`);
     fake.remote.endpoints.push({ id: 'we_duplicate', url, livemode: false }, { id: 'we_other', url: `${url}/different`, livemode: false });
     await fake.run();
-    expect(fake.seen.slice(0, 9)).toEqual([
+    expect(fake.seen.slice(0, 8)).toEqual([
       'db check', 'auth', 'stripe list', 'link',
       `api ${envEndpoint} --raw`, `api ${domainEndpoint} --raw`,
-      'stripe create', 'stripe delete we_duplicate', 'db provision',
+      'stripe create', 'db provision',
     ]);
-    expect(fake.seen.slice(9, -1).every(command => command.startsWith('env add '))).toBe(true);
-    expect(fake.seen.at(-1)).toBe('deploy --prod --yes');
+    expect(fake.seen.slice(8, -2).every(command => command.startsWith('env add '))).toBe(true);
+    expect(fake.seen.slice(-2)).toEqual(['deploy --prod --yes', 'stripe delete we_duplicate']);
     expect(fake.read()).toContain(multiline);
     const saved = parseEnv(fake.read());
     expect(saved.NEXT_PUBLIC_SITE_URL).toBe(site);
     expect(saved.STRIPE_WEBHOOK_ENDPOINT_ID).toBe('we_test');
     const deployed = Object.fromEntries(fake.uploads);
     expect(deployed).toEqual({
+      SETUP_SECRETS_FINGERPRINT: createHash('sha256').update(JSON.stringify([saved.PERMIT_LINK_SECRET, saved.MAIL_SECRET_KEY])).digest('hex'),
       DATABASE_URL: required.DATABASE_URL,
       NEXT_PUBLIC_SUPABASE_URL: required.NEXT_PUBLIC_SUPABASE_URL,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: required.NEXT_PUBLIC_SUPABASE_ANON_KEY,
