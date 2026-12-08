@@ -80,6 +80,17 @@ export async function staffExtend(id: string, input: StaffExtendInput, staffId: 
 export async function cancelPermit(id: string, reason: string, staffId: string): Promise<void> {
   const v = cancelSchema.parse({ reason });
   await db("SELECT cancel_permit($1,$2,$3)", [id,v.reason,staffId]);
+  const orders = await db<Pick<Order, "stripeSessionId">>(
+    "SELECT stripe_session_id FROM orders WHERE permit_id=$1 AND status='void' AND stripe_session_id IS NOT NULL", [id]);
+  if (!orders.length) return;
+  try {
+    const stripe = getStripe();
+    await Promise.all(orders.map(order => stripe.checkout.sessions.expire(order.stripeSessionId!)
+      .catch(error => console.error("Could not expire cancelled Stripe Checkout", error))));
+  } catch (error) {
+    // Cancellation stays committed; late payments still go through automatic refunds.
+    console.error("Could not expire cancelled Stripe Checkout", error);
+  }
 }
 export async function refundOrder(orderId: string, amountCents: number, reason: string, staffId: string): Promise<Refund> {
   const v = refundSchema.parse({ amountCents, reason });

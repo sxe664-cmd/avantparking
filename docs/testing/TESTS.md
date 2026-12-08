@@ -2,6 +2,12 @@
 
 Reference for financial and authorization coverage. Run `npm run test` for Vitest, `npm run typecheck -- --incremental false`, and `npm run lint`. This inventory describes assertions, not a claim that every listed command passed in this assignment.
 
+Staff cancellation Checkout regression, 2026-12-08:
+
+- `tests/server/staff.test.ts`: `cancellation expires every voided Stripe checkout, including a pending extension` uses embedded PostgreSQL and the real Stripe client with the mocked fetch transport pattern from `tests/server/stripe.test.ts`. It covers an initial hold, an active permit's pending extension, and a replaced checkout. RED before the fix: `npx.cmd vitest run tests/server/staff.test.ts` failed (1 failed, 6 passed); expected `cs_initial`, `cs_extension`, and `cs_replaced` to be `expired`, received `open` for all three. GREEN: these sessions expire and the local permits are cancelled with no pending orders.
+- `cancellation succeeds with Stripe %s and remains idempotent` covers unreachable Stripe, missing configuration, complete/expired sessions rejected by Stripe, and an order with no session. Cancellation still commits, pending orders become void, and repeat cancellation leaves one audit event. Missing configuration and missing sessions send no Stripe requests.
+- Final verification: `npx.cmd vitest run` PASS (243 tests, 20 files), including existing late-payment refund coverage; `npm.cmd run typecheck` PASS; `npm.cmd run lint` PASS. `.cmd` launchers are the Windows equivalents of the requested commands. Hosted Stripe and browser behavior are UNVERIFIED. Expiration is best-effort; a failed expiration or racing payment still relies on the existing automatic late-payment refund.
+
 Three-defect regression run, 2026-12-08 (Windows uses `npx.cmd` / `npm.cmd` because PowerShell blocks the `.ps1` launchers):
 
 - `tests/server/staff.test.ts`: `failed offline refund completion leaves no reservation and the full amount refundable` forces a real PostgreSQL constraint failure during completion. RED: expected no refunds, received a `pending` 1000-cent refund. GREEN: no row remains after failure and a subsequent full 1000-cent refund succeeds.

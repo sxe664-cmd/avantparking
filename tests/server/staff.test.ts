@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
 vi.mock('../../lib/db', async (original) => ({ ...await original<typeof import('../../lib/db')>(), query: async (text: string, params: unknown[]) => {
@@ -9,6 +9,7 @@ import { cancelPermit, createStaffPermit, getDashboard, getPermitDetail, listPer
 const staff = '00000000-0000-4000-8000-000000000001';
 beforeAll(async () => { database = await startDatabase(); },120000);
 afterAll(async () => { if (database) await database.stop(); },30000);
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
@@ -17,6 +18,59 @@ beforeEach(async () => {
 async function create(plate='ABC123',amountCents=1000) {
   return createStaffPermit({plate,room:'101',email:'guest@example.com',mode:'hourly',quantity:60,source:'manual',amountCents},staff);
 }
+
+test('cancellation expires every voided Stripe checkout, including a pending extension', async () => {
+  vi.stubEnv('STRIPE_SECRET_KEY','sk_test_staff_cancel');
+  vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
+  const sessions = new Map([['cs_initial','open'],['cs_extension','open'],['cs_replaced','open'],['cs_other','open']]);
+  const transport = vi.fn<typeof fetch>().mockImplementation(async (url, request) => {
+    const match = /\/checkout\/sessions\/([^/]+)\/expire$/.exec(String(url));
+    if (!match || request?.method !== 'POST') throw new Error('Unexpected Stripe request');
+    sessions.set(match[1],'expired');
+    return Response.json({id:match[1],status:'expired'});
+  });
+  vi.stubGlobal('fetch',transport);
+  const pending = await create('PENDING');
+  await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[pending.id]);
+  await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id='cs_initial' WHERE permit_id=$1",[pending.id]);
+  const active = await create('ACTIVE');
+  const { rows:[extension] } = await database.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '30 minutes')",[active.id,active.endsAt,new Date(Date.parse(active.endsAt)+3600000).toISOString()]);
+  await database.pool.query("UPDATE orders SET stripe_session_id='cs_replaced' WHERE id=$1",[extension.order_id]);
+  const { rows:[replacement] } = await database.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '30 minutes')",[active.id,active.endsAt,new Date(Date.parse(active.endsAt)+3600000).toISOString()]);
+  await database.pool.query("UPDATE orders SET stripe_session_id='cs_extension' WHERE id=$1",[replacement.order_id]);
+  await cancelPermit(pending.id,'Cancelled by desk',staff);
+  await cancelPermit(active.id,'Cancelled by desk',staff);
+  expect(Object.fromEntries(sessions)).toEqual({cs_initial:'expired',cs_extension:'expired',cs_replaced:'expired',cs_other:'open'});
+  for (const id of [pending.id,active.id]) {
+    const detail = (await getPermitDetail(id))!;
+    expect(detail.status).toBe('cancelled');
+    expect(detail.orders.some(order=>order.status==='pending')).toBe(false);
+  }
+});
+
+test.each(['unreachable','unconfigured','complete','expired','no session'])(
+  'cancellation succeeds with Stripe %s and remains idempotent', async (state) => {
+    vi.stubEnv('STRIPE_SECRET_KEY',state==='unconfigured' ? '' : `sk_test_staff_cancel_${state}`);
+    vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
+    vi.spyOn(console,'error').mockImplementation(()=>{});
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => {
+      if (state==='unreachable') throw new TypeError('Synthetic network failure');
+      return Response.json({error:{type:'invalid_request_error',message:`Session is ${state}`}},{status:400});
+    });
+    vi.stubGlobal('fetch',transport);
+    const permit = await create();
+    await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[permit.id]);
+    await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id=$2 WHERE permit_id=$1",[permit.id,state==='no session' ? null : 'cs_terminal']);
+    await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
+    await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
+    const detail = (await getPermitDetail(permit.id))!;
+    expect(detail.status).toBe('cancelled');
+    expect(detail.orders[0].status).toBe('void');
+    expect(detail.audit.filter(event=>event.action==='cancel')).toHaveLength(1);
+    if (state==='no session' || state==='unconfigured') expect(transport).not.toHaveBeenCalled();
+    else expect(transport).toHaveBeenCalledTimes(2);
+  },
+);
 
 test('failed offline refund completion leaves no reservation and the full amount refundable', async () => {
   const permit = await create();
