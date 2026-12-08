@@ -14,7 +14,8 @@ const events = [
   'refund.updated', 'refund.failed', 'charge.refund.updated',
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
-const fingerprintKey = 'SETUP_SECRETS_FINGERPRINT';
+// The hash lives in the variable name: Vercel returns values encrypted, but names are always readable.
+const fingerprintPrefix = 'SETUP_SECRETS_';
 const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_SITE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
@@ -137,7 +138,7 @@ function saveEnv(path: string, original: string, updates: Record<string, string>
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const projectLink = z.object({ projectId: identifier, orgId: identifier });
-const environmentVariable = z.object({ key: z.string(), value: z.string().nullish(), target: z.union([z.string(), z.array(z.string())]).optional() });
+const environmentVariable = z.object({ key: z.string(), type: z.string().optional(), target: z.union([z.string(), z.array(z.string())]).optional() });
 const projectEnv = z.object({ envs: z.array(environmentVariable), sharedEnvVars: z.array(environmentVariable).optional() });
 const projectDomains = z.object({
   domains: z.array(z.object({
@@ -222,14 +223,17 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       entry.target === undefined || [entry.target].flat().includes('production'));
     const remoteOverrides = overrides.filter(name => production.some(entry => entry.key === name));
     if (remoteOverrides.length) throw new SetupError(`Remove hosted test overrides from Vercel production: ${remoteOverrides.join(', ')}.`);
-    const fingerprint = () => createHash('sha256').update(JSON.stringify(stableSecrets.map(name => env[name]))).digest('hex');
+    const fingerprint = () => fingerprintPrefix + createHash('sha256').update(JSON.stringify(stableSecrets.map(name => env[name]))).digest('hex').slice(0, 32).toUpperCase();
+    // Vercel cannot change a variable between secret and readable in place.
+    const hidden = production.find(entry => entry.key.startsWith('NEXT_PUBLIC_') && entry.type === 'sensitive');
+    if (hidden) throw new SetupError(`Remove ${hidden.key} from Vercel production (npx vercel@68 env rm ${hidden.key} production), then rerun setup.`);
     if (production.some(entry => stableSecrets.some(name => name === entry.key))) {
       if (stableSecrets.some(name => !local[name]?.trim())) {
         throw new SetupError('Copy the original .env.local with PERMIT_LINK_SECRET and MAIL_SECRET_KEY from the person who deployed this project. Rotating them breaks existing permit links and the saved Gmail password.');
       }
-      const stored = production.find(entry => entry.key === fingerprintKey);
-      if (stored && stored.value !== fingerprint()) throw new SetupError('Production secrets fingerprint differs from .env.local. Use the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
-      if (!stored && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint. Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
+      const stored = production.filter(entry => entry.key.startsWith(fingerprintPrefix));
+      if (stored.length && !stored.some(entry => entry.key === fingerprint())) throw new SetupError('Production secrets fingerprint differs from .env.local. Use the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
+      if (!stored.length && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint. Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
     }
     const save = (updates: Record<string, string>) => {
       original = saveEnv(path, original, updates);
@@ -290,13 +294,16 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     }
     step = 'provision database and cron';
     await deps.provision(env);
-    env[fingerprintKey] = fingerprint();
+    const fingerprintKey = fingerprint();
+    env[fingerprintKey] = '1';
     // Write the fingerprint first so interrupted secret uploads can resume with the same local values.
     for (const name of [fingerprintKey, ...runtimeVars]) {
       const value = env[name];
       if (!value) continue;
       step = `push Vercel production variable ${name}`;
-      const type = name.startsWith('NEXT_PUBLIC_') || name === fingerprintKey ? ['--type', 'config'] : ['--sensitive'];
+      const readable = name.startsWith('NEXT_PUBLIC_') || name === fingerprintKey
+        || production.some(entry => entry.key === name && entry.type !== undefined && entry.type !== 'sensitive');
+      const type = readable ? ['--type', 'config'] : ['--sensitive'];
       await deps.vercel(['env', 'add', name, '--environment', 'production', '--force', '--yes', ...type], { stdin: value });
     }
     step = 'deploy Vercel production';

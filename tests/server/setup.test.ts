@@ -39,7 +39,7 @@ function fixture(extra = '') {
   const logs: string[] = [];
   const uploads = new Map<string, string>();
   const remote = {
-    envs: [] as { key: string; target: string[]; value?: string }[],
+    envs: [] as { key: string; target: string[]; type?: string }[],
     hasDomain: true,
     staff: true,
     endpoints: [] as { id: string; livemode: boolean; url: string; secret?: string }[],
@@ -96,13 +96,14 @@ function fixture(extra = '') {
         ] : [] });
       }
       if (args[0] === 'env') {
-        const readable = args[2].startsWith('NEXT_PUBLIC_') || args[2] === 'SETUP_SECRETS_FINGERPRINT';
+        const existing = remote.envs.find(entry => entry.key === args[2]);
+        const readable = args[2].startsWith('NEXT_PUBLIC_') || args[2].startsWith('SETUP_SECRETS_') || existing?.type === 'encrypted';
         expect(args.slice(3)).toEqual(['--environment', 'production', '--force', '--yes', ...(readable ? ['--type', 'config'] : ['--sensitive'])]);
         expect(options?.stdin).toBeTruthy();
-        if (remote.failUpload === args[2]) throw new Error('upload failed');
+        if (remote.failUpload && args[2].startsWith(remote.failUpload)) throw new Error('upload failed');
         uploads.set(args[2], options!.stdin!);
         remote.envs = remote.envs.filter(entry => entry.key !== args[2]);
-        remote.envs.push({ key: args[2], target: ['production'], ...(readable ? { value: options!.stdin! } : {}) });
+        remote.envs.push({ key: args[2], target: ['production'], type: readable ? 'encrypted' : 'sensitive' });
       }
       if (args[0] === 'deploy') {
         if (remote.failDeploy) throw new Error('deploy failed');
@@ -156,6 +157,21 @@ describe('npm run setup', () => {
     expect(fake.seen.some(command => /^(env |deploy |stripe (create|update|delete)|db provision)/.test(command))).toBe(false);
   });
 
+  it('keeps the readable type of a hand-added variable, which Vercel cannot convert in place', async () => {
+    const fake = fixture();
+    fake.remote.envs.push({ key: 'DATABASE_URL', target: ['production'], type: 'encrypted' });
+    await fake.run();
+    expect(fake.seen).toContain('env add DATABASE_URL --environment production --force --yes --type config');
+  });
+
+  it('stops before any change when a public variable was saved as a secret', async () => {
+    const fake = fixture();
+    fake.remote.envs.push({ key: 'NEXT_PUBLIC_SUPABASE_ANON_KEY', target: ['production'], type: 'sensitive' });
+    await expect(fake.run()).rejects.toThrow('env rm NEXT_PUBLIC_SUPABASE_ANON_KEY production');
+    expect(fake.read()).toBe(fake.original);
+    expect(fake.seen.some(command => /^(env |deploy |stripe (create|update|delete)|db provision)/.test(command))).toBe(false);
+  });
+
   it('requires explicit adoption of original secrets for a hand-deployed project', async () => {
     const fake = fixture(`PERMIT_LINK_SECRET=original-permit\nMAIL_SECRET_KEY=${'m'.repeat(32)}\n`);
     fake.remote.envs.push({ key: 'PERMIT_LINK_SECRET', target: ['production'] });
@@ -175,7 +191,7 @@ describe('npm run setup', () => {
     expect(fake.seen).not.toContain('stripe create');
   });
 
-  it.each(['SETUP_SECRETS_FINGERPRINT', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET'])('recovers after an interrupted %s upload', async name => {
+  it.each(['SETUP_SECRETS_', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET'])('recovers after an interrupted %s upload', async name => {
     const fake = fixture();
     fake.remote.failUpload = name;
     await expect(fake.run()).rejects.toThrow(`push Vercel production variable ${name}`);
@@ -282,7 +298,7 @@ describe('npm run setup', () => {
     expect(saved.STRIPE_WEBHOOK_ENDPOINT_ID).toBe('we_test');
     const deployed = Object.fromEntries(fake.uploads);
     expect(deployed).toEqual({
-      SETUP_SECRETS_FINGERPRINT: createHash('sha256').update(JSON.stringify([saved.PERMIT_LINK_SECRET, saved.MAIL_SECRET_KEY])).digest('hex'),
+      [`SETUP_SECRETS_${createHash('sha256').update(JSON.stringify([saved.PERMIT_LINK_SECRET, saved.MAIL_SECRET_KEY])).digest('hex').slice(0, 32).toUpperCase()}`]: '1',
       DATABASE_URL: required.DATABASE_URL,
       NEXT_PUBLIC_SUPABASE_URL: required.NEXT_PUBLIC_SUPABASE_URL,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: required.NEXT_PUBLIC_SUPABASE_ANON_KEY,
