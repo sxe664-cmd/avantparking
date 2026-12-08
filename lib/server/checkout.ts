@@ -66,14 +66,29 @@ async function reserve<T extends Reservation>(sql: string, params: unknown[]): P
 
 async function openCheckout(
   stripe: Stripe, origin: string, reservation: Reservation, permit: Pick<Permit, "id" | "email">,
-  settings: Settings, priced: Quote, expiresAt: number,
+  settings: Settings, priced: Quote, expiresAt: number, initial = false,
 ): Promise<{ url: string }> {
   const { orderId, replacedSessionIds } = reservation;
   let session: Stripe.Checkout.Session | undefined;
   try {
-    await Promise.all(replacedSessionIds.map((id) =>
-      stripe.checkout.sessions.expire(id).catch((error) => console.error("Could not expire replaced Stripe Checkout", error)),
-    ));
+    for (const id of replacedSessionIds) {
+      let replaced: Stripe.Checkout.Session | undefined;
+      try {
+        await stripe.checkout.sessions.expire(id);
+      } catch (error) {
+        console.error("Could not expire replaced Stripe Checkout", error);
+        if (initial) replaced = await stripe.checkout.sessions.retrieve(id);
+      }
+      if (replaced?.status === "complete" && replaced.payment_status === "paid") {
+        // Free the replacement's slot before settling the payment it superseded.
+        await query("SELECT void_order($1)", [orderId]);
+        await settle(stripe, replaced);
+        const [active] = await query<{ id: string }>(`SELECT p.id FROM permits p JOIN orders o ON o.permit_id=p.id
+          WHERE o.stripe_session_id=$1 AND p.status='active' AND p.ends_at>now()`, [id]);
+        if (active) throw new AppError("already_has_parking", expectedReservationErrors.already_has_parking);
+        throw new AppError("checkout_replaced", "This checkout is no longer available. Please try again.");
+      }
+    }
     const returnUrl = origin + "/p/" + createPermitToken(permit.id);
     session = await stripe.checkout.sessions.create({
       mode: "payment",
@@ -130,7 +145,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
     [room || null, plate, make, color ?? "", email, mode, quantity, priced.unitRateCents,
       priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, phone],
   );
-  const { url } = await openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt);
+  const { url } = await openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt, true);
   return { url, token: createPermitToken(reservation.permitId) };
 }
 

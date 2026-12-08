@@ -5,13 +5,13 @@ RETURNS TABLE(permit_id uuid,order_id uuid,replaced_session_ids text[]) LANGUAGE
 DECLARE cap integer; used integer; pid uuid; oid uuid; sessions text[];
 BEGIN
  SELECT capacity INTO cap FROM settings WHERE id=1 FOR UPDATE;
- IF EXISTS (SELECT 1 FROM permits WHERE plate=p_plate AND email=p_email AND status='active' AND ends_at>now()) THEN
+ IF EXISTS (SELECT 1 FROM permits WHERE plate=p_plate AND lower(email)=lower(p_email) AND status='active' AND ends_at>now()) THEN
   RAISE EXCEPTION 'already_has_parking';
  END IF;
  SELECT coalesce(array_agg(o.stripe_session_id) FILTER(WHERE o.stripe_session_id IS NOT NULL),'{}') INTO sessions
- FROM orders o JOIN permits p ON p.id=o.permit_id WHERE p.plate=p_plate AND p.email=p_email AND p.status='pending' AND o.status='pending';
- UPDATE orders o SET status='void' FROM permits p WHERE p.id=o.permit_id AND p.plate=p_plate AND p.email=p_email AND p.status='pending' AND o.status='pending';
- UPDATE permits SET status='void' WHERE plate=p_plate AND email=p_email AND status='pending';
+ FROM orders o JOIN permits p ON p.id=o.permit_id WHERE p.plate=p_plate AND lower(p.email)=lower(p_email) AND p.status='pending' AND o.status='pending';
+ UPDATE orders o SET status='void' FROM permits p WHERE p.id=o.permit_id AND p.plate=p_plate AND lower(p.email)=lower(p_email) AND p.status='pending' AND o.status='pending';
+ UPDATE permits SET status='void' WHERE plate=p_plate AND lower(email)=lower(p_email) AND status='pending';
  used:=occupied_count();
  IF used>=cap THEN RAISE EXCEPTION 'capacity_full'; END IF;
  INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at)

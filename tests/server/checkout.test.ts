@@ -30,6 +30,7 @@ const refundCalls: { key?: string; amount: number; paymentIntent: string | null;
 type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null } };
 const refundsByKey = new Map<string, SyntheticRefund>();
 let declineCreation = false;
+let declineExpiry = false;
 let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
@@ -64,7 +65,7 @@ const fake = createServer(async (request, response) => {
     const session = sessions.get(match[1]);
     if (!session) return send(404, { error: { type: "invalid_request_error", message: "Unknown synthetic session" } });
     if (match[2]) {
-      if (session.status !== "open") return send(400, { error: { type: "invalid_request_error", message: "Session is not open" } });
+      if (declineExpiry || session.status !== "open") return send(400, { error: { type: "invalid_request_error", message: "Session is not open" } });
       session.status = "expired";
     }
     return send(200, session);
@@ -133,6 +134,7 @@ beforeEach(async () => {
   refundsByKey.clear();
   smtp.messages.length = 0;
   declineCreation = false;
+  declineExpiry = false;
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
@@ -174,6 +176,41 @@ it("stores the normalized phone on the permit without exposing it on the guest p
   expect(permit).not.toHaveProperty("phone");
   const { rows } = await db.pool.query("SELECT phone FROM permits WHERE id=$1", [permit!.id]);
   expect(rows).toEqual([{ phone: "+12025550123" }]);
+});
+
+it("settles a replaced paid checkout before refusing a second payment in a one-space lot", async () => {
+  await db.pool.query('UPDATE settings SET capacity=1');
+  const { session, token } = await open();
+  markPaid(session);
+  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'already_has_parking' });
+  expect(sessions.size).toBe(1);
+  expect(refundCalls).toHaveLength(0);
+  expect(await getPermitByToken(token)).toMatchObject({ status: 'active', orders: [{ status: 'paid' }] });
+  expect((await db.pool.query("SELECT count(*)::int n FROM orders WHERE status='pending'")).rows[0].n).toBe(0);
+  expect((await deliver(session)).status).toBe(200);
+  expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(1);
+});
+
+it("does not claim parking when a replaced paid checkout needs a refund", async () => {
+  const { session, token } = await open();
+  const permit = await getPermitByToken(token);
+  await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1", [permit!.id]);
+  await db.pool.query("UPDATE orders SET new_ends_at=now()-interval '1 hour' WHERE id=$1", [session.metadata.order_id]);
+  markPaid(session);
+  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'checkout_replaced' });
+  expect(sessions.size).toBe(1);
+  expect(refundCalls).toHaveLength(1);
+  expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'refund_due' }] });
+});
+
+it.each(['open', 'complete'] as const)("still opens replacement when expiry fails and the old session is %s and unpaid", async (status) => {
+  const { session, token } = await open();
+  session.status = status;
+  declineExpiry = true;
+  await expect(startCheckout(registration)).resolves.toHaveProperty('url');
+  expect(sessions.size).toBe(2);
+  expect(refundCalls).toHaveLength(0);
+  expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'void' }] });
 });
 
 function deliver(object: { id: string; status?: string }, options?: { valid?: boolean; type?: string }) {

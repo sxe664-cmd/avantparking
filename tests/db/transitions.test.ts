@@ -94,7 +94,7 @@ test('duplicate parking check allows ended permits and different identities', as
   await settle(active.order_id);
   await expect(reserve('OTHER')).resolves.toBeDefined();
   await expect(reserve('ACTIVE', 'other@example.com')).resolves.toBeDefined();
-  await expect(reserve('ACTIVE', 'Guest@example.com')).resolves.toBeDefined();
+  await expect(reserve('ACTIVE', 'guest@EXAMPLE.COM')).rejects.toThrow('already_has_parking');
 });
 
 test('a duplicate reservation waits for settlement to commit before checking active parking', async () => {
@@ -191,8 +191,9 @@ test('a competing hold cannot take the last space while a reservation is committ
 test('lapsed holds release slots; same identity replaces hold and returns session', async () => {
   await db.pool.query('UPDATE settings SET capacity=1');
   const a = await reserve(); const sid = await session(a.order_id);
-  const b = await reserve();
+  const b = await reserve('ABC1', 'guest@EXAMPLE.COM');
   expect(b.replaced_session_ids).toEqual([sid]);
+  expect((await db.pool.query('SELECT email FROM permits WHERE id=$1', [b.permit_id])).rows[0].email).toBe('guest@EXAMPLE.COM');
   expect((await db.pool.query('SELECT status FROM orders WHERE id=$1',[a.order_id])).rows[0].status).toBe('void');
   await db.pool.query("UPDATE orders SET hold_expires_at=now()-interval '1 minute' WHERE id=$1",[b.order_id]);
   await expect(reserve('NEW')).resolves.toBeDefined();

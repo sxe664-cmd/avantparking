@@ -38,7 +38,7 @@
 - `mail_account` (single row id=1): address, sender_name, password_ciphertext, updated_by, updated_at.
   The Gmail app password is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
   `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the password.
-- `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here.
+- `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here. The row survives Auth user deletion to preserve permit and refund history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
   staff creates and corrections require 2–8 letters or numbers after uppercasing and removing
   whitespace and hyphens; legacy values remain readable), make, color, email, phone (required for new guest registrations, nullable for existing and staff-created permits), mode `hourly|overnight`, status `pending|active|cancelled|void`,
@@ -72,8 +72,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 ## SQL functions (all state transitions live here)
 - `reserve_permit(guest fields, mode, quantity, unit_rate, amount, starts_at, ends_at, hold_until)`
   -> permit_id, order_id, replaced_session_ids[]. Voids live pending holds with the same plate AND
-  email first. Under the settings row lock, before replacing holds, rejects an active permit
-  with `ends_at > now()` and exactly matching plate AND email (`already_has_parking`). The
+  email first (email is compared case-insensitively and stored unchanged). Under the settings row lock, before replacing holds, rejects an active permit
+  with `ends_at > now()` and matching plate AND case-insensitive email (`already_has_parking`). The
   guest is directed to add time from their permit on this phone or the confirmation email
   link, or ask the front desk. Expired, cancelled and void permits do not block booking;
   staff creation and extensions do not use this restriction. Raises `capacity_full`.
@@ -131,6 +131,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   idempotency key `auto-refund:{refund_id}` for new reservations. Used by the webhook and by
   the return page, which first verifies the permit token and checks that the stored session
   belongs to one of the permit’s orders.
+- If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling it. Refuse the new checkout with `already_has_parking` only when the old permit is active and unexpired; otherwise return `checkout_replaced` and reconcile any refund.
 - Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
   `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
   `refund.failed`, and `charge.refund.updated` (reconcile the local staff or automatic refund).
