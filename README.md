@@ -20,7 +20,7 @@ Use a Stripe **test** key the first time.
 ### 1. Create the accounts
 
 - **Supabase**: create a project. Under **Authentication > Users > Add user**, create your staff login. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
-- **Stripe**: copy a test secret key (`sk_test_...`).
+- **Stripe**: use an account that takes payments for parking only (other online payments on it would make the app's webhook fail), set its business name and logo (guests see them at checkout), and copy a test secret key (`sk_test_...`).
 - **Vercel**: create an account. Business use needs a paid plan.
 - **Gmail**: use a dedicated sending account, enable 2-Step Verification, and create an [app password](https://support.google.com/accounts/answer/185833?hl=en).
 
