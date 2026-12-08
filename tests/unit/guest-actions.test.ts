@@ -69,7 +69,7 @@ describe("guest quote confirmation actions", () => {
     vi.mocked(getPermitByToken).mockResolvedValue({ endsAt: "2027-03-15T15:00:00Z" } as GuestPermit);
     vi.mocked(startExtension).mockResolvedValue({ url: "https://checkout.example/extension" });
     await extendAction(token, { ok: true }, form("2027-03-16T15:00:00Z"));
-    expect(set).toHaveBeenCalledWith("guest_permits", JSON.stringify([token]), expect.objectContaining({ httpOnly: true, sameSite: "lax", path: "/", maxAge: 31622400 }));
+    expect(set).toHaveBeenCalledWith("guest_permits", JSON.stringify([token]), expect.objectContaining({ httpOnly: true, sameSite: "lax", path: "/", maxAge: 31536000 }));
     expect(redirect).toHaveBeenCalledWith("https://checkout.example/extension");
     set.mockImplementation(() => { throw new Error("Cookie unavailable"); });
     vi.mocked(redirect).mockClear();

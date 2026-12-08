@@ -28,3 +28,9 @@ it("settles only sessions recorded on the permit", async () => {
   await page("cs_owned");
   expect(settleCheckoutSession).toHaveBeenCalledExactlyOnceWith("cs_owned");
 });
+
+it("does not settle again once the order is recorded as paid", async () => {
+  vi.mocked(getPermitByToken).mockResolvedValue({ orders: [{ stripeSessionId: "cs_owned", status: "paid" }] } as Awaited<ReturnType<typeof getPermitByToken>>);
+  await page("cs_owned");
+  expect(settleCheckoutSession).not.toHaveBeenCalled();
+});

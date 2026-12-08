@@ -10,7 +10,7 @@ describe("permit countdown", () => {
     expect(formatCountdown((27 * 3600 + 12 * 60) * 1000)).toBe("1d 3h 12m left");
     expect(formatCountdown((2 * 3600 + 14 * 60 + 5) * 1000)).toBe("2h 14m 05s left");
     expect(formatCountdown(1)).toBe("0m 01s left");
-    expect(formatCountdown(-1000)).toBe("0m 00s left");
+    expect(formatCountdown(-1000)).toBe("Time is up");
   });
   it("crosses reminder and expiry at their exact timestamps, including a sleep jump", () => {
     const end = 3_600_000;

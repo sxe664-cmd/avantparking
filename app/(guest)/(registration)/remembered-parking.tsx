@@ -14,9 +14,13 @@ export async function RememberedParking({ timezone, reminderMinutes }: { timezon
     let permit: GuestPermit | null;
     try { permit = await getPermitByToken(token); } catch { return null; }
     if (!permit) return null;
-    const state = permitState(permit, new Date().getTime(), reminderMinutes);
-    if (state !== "active" && state !== "expiring" && state !== "pending") return null;
-    return <Link key={token} href={`/p/${token}`} className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary bg-white p-4 focus-visible:outline-2"><span><span className="block font-semibold">{state === "pending" ? "Finish your payment" : "View your parking"} · {permit.plate}</span>{state !== "pending" && <span className="mt-1 block text-sm text-muted-foreground">Until {formatDateTime(permit.endsAt, timezone)}</span>}</span><ChevronRight aria-hidden="true" className="size-5 shrink-0" /></Link>;
+    const now = new Date().getTime();
+    const state = permitState(permit, now, reminderMinutes);
+    const running = state === "active" || state === "expiring";
+    // An expired permit can still have an extension waiting for payment.
+    const unpaid = state !== "cancelled" && permit.orders.some(order => order.status === "pending" && order.holdExpiresAt && Date.parse(order.holdExpiresAt) > now);
+    if (!running && !unpaid) return null;
+    return <Link key={token} href={`/p/${token}`} className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary bg-white p-4 focus-visible:outline-2"><span><span className="block font-semibold">{running ? "View your parking" : "Finish your payment"} · {permit.plate}</span>{running && <span className="mt-1 block text-sm text-muted-foreground">Until {formatDateTime(permit.endsAt, timezone)}</span>}</span><ChevronRight aria-hidden="true" className="size-5 shrink-0" /></Link>;
   }));
   return permits.some(Boolean) ? <nav aria-label="Your parking" className="mb-6 space-y-3">{permits}</nav> : null;
 }

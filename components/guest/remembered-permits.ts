@@ -1,5 +1,5 @@
 export const guestPermitCookie = "guest_permits";
-export const guestPermitCookieMaxAge = 366 * 24 * 60 * 60;
+export const guestPermitCookieMaxAge = 365 * 24 * 60 * 60;
 const tokenShape = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[\w-]{43}$/i;
 
 export function readPermitTokens(raw: string | undefined): string[] {

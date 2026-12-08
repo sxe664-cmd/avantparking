@@ -268,7 +268,15 @@ test('remembered parking survives reload, stays private to the browser, and expi
   } finally { await fresh.close(); }
   await remembered.click();
   await expect(page).toHaveURL(new URL(permitUrl).origin + new URL(permitUrl).pathname);
-  await pool.query("update permits set ends_at=now()-interval '1 second' where plate='E2ERET'");
+  // An unpaid extension stays reachable after the original time runs out.
+  await page.getByRole('button', { name: /Pay for extension/ }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText(/Extension not paid/)).toBeVisible();
+  // starts_at moves too: the database requires ends_at > starts_at.
+  await pool.query("update permits set starts_at=now()-interval '1 hour',ends_at=now()-interval '1 second' where plate='E2ERET'");
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: /Finish your payment.*E2ERET/ })).toBeVisible();
+  await pool.query("update orders set hold_expires_at=now()-interval '1 second' where status='pending' and permit_id=(select id from permits where plate='E2ERET')");
   await page.goto('/');
   await expect(remembered).toHaveCount(0);
   await pool.query("update permits set ends_at=now()+interval '1 hour',status='cancelled' where plate='E2ERET'");

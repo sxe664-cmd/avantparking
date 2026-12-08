@@ -23,7 +23,7 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
   let permit = await getPermitByToken(token);
   if (!permit) notFound();
   let settlementFailed = false;
-  if (typeof search.session_id === "string" && permit.orders.some((order) => order.stripeSessionId === search.session_id)) {
+  if (typeof search.session_id === "string" && permit.orders.some((order) => order.stripeSessionId === search.session_id && order.status !== "paid")) {
     try {
       await settleCheckoutSession(search.session_id);
     } catch { settlementFailed = true; }

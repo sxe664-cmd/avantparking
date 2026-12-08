@@ -8,6 +8,7 @@ export function formatCountdown(remaining: number) {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor(seconds / 3600) % 24;
   const minutes = Math.floor(seconds / 60) % 60;
+  if (!seconds) return "Time is up";
   if (days) return `${days}d ${hours}h ${minutes}m left`;
   return `${hours ? `${hours}h ` : ""}${minutes}m ${String(seconds % 60).padStart(2, "0")}s left`;
 }
