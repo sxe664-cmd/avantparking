@@ -27,6 +27,13 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "", phone: "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
   useEffect(() => { const timer = setInterval(() => setNow(new Date().toISOString()), 60_000); return () => clearInterval(timer); }, []);
+  const formRef = useRef<HTMLFormElement>(null);
+  // On a slow connection a guest can type before React loads. Adopt that text, or the next render erases it.
+  useLayoutEffect(() => {
+    const typed = [...(formRef.current?.querySelectorAll("input[id]") ?? [])]
+      .flatMap((input) => input instanceof HTMLInputElement && input.value ? [[input.name, input.value]] : []);
+    if (typed.length) setFields((current) => ({ ...current, ...Object.fromEntries(typed) }));
+  }, []);
   useLayoutEffect(() => {
     const panel = durationPanel.current;
     const content = panel?.firstElementChild;
@@ -57,7 +64,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const errors = !state.ok ? state.fieldErrors : undefined;
   const expired = extension && Date.parse(extension.endsAt) <= Date.parse(now);
 
-  return <form action={action} className="space-y-6">
+  return <form ref={formRef} action={action} className="space-y-6">
     <input type="hidden" name="endsAt" value={preview?.endsAt ?? ""} />
     <input type="hidden" name="amountCents" value={preview?.amountCents ?? ""} />
     <fieldset disabled={pending} className="space-y-6 disabled:opacity-70">

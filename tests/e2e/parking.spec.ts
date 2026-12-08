@@ -309,3 +309,13 @@ test('permit countdown advances and expiry refreshes status without reloading', 
   await expect(page.getByText('Expired', { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('heading', { name: 'Extend your parking' })).toHaveCount(0);
 });
+
+test('text typed before the booking page finishes loading is kept', async ({ context, page }) => {
+  await context.route(/\/_next\/static\/.*\.js/, async route => { await new Promise(done => setTimeout(done, 3000)); await route.continue(); });
+  await page.goto('/', { waitUntil: 'commit' });
+  const plate = page.getByLabel('License plate');
+  await plate.fill('EARLY1');
+  await waitForHydration(page);
+  await page.getByLabel('Vehicle make').fill('Toyota');
+  await expect(plate).toHaveValue('EARLY1');
+});
