@@ -41,3 +41,24 @@ describe("staff authorization", () => {
     await expect(requireStaff()).rejects.toThrow(/^\/staff\/login$/);
   });
 });
+
+
+describe("auth outages are not sign-outs", () => {
+  it.each([0, 500, 503])("surfaces status %s without reading staff data", async (status) => {
+    const error = Object.assign(new Error("Auth unavailable"), { status });
+    getUser.mockResolvedValue({ data: { user: { id: staff.userId } }, error });
+    await expect(requireStaff()).rejects.toBe(error);
+    expect(query).not.toHaveBeenCalled();
+  });
+  it.each([400, 401, 403, 404])("redirects invalid or deleted users (%s)", async (status) => {
+    getUser.mockResolvedValue({ data: { user: null }, error: { status } });
+    await expect(requireStaff()).rejects.toThrow(/^\/staff\/login$/);
+    expect(query).not.toHaveBeenCalled();
+  });
+  it("surfaces a thrown network failure", async () => {
+    const error = new TypeError("fetch failed");
+    getUser.mockRejectedValue(error);
+    await expect(requireStaff()).rejects.toBe(error);
+    expect(query).not.toHaveBeenCalled();
+  });
+});

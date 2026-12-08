@@ -389,11 +389,46 @@ base('the open dashboard comes back by itself after a database outage', async ({
   await page.clock.install();
   await login(page);
   await waitForHydration(page);
-  await pool.query('ALTER TABLE staff RENAME TO staff_down');
+  const search = page.getByLabel('Search by plate, room, email or code');
+  const stale = page.getByText(/Not updating/);
+  const down = () => pool.query('ALTER TABLE staff RENAME TO staff_down');
+  const up = () => pool.query('ALTER TABLE staff_down RENAME TO staff');
+  // A screen that is already open keeps its list and says it is old.
+  await down();
   try {
     await page.clock.fastForward(31_000);
-    await expect(page.getByRole('heading', { name: 'We can’t reach the parking system' })).toBeVisible();
-  } finally { await pool.query('ALTER TABLE staff_down RENAME TO staff'); }
+    await expect(stale).toBeVisible();
+    await expect(search).toBeVisible();
+  } finally { await up(); }
   await page.clock.fastForward(31_000);
-  await expect(page.getByLabel('Search by plate, room, email or code')).toBeVisible();
+  await expect(stale).toBeHidden();
+  // A screen opened during the outage shows the error page, then recovers.
+  await down();
+  try {
+    await page.goto('/staff');
+    await expect(page.getByRole('heading', { name: 'We can’t reach the parking system' })).toBeVisible();
+    await page.waitForLoadState('networkidle');
+  } finally { await up(); }
+  await page.clock.fastForward(31_000);
+  await expect(search).toBeVisible();
+});
+
+// Plain test: the browser logs the 502 this journey is about.
+base('a gateway error during a refresh keeps the open form and updating resumes', async ({ page }) => {
+  await page.clock.install();
+  await login(page);
+  await waitForHydration(page);
+  await page.getByRole('button', { name: 'New permit' }).click();
+  const email = page.getByRole('dialog').getByLabel('Guest email');
+  await email.fill('half@typed.test');
+  let failed = 0;
+  await page.route(/\/staff(\?.*)?$/, route => { failed++; return route.fulfill({ status: 502, body: 'Bad gateway' }); });
+  await page.clock.fastForward(31_000);
+  await expect.poll(() => failed).toBeGreaterThan(0);
+  await expect(email).toHaveValue('half@typed.test');
+  await page.unroute(/\/staff(\?.*)?$/);
+  const refreshed = page.waitForResponse(response => response.request().headers()['rsc'] === '1' && response.ok());
+  await page.clock.fastForward(31_000);
+  await refreshed;
+  await expect(email).toHaveValue('half@typed.test');
 });

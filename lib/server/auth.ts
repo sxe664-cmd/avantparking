@@ -9,6 +9,7 @@ export const requireStaff = cache(async (): Promise<Staff> => {
   const client = await createAuthClient();
   if (!client) redirect("/staff/login");
   const { data: { user }, error } = await client.auth.getUser();
+  if (error && (!error.status || error.status >= 500)) throw error;
   if (error || !user) redirect("/staff/login");
 
   const [staff] = await query<Staff>(

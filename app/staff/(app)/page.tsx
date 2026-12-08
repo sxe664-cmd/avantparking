@@ -30,7 +30,8 @@ export default async function StaffDashboard({ searchParams }: {
   await requireStaff();
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 254) : "";
-  const explicitStatus = z.enum(statuses).safeParse(params.status).data;
+  const parsedStatus = z.enum(statuses).safeParse(params.status).data;
+  const explicitStatus = parsedStatus === "now" ? undefined : parsedStatus;
   const status = explicitStatus ?? (q ? "all" : "now");
   const id = z.uuid().safeParse(params.permit).data;
   const paymentsTab = params.tab === "payments";

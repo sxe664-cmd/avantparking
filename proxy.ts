@@ -26,8 +26,14 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  const { data } = await auth.auth.getClaims();
-  if (!isLogin && !data?.claims?.sub) {
+  let signedOut = false;
+  try {
+    const { data, error } = await auth.auth.getClaims();
+    signedOut = !(error && (!error.status || error.status >= 500)) && !data?.claims?.sub;
+  } catch {
+    // Server authorization surfaces outages inside the staff error boundary.
+  }
+  if (!isLogin && signedOut) {
     const redirect = NextResponse.redirect(loginUrl, redirectStatus);
     for (const cookie of response.cookies.getAll()) redirect.cookies.set(cookie);
     response = redirect;
