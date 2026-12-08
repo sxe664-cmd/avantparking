@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,8 +96,11 @@ function fixture(extra = '') {
       }
       if (args[0] === 'env') {
         const existing = remote.envs.find(entry => entry.key === args[2]);
-        const readable = args[2].startsWith('NEXT_PUBLIC_') || args[2].startsWith('SETUP_SECRETS_') || existing?.type === 'encrypted';
-        expect(args.slice(3)).toEqual(['--environment', 'production', '--force', '--yes', ...(readable ? ['--type', 'config'] : ['--sensitive'])]);
+        const readable = args[2].startsWith('NEXT_PUBLIC_') || existing?.type === 'encrypted';
+        const stable = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'].includes(args[2]);
+        // Vercel refuses to add an existing variable without --force.
+        if (stable && existing) throw new Error('variable exists');
+        expect(args.slice(3)).toEqual(['--environment', 'production', ...(stable ? [] : ['--force']), '--yes', ...(readable ? ['--type', 'config'] : ['--sensitive'])]);
         expect(options?.stdin).toBeTruthy();
         if (remote.failUpload && args[2].startsWith(remote.failUpload)) throw new Error('upload failed');
         uploads.set(args[2], options!.stdin!);
@@ -132,7 +134,7 @@ function fixture(extra = '') {
     },
     log: message => logs.push(message),
   };
-  return { cwd, write, read, original, seen, logs, uploads, remote, run: (adoptSecrets = false) => setup(cwd, deps, {}, adoptSecrets) };
+  return { cwd, write, read, original, seen, logs, uploads, remote, run: () => setup(cwd, deps) };
 }
 
 describe('npm run setup', () => {
@@ -143,18 +145,19 @@ describe('npm run setup', () => {
     await fake.run();
     expect(fake.uploads.get('NEXT_PUBLIC_SUPABASE_ANON_KEY')).toBe(jwt);
     expect(fake.seen).toContain('env add NEXT_PUBLIC_SUPABASE_ANON_KEY --environment production --force --yes --type config');
-    expect(fake.seen).toContain('env add MAIL_SECRET_KEY --environment production --force --yes --sensitive');
+    expect(fake.seen).toContain('env add MAIL_SECRET_KEY --environment production --yes --sensitive');
   });
 
-  it('rejects different local secrets even with adoption enabled', async () => {
+  it('never rewrites existing production secrets, even from a different or blank .env.local', async () => {
     const fake = fixture();
     await fake.run();
-    const secret = parseEnv(fake.read()).PERMIT_LINK_SECRET;
-    if (!secret) throw new Error('Missing persisted permit secret');
-    fake.write(fake.read().replace(secret, 'another-installation'));
-    fake.seen.length = 0;
-    await expect(fake.run(true)).rejects.toThrow('fingerprint differs');
-    expect(fake.seen.some(command => /^(env |deploy |stripe (create|update|delete)|db provision)/.test(command))).toBe(false);
+    for (const next of [fake.original, `${fake.original}PERMIT_LINK_SECRET=another-installation\n`]) {
+      fake.write(next);
+      fake.seen.length = 0;
+      await fake.run();
+      expect(fake.seen.some(command => /^env add (PERMIT_LINK_SECRET|MAIL_SECRET_KEY) /.test(command))).toBe(false);
+      expect(fake.seen).toContain('deploy --prod --yes');
+    }
   });
 
   it('keeps the readable type of a hand-added variable, which Vercel cannot convert in place', async () => {
@@ -172,49 +175,15 @@ describe('npm run setup', () => {
     expect(fake.seen.some(command => /^(env |deploy |stripe (create|update|delete)|db provision)/.test(command))).toBe(false);
   });
 
-  it('requires explicit adoption of original secrets for a hand-deployed project', async () => {
-    const fake = fixture(`PERMIT_LINK_SECRET=original-permit\nMAIL_SECRET_KEY=${'m'.repeat(32)}\n`);
-    fake.remote.envs.push({ key: 'PERMIT_LINK_SECRET', target: ['production'] });
-    await expect(fake.run()).rejects.toThrow('npm run setup -- --adopt-secrets');
-    expect(fake.uploads.size).toBe(0);
-    await fake.run(true);
-    expect(fake.uploads.get('PERMIT_LINK_SECRET')).toBe('original-permit');
-    await expect(fake.run()).resolves.toBeUndefined();
-  });
-
-  it.each(['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'])('never adopts blank local %s', async key => {
-    const fake = fixture(`PERMIT_LINK_SECRET=original-permit\nMAIL_SECRET_KEY=${'m'.repeat(32)}\n`);
-    fake.write(fake.original.replace(new RegExp(`${key}=.*`), `${key}="   "`));
-    fake.remote.envs.push({ key: 'PERMIT_LINK_SECRET', target: ['production'] });
-    await expect(fake.run(true)).rejects.toThrow();
-    expect(fake.uploads.size).toBe(0);
-    expect(fake.seen).not.toContain('stripe create');
-  });
-
-  it.each(['SETUP_SECRETS_', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET'])('recovers after an interrupted %s upload', async name => {
+  it.each(['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET'])('recovers after an interrupted %s upload', async name => {
     const fake = fixture();
     fake.remote.failUpload = name;
     await expect(fake.run()).rejects.toThrow(`push Vercel production variable ${name}`);
     const saved = parseEnv(fake.read());
     fake.remote.failUpload = '';
-    // Between the first secret and the fingerprint, setup cannot prove the values match and asks.
-    const unproven = name === 'MAIL_SECRET_KEY' || name === 'SETUP_SECRETS_';
-    if (unproven) await expect(fake.run()).rejects.toThrow('--adopt-secrets');
-    await fake.run(unproven);
+    await fake.run();
     expect(fake.uploads.get('PERMIT_LINK_SECRET')).toBe(saved.PERMIT_LINK_SECRET);
     expect(fake.uploads.get('MAIL_SECRET_KEY')).toBe(saved.MAIL_SECRET_KEY);
-  });
-
-  it('an interrupted run leaves nothing that later approves replacing another run\'s secrets', async () => {
-    const fake = fixture();
-    fake.remote.failUpload = 'PERMIT_LINK_SECRET';
-    await expect(fake.run()).rejects.toThrow();
-    const first = fake.read();
-    fake.remote.failUpload = '';
-    fake.write(fake.original);
-    await fake.run();
-    fake.write(first);
-    await expect(fake.run()).rejects.toThrow('fingerprint differs');
   });
 
   it.each(['provision', 'upload', 'deploy'])('keeps the old webhook on %s failure and cleans it up on retry', async failure => {
@@ -313,7 +282,6 @@ describe('npm run setup', () => {
     expect(saved.STRIPE_WEBHOOK_ENDPOINT_ID).toBe('we_test');
     const deployed = Object.fromEntries(fake.uploads);
     expect(deployed).toEqual({
-      [`SETUP_SECRETS_${createHash('sha256').update(JSON.stringify([saved.PERMIT_LINK_SECRET, saved.MAIL_SECRET_KEY])).digest('hex').slice(0, 32).toUpperCase()}`]: '1',
       DATABASE_URL: required.DATABASE_URL,
       NEXT_PUBLIC_SUPABASE_URL: required.NEXT_PUBLIC_SUPABASE_URL,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: required.NEXT_PUBLIC_SUPABASE_ANON_KEY,
@@ -346,20 +314,20 @@ describe('npm run setup', () => {
     expect(fake.uploads.get('NEXT_PUBLIC_SITE_URL')).toBe('https://parking.example.com');
   });
 
-  it.each(['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'])('stops a fresh clone when production has %s', async key => {
+  it.each(['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'])('lets a fresh clone deploy without replacing the existing %s', async key => {
     const fake = fixture();
     fake.remote.envs.push({ key, target: ['production'] });
     fake.remote.linkPullsEnv = true;
-    await expect(fake.run()).rejects.toThrow('Copy the original .env.local');
-    expect(fake.read()).toBe(fake.original);
-    expect(fake.seen.slice(3)).toEqual(['link', `api ${envEndpoint} --raw`]);
+    await fake.run();
+    expect(fake.uploads.has(key)).toBe(false);
+    expect(fake.seen).toContain('deploy --prod --yes');
   });
 
   it('stops if it cannot check production secrets and suppresses raw provider errors', async () => {
     const fake = fixture();
     fake.remote.failEnvironment = true;
     const error = await fake.run().catch((reason: Error) => reason.message);
-    expect(error).toContain('check existing Vercel production secrets');
+    expect(error).toContain('check existing Vercel production variables');
     expect(error).toContain('re-running npm run setup is safe');
     expect(error).not.toContain(required.DATABASE_URL);
     expect(fake.read()).toBe(fake.original);

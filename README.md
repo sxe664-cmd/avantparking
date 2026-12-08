@@ -54,9 +54,7 @@ npm run setup
 
 It checks your keys, links the Vercel project (signing you in if needed), generates the app secrets, creates the Stripe webhook, prepares the database and the reminder job, sends the settings to Vercel, and deploys. If a step fails, fix what it reports and run it again. If Vercel reports that you are not signed in, run `npx vercel@68 login` first.
 
-**Back up `.env.local`** somewhere private, such as a password manager. It holds the secrets that keep guest permit links and the saved Gmail password working. Anyone else who deploys needs a copy of this file, not a new one. Never commit it.
-
-For an already hand-deployed project without a setup fingerprint, run `npm run setup -- --adopt-secrets` only if `.env.local` holds the original permit and mail secrets. Setup then records their fingerprint for future runs.
+**Back up `.env.local`** somewhere private, such as a password manager, and never commit it. Setup creates `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` in Vercel once and never overwrites them, so a later run from another machine cannot break existing permit links or the saved Gmail password.
 
 ### 4. Finish in the browser
 

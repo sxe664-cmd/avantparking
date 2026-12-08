@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,8 +14,6 @@ const events = [
   'refund.updated', 'refund.failed', 'charge.refund.updated',
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
-// The hash lives in the variable name: Vercel returns values encrypted, but names are always readable.
-const fingerprintPrefix = 'SETUP_SECRETS_';
 const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_SITE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
@@ -78,7 +76,7 @@ const locations = {
   STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   STAFF_EMAIL: 'Use the email of a user in Supabase Dashboard > Authentication > Users.',
   NEXT_PUBLIC_SITE_URL: 'Use an HTTPS origin from Vercel > Project > Domains, or leave it blank for automatic discovery.',
-  MAIL_SECRET_KEY: 'Use the original value of at least 32 characters from .env.local, or leave it blank for a new installation.',
+  MAIL_SECRET_KEY: 'Use the original value of at least 32 characters from .env.local, or leave it blank to have setup generate one.',
 } satisfies Record<keyof typeof config.shape, string>;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -151,7 +149,7 @@ const projectDomains = z.object({
   pagination: z.object({ next: z.number().nullish() }).optional(),
 });
 
-export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}, adoptSecrets = false) {
+export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}) {
   let step = 'preflight (.env.local)';
   try {
     const path = join(cwd, '.env.local');
@@ -217,24 +215,15 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       return JSON.parse(await deps.vercel(['api', `${path}${search ? `?${search}` : ''}`, '--raw']));
     };
 
-    step = 'check existing Vercel production secrets';
+    step = 'check existing Vercel production variables';
     const remote = projectEnv.parse(await api(`/v10/projects/${project.projectId}/env`, 'target=production'));
     const production = [...remote.envs, ...(remote.sharedEnvVars ?? [])].filter(entry =>
       entry.target === undefined || [entry.target].flat().includes('production'));
     const remoteOverrides = overrides.filter(name => production.some(entry => entry.key === name));
     if (remoteOverrides.length) throw new SetupError(`Remove hosted test overrides from Vercel production: ${remoteOverrides.join(', ')}.`);
-    const fingerprint = () => fingerprintPrefix + createHash('sha256').update(JSON.stringify(stableSecrets.map(name => env[name]))).digest('hex').slice(0, 32).toUpperCase();
     // Vercel cannot change a variable between secret and readable in place.
     const hidden = production.find(entry => entry.key.startsWith('NEXT_PUBLIC_') && entry.type === 'sensitive');
     if (hidden) throw new SetupError(`Remove ${hidden.key} from Vercel production (npx vercel@68 env rm ${hidden.key} production), then rerun setup.`);
-    if (production.some(entry => stableSecrets.some(name => name === entry.key))) {
-      if (stableSecrets.some(name => !local[name]?.trim())) {
-        throw new SetupError('Copy the original .env.local with PERMIT_LINK_SECRET and MAIL_SECRET_KEY from the person who deployed this project. Rotating them breaks existing permit links and the saved Gmail password.');
-      }
-      const stored = production.filter(entry => entry.key.startsWith(fingerprintPrefix));
-      if (stored.length && !stored.some(entry => entry.key === fingerprint())) throw new SetupError('Production secrets fingerprint differs from .env.local. Use the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
-      if (!stored.length && !adoptSecrets) throw new SetupError('Production has no secrets fingerprint (set up by hand, or an earlier run was interrupted). Run npm run setup -- --adopt-secrets only if .env.local holds the original PERMIT_LINK_SECRET and MAIL_SECRET_KEY.');
-    }
     const save = (updates: Record<string, string>) => {
       original = saveEnv(path, original, updates);
       Object.assign(env, updates);
@@ -294,18 +283,21 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     }
     step = 'provision database and cron';
     await deps.provision(env);
-    const fingerprintKey = fingerprint();
-    env[fingerprintKey] = '1';
-    // The fingerprint goes up only after both secrets it describes, so it can never approve values production lacks.
-    const afterSecrets = runtimeVars.indexOf('MAIL_SECRET_KEY') + 1;
-    for (const name of [...runtimeVars.slice(0, afterSecrets), fingerprintKey, ...runtimeVars.slice(afterSecrets)]) {
+    for (const name of runtimeVars) {
+      // Rotating these breaks permit links and the saved Gmail password, and Vercel will not show
+      // the stored value to compare. So create them once and never overwrite them.
+      const stable = stableSecrets.some(secret => secret === name);
+      if (stable && production.some(entry => entry.key === name)) {
+        deps.log(`Kept the existing ${name} in Vercel production.`);
+        continue;
+      }
       const value = env[name];
       if (!value) continue;
       step = `push Vercel production variable ${name}`;
-      const readable = name.startsWith('NEXT_PUBLIC_') || name === fingerprintKey
+      const readable = name.startsWith('NEXT_PUBLIC_')
         || production.some(entry => entry.key === name && entry.type !== undefined && entry.type !== 'sensitive');
       const type = readable ? ['--type', 'config'] : ['--sensitive'];
-      await deps.vercel(['env', 'add', name, '--environment', 'production', '--force', '--yes', ...type], { stdin: value });
+      await deps.vercel(['env', 'add', name, '--environment', 'production', ...(stable ? [] : ['--force']), '--yes', ...type], { stdin: value });
     }
     step = 'deploy Vercel production';
     await deploy();
@@ -378,7 +370,7 @@ async function main() {
     },
     provision: env => withDatabase(env, client => provision(client, env)),
     log: console.log,
-  }, process.env, process.argv.includes('--adopt-secrets'));
+  }, process.env);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
