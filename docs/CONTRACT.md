@@ -72,7 +72,11 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 ## SQL functions (all state transitions live here)
 - `reserve_permit(guest fields, mode, quantity, unit_rate, amount, starts_at, ends_at, hold_until)`
   -> permit_id, order_id, replaced_session_ids[]. Voids live pending holds with the same plate AND
-  email first. Raises `capacity_full`.
+  email first. Under the settings row lock, before replacing holds, rejects an active permit
+  with `ends_at > now()` and exactly matching plate AND email (`already_has_parking`). The
+  guest is directed to add time from their permit on this phone or the confirmation email
+  link, or ask the front desk. Expired, cancelled and void permits do not block booking;
+  staff creation and extensions do not use this restriction. Raises `capacity_full`.
 - `reserve_guest_permit(..., phone)` validates the required guest fields and calls the shared reservation
   function. It stores the phone number in the same transaction. Staff can see it in permit details.
 - `reserve_extension(permit_id, quantity, mode, unit_rate, amount, previous_ends_at, new_ends_at,

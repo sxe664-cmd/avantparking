@@ -66,6 +66,86 @@ test('guest reservations require plate and make and accept missing room and colo
   const { rows: [withDetails] } = await db.pool.query("SELECT room, color FROM permits WHERE plate='ABC1235'");
   expect(withDetails).toEqual({ room: '204', color: 'White' });
 });
+test('active parking rejects the same plate and email without another order or occupied space', async () => {
+  const original = await reserve();
+  await session(original.order_id);
+  expect(await settle(original.order_id)).toBe('activated');
+  await expect(reserve()).rejects.toThrow('already_has_parking');
+  expect((await db.pool.query('SELECT count(*)::int n FROM permits')).rows[0].n).toBe(1);
+  expect((await db.pool.query('SELECT count(*)::int n FROM orders')).rows[0].n).toBe(1);
+  expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(1);
+});
+
+test('duplicate parking check allows ended permits and different identities', async () => {
+  for (const status of ['expired', 'cancelled', 'void']) {
+    const plate = status.toUpperCase();
+    const original = await reserve(plate);
+    await session(original.order_id);
+    await settle(original.order_id);
+    if (status === 'expired') {
+      await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1", [original.permit_id]);
+    } else {
+      await db.pool.query('UPDATE permits SET status=$2 WHERE id=$1', [original.permit_id, status]);
+    }
+    await expect(reserve(plate)).resolves.toBeDefined();
+  }
+  const active = await reserve('ACTIVE');
+  await session(active.order_id);
+  await settle(active.order_id);
+  await expect(reserve('OTHER')).resolves.toBeDefined();
+  await expect(reserve('ACTIVE', 'other@example.com')).resolves.toBeDefined();
+  await expect(reserve('ACTIVE', 'Guest@example.com')).resolves.toBeDefined();
+});
+
+test('a duplicate reservation waits for settlement to commit before checking active parking', async () => {
+  const original = await reserve();
+  const sid = await session(original.order_id);
+  const first = await db.pool.connect();
+  const second = await db.pool.connect();
+  let competing: Promise<string> | undefined;
+  try {
+    await first.query('BEGIN');
+    await first.query('SELECT settle_order($1,$2,$3,300)', [original.order_id, sid, 'pi_original']);
+    const { rows: [{ pid }] } = await second.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    let finished = false;
+    competing = reserve('ABC1', 'guest@example.com', second).then(
+      () => { finished = true; return 'reserved'; },
+      (error: Error) => { finished = true; return error.message; },
+    );
+    const deadline = Date.now() + 3000;
+    while (!finished) {
+      const { rows: [{ blocked }] } = await db.pool.query<{ blocked: boolean }>(
+        'SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked', [pid],
+      );
+      if (blocked || finished) break;
+      if (Date.now() > deadline) throw new Error('The duplicate reservation did not reach the database');
+      await delay(10);
+    }
+    await first.query('COMMIT');
+    expect(await competing).toBe('already_has_parking');
+    expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(1);
+  } finally {
+    await first.query('ROLLBACK');
+    await competing;
+    first.release();
+    second.release();
+  }
+});
+
+test('staff can create matching active permits without the guest booking restriction', async () => {
+  const original = await reserve();
+  await session(original.order_id);
+  await settle(original.order_id);
+  const staffId = '00000000-0000-0000-0000-000000000001';
+  await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
+  for (const source of ['manual', 'complimentary']) {
+    await expect(db.pool.query(`SELECT create_staff_permit('101','ABC1','Ford','Blue','guest@example.com',
+      'hourly',$1,60,300,now(),now()+interval '1 hour',$2,$3)`,
+    [source, source === 'manual' ? 300 : 0, staffId])).resolves.toBeDefined();
+  }
+  expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(3);
+});
+
 test('many separate connections cannot reserve beyond capacity', async () => {
   await db.pool.query('UPDATE settings SET capacity=3');
   const results = await Promise.allSettled(Array.from({length: 30}, (_, i) => reserve(`CAR${i}`)));

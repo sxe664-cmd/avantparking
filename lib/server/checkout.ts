@@ -13,11 +13,13 @@ import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
 type Reservation = { orderId: string; replacedSessionIds: string[] };
-const expectedReservationErrors: Record<string, string> = {
-  capacity_full: "Parking is full. Please contact the front desk.",
+// The only list of failure wording guests see. A code missing here shows a generic message.
+export const expectedReservationErrors: Record<string, string> = {
+  already_has_parking: "This car already has parking. Add time from your parking permit on this phone or the link in your confirmation email, or ask the front desk.",
+  capacity_full: "Parking is currently full. Please contact the front desk or try again later.",
   not_found: "Parking permit not found.",
-  not_extendable: "This parking permit can no longer be extended.",
-  stale_quote: "Your parking expiry changed. Refresh and try again.",
+  not_extendable: "This permit can no longer be extended. Refresh this page or register again.",
+  stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
 };
 
 function siteOrigin(): string {

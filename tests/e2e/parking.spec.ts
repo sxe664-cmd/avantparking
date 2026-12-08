@@ -323,3 +323,16 @@ test('text typed before the booking page finishes loading is kept', async ({ con
   await page.getByLabel('Vehicle make').fill('Toyota');
   await expect(plate).toHaveValue('EARLY1');
 });
+
+test('a second booking for a car that already has parking says why', async ({ page }) => {
+  await purchase(page, 'E2ETWICE');
+  await pay(page);
+  await page.goto('/');
+  await waitForHydration(page);
+  await page.getByLabel('License plate').fill('E2ETWICE');
+  await page.getByLabel('Vehicle make').fill('Toyota');
+  await page.getByLabel('Email address').fill('e2etwice@example.test');
+  await page.getByLabel('Phone number').fill('2025550123');
+  await page.getByRole('button', { name: /Continue to payment/ }).click();
+  await expect(page.getByText(/This car already has parking/)).toBeVisible();
+});

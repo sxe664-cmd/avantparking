@@ -4,7 +4,7 @@ import { rememberPermit } from "./remember-permit";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { registrationSchema, extensionSchema } from "@/lib/validation";
-import { startCheckout, startExtension, releaseHold, resumeCheckout, getPermitByToken } from "@/lib/server/checkout";
+import { startCheckout, startExtension, releaseHold, resumeCheckout, getPermitByToken, expectedReservationErrors } from "@/lib/server/checkout";
 import { getSettings } from "@/lib/server/settings";
 import { quote } from "@/lib/pricing";
 import { needsQuoteConfirmation, type CheckoutResult } from "@/components/guest/quote-confirmation";
@@ -12,12 +12,7 @@ import { AppError } from "@/lib/server/errors";
 import type { ActionResult } from "@/lib/types";
 
 function failure(error: unknown): ActionResult {
-  const messages: Record<string, string> = {
-    capacity_full: "Parking is currently full. Please contact the front desk or try again later.",
-    not_extendable: "This permit can no longer be extended. Refresh this page or register again.",
-    stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
-  };
-  return { ok: false, error: error instanceof AppError ? messages[error.code] ?? "We couldn’t complete that request. Please try again or contact the front desk." : "Parking payments are temporarily unavailable. Please try again or contact the front desk." };
+  return { ok: false, error: error instanceof AppError ? expectedReservationErrors[error.code] ?? "We couldn’t complete that request. Please try again or contact the front desk." : "Parking payments are temporarily unavailable. Please try again or contact the front desk." };
 }
 
 export async function registerAction(_previous: CheckoutResult, form: FormData): Promise<CheckoutResult> {

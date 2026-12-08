@@ -152,6 +152,21 @@ function markPaid(session: SyntheticSession) {
   session.payment_status = "paid";
 }
 
+it("refuses repeat guest payment with guidance to extend the existing permit", async () => {
+  const { session, token } = await open();
+  markPaid(session);
+  expect((await deliver(session)).status).toBe(200);
+  await expect(startCheckout(registration)).rejects.toMatchObject({
+    code: "already_has_parking",
+    message: "This car already has parking. Add time from your parking permit on this phone or the link in your confirmation email, or ask the front desk.",
+  });
+  expect(sessions.size).toBe(1);
+  expect((await db.pool.query('SELECT count(*)::int n FROM permits')).rows[0].n).toBe(1);
+  expect((await db.pool.query('SELECT count(*)::int n FROM orders')).rows[0].n).toBe(1);
+  expect((await db.pool.query('SELECT occupied_count() AS n')).rows[0].n).toBe(1);
+  await expect(startExtension(token, 60, "hourly")).resolves.toHaveProperty("url");
+});
+
 it("stores the normalized phone on the permit without exposing it on the guest permit link", async () => {
   const { token } = await open();
   const permit = await getPermitByToken(token);
