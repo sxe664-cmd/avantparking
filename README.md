@@ -116,6 +116,7 @@ A personal Gmail account can send up to [500 messages per day](https://support.g
 - Unauthenticated holds can temporarily fill capacity. There is no guest identity verification or hold-abuse protection.
 - Hold replacement can reveal a matching plate and email registration and invalidate its pending Checkout. See the test inventory.
 - On the one autumn night when clocks go back, staff cannot pick the second 1:00 to 2:00 hour for a manual extension. Pick 2:00 or later.
+- If Stripe is slow or unreachable right after a payment, a guest who books the same car again can be charged twice. Refund the extra payment from the staff dashboard.
 - Extensions charge current rates. Original orders retain their purchased rates.
 - Capacity counts authorized permits and holds, not physical vehicles. There is no gate or occupancy sensor integration.
 - SMTP has no provider deduplication guarantee. A crash after sending but before recording success can resend an email.
