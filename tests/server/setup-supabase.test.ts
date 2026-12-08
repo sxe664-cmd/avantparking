@@ -17,7 +17,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
   const previous = await mkdtemp(join(tmpdir(), 'parking-previous-migrations-'));
   const client = await db.pool.connect();
   try {
-    await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE ROLE anon; CREATE ROLE authenticated;');
+    await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
     await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !/000[678]_.*\.sql$/.test(file) });
     await applyMigrations(client, previous);
@@ -84,7 +84,6 @@ test('staff provisioning converges and a missing user gets exact dashboard instr
   const client = await db.pool.connect();
   const messages: string[] = [];
   try {
-    await client.query('CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email text);');
     const env = { STAFF_EMAIL: 'staff@example.com' };
     await expect(provision(client, env, message => messages.push(message))).rejects.toThrow('Authentication > Users > Add user');
     expect(messages).not.toContain('Database setup complete.');

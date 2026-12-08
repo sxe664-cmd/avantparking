@@ -62,7 +62,8 @@ const stripe = createServer(async (req, res) => {
       if (path.endsWith('/expire')) { if (session.status === 'complete') return json(res, { error: { message: 'Already paid' } }, 400); session.status = 'expired'; }
       return save(session);
     }
-    if (path === '/v1/refunds') { const form = new URLSearchParams(await body(req)); const refund = { id: `re_${randomUUID()}`, status: 'succeeded', amount: Number(form.get('amount')), payment_intent: form.get('payment_intent') }; refunds.set(refund.id, refund); return save(refund); }
+    if (path === '/v1/refunds' && req.method === 'GET') return json(res, { object: 'list', has_more: false, url: path, data: [...refunds.values()] });
+    if (path === '/v1/refunds') { const form = new URLSearchParams(await body(req)); const refund = { id: `re_${randomUUID()}`, status: 'succeeded', amount: Number(form.get('amount')), payment_intent: form.get('payment_intent'), metadata: { parking_refund_id: form.get('metadata[parking_refund_id]') } }; refunds.set(refund.id, refund); return save(refund); }
     if (path.startsWith('/v1/refunds/')) return json(res, refunds.get(path.split('/').at(-1)!));
     if (path.startsWith('/checkout/')) {
       const session = sessions.get(path.split('/')[2]); if (!session) return json(res, { error: 'Missing fake checkout' }, 404);

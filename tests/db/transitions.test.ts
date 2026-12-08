@@ -331,7 +331,7 @@ test('all tables have RLS, no policies, and transition functions are invokers wi
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(16);
+  expect(functions).toHaveLength(17);
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 
@@ -351,6 +351,8 @@ test('hourly migration records 90 minutes for existing and new paid desk extensi
   const migration = '0006_hourly_minutes.sql';
   const { pool, stop } = await startDatabase(migration);
   const staffId = '00000000-0000-0000-0000-000000000001';
+  // Before migration 0010 a staff row needed its sign-in user, as on Supabase.
+  await pool.query("INSERT INTO auth.users VALUES($1,'staff@example.com')", [staffId]);
   try {
     await pool.query("INSERT INTO staff(user_id,email) VALUES ($1,'staff@example.com')", [staffId]);
     const { rows: [{ id }] } = await pool.query(`

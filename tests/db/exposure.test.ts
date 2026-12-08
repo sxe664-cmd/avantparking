@@ -7,12 +7,6 @@ let db: Awaited<ReturnType<typeof startDatabase>>;
 
 beforeAll(async () => {
   db = await startDatabase('0001_init.sql');
-  await db.pool.query('CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email text)');
-  // Supabase grants both roles everything on each new object in public. Migrations must take it back.
-  await db.pool.query(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
-    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated;`);
   const client = await db.pool.connect();
   try { await applyMigrations(client); } finally { client.release(); }
 });

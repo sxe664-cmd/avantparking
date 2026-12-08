@@ -3,7 +3,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 
 const databaseTests = [
   "tests/db/**/*.test.ts",
-  "tests/server/{checkout,notifications,setup-supabase,staff}.test.ts",
+  "tests/server/{checkout,notifications,setup-supabase,staff,payment-invariants}.test.ts",
 ];
 
 export default defineConfig({

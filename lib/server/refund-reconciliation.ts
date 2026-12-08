@@ -1,0 +1,26 @@
+import "server-only";
+import { DB_QUERY_BUDGET_MS, query } from "../db";
+import { reconcileStripeRefund } from "./refunds";
+import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
+
+export async function runRecentRefundJob(deadline: number): Promise<void> {
+  const recordBudget = 2 * DB_QUERY_BUDGET_MS;
+  if (deadline - performance.now() < DB_QUERY_BUDGET_MS + STRIPE_REQUEST_TIMEOUT_MS + recordBudget) return;
+  const orders = await query("SELECT 1 FROM orders WHERE method='stripe' AND stripe_payment_intent_id IS NOT NULL LIMIT 1");
+  if (!orders.length || deadline - performance.now() < STRIPE_REQUEST_TIMEOUT_MS + recordBudget) return;
+  // shortcut: inspect the newest 100 refunds over seven days; add a durable cursor if volume exceeds this window.
+  const page = await getStripe().refunds.list({
+    created: { gte: Math.floor(Date.now() / 1_000) - 7 * 24 * 3_600 },
+    limit: 100,
+  });
+  const errors: unknown[] = [];
+  for (const refund of page.data) {
+    if (deadline - performance.now() < recordBudget) break;
+    try {
+      await reconcileStripeRefund(refund);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Recent Stripe refund reconciliation failed");
+}

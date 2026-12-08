@@ -1,4 +1,4 @@
-﻿import { once } from "node:events";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
 import { getPermitByToken, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { saveMailAccount } from "@/lib/server/mail-account";
+import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
 import { getSettings, updateSettings } from "@/lib/server/settings";
 import { cancelPermit, refundOrder } from "@/lib/server/staff";
 import { startDatabase } from "../db/harness";
@@ -31,6 +32,7 @@ type SyntheticRefund = { id: string; status: string; amount: number; payment_int
 const refundsByKey = new Map<string, SyntheticRefund>();
 let declineCreation = false;
 let declineExpiry = false;
+let declineRefundListing = false;
 let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
@@ -63,7 +65,7 @@ const fake = createServer(async (request, response) => {
   const match = /^\/v1\/checkout\/sessions\/([^/]+)(\/expire)?$/.exec(request.url ?? "");
   if (match) {
     const session = sessions.get(match[1]);
-    if (!session) return send(404, { error: { type: "invalid_request_error", message: "Unknown synthetic session" } });
+    if (!session) return send(404, { error: { type: "invalid_request_error", code: "resource_missing", message: "Unknown synthetic session" } });
     if (match[2]) {
       if (declineExpiry || session.status !== "open") return send(400, { error: { type: "invalid_request_error", message: "Session is not open" } });
       session.status = "expired";
@@ -91,7 +93,8 @@ const fake = createServer(async (request, response) => {
   }
   const url = new URL(request.url ?? "/", "http://localhost");
   if (url.pathname === "/v1/refunds" && request.method === "GET") {
-    const data = [...refundsByKey.values()].filter((refund) => refund.payment_intent === url.searchParams.get("payment_intent"));
+    if (declineRefundListing) return send(503, { error: { type: "api_error", message: "Refund listing unavailable" } });
+    const data = [...refundsByKey.values()].filter((refund) => (!url.searchParams.has("payment_intent") || refund.payment_intent === url.searchParams.get("payment_intent")));
     return send(200, { object: "list", data, has_more: false, url: url.pathname });
   }
   if (url.pathname.startsWith("/v1/refunds/") && request.method === "GET") {
@@ -135,6 +138,7 @@ beforeEach(async () => {
   smtp.messages.length = 0;
   declineCreation = false;
   declineExpiry = false;
+  declineRefundListing = false;
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
@@ -466,4 +470,155 @@ describe("synthetic checkout against embedded Postgres", () => {
     expect(after!.orders.find((order) => order.kind === "extension")).toMatchObject({ quantity: 75, unitRateCents: 475, amountCents: 594 });
     expect(after!.orders.find((order) => order.kind === "initial")?.amountCents).toBe(300);
   });
+});
+
+
+it("cron discovers a paid checkout without webhook or return", async () => {
+  const { session, token } = await open();
+  markPaid(session);
+  await db.pool.query("UPDATE orders SET created_at=now()-interval '3 minutes'");
+  await runScheduledJob();
+  expect(await getPermitByToken(token)).toMatchObject({ status: "active", orders: [{ status: "paid" }] });
+});
+
+it("cron closes expired and void open sessions and isolates a broken order", async () => {
+  const bad = await open("BAD1");
+  const expired = await open("EXPIRED1");
+  expired.session.status = "expired";
+  const cancelled = await open("CANCEL1");
+  await db.pool.query("SELECT void_order($1)", [cancelled.session.metadata.order_id]);
+  sessions.delete(bad.session.id);
+  await db.pool.query("UPDATE orders SET created_at=now()-interval '3 minutes'");
+  await runCron(new Request("http://localhost/api/cron", { method: "POST", headers: { authorization: `Bearer ${cronSecret}` } }));
+  expect(cancelled.session.status).toBe("expired");
+  expect(await getPermitByToken(expired.token)).toMatchObject({ orders: [{ status: "void" }] });
+  const { rows } = await db.pool.query("SELECT stripe_session_closed_at FROM orders WHERE id=ANY($1::uuid[])", [[expired.session.metadata.order_id, cancelled.session.metadata.order_id]]);
+  expect(rows).toHaveLength(2);
+  expect(rows.every(row => row.stripe_session_closed_at !== null)).toBe(true);
+});
+
+it("settles a paid replaced extension before allowing another payment", async () => {
+  const { token } = await paidOrder();
+  const before = await getPermitByToken(token);
+  const { url } = await startExtension(token, 60, "hourly");
+  const extension = [...sessions.values()].find(session => session.url === url)!;
+  markPaid(extension);
+  await expect(startExtension(token, 60, "hourly")).rejects.toMatchObject({ code: "already_extended" });
+  expect(sessions.size).toBe(2);
+  const after = await getPermitByToken(token);
+  expect(Date.parse(after!.endsAt)-Date.parse(before!.endsAt)).toBe(3_600_000);
+});
+
+it("ignores unrelated checkout webhooks but fails for an unknown local order", async () => {
+  const { session } = await open();
+  markPaid(session);
+  session.metadata.order_id = "";
+  expect((await deliver(session)).status).toBe(200);
+  session.metadata.order_id = "00000000-0000-4000-8000-000000000099";
+  expect((await deliver(session)).status).toBe(500);
+});
+
+it("records Dashboard refunds once across created updated failed and stale events", async () => {
+  const { session, token } = await paidOrder();
+  const refund = { id: "re_dashboard", amount: 100, payment_intent: session.payment_intent, metadata: {}, status: "pending" };
+  expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
+  expect((await deliver({ ...refund, status: "succeeded" }, { type: "refund.updated" })).status).toBe(200);
+  expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
+  const failed = { ...refund, id: "re_dashboard_failed", status: "failed" };
+  expect((await deliver(failed, { type: "refund.failed" })).status).toBe(200);
+  expect((await deliver(failed, { type: "refund.updated" })).status).toBe(200);
+  expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 100 }] });
+  const { rows } = await db.pool.query("SELECT amount_cents,status,reason,staff_id FROM refunds ORDER BY stripe_refund_id");
+  expect(rows).toEqual([
+    { amount_cents: 100, status: "succeeded", reason: "Refunded in Stripe", staff_id: null },
+    { amount_cents: 100, status: "failed", reason: "Refunded in Stripe", staff_id: null },
+  ]);
+  await expect(refundOrder(session.metadata.order_id, 201, "Too much", staffId)).rejects.toThrow();
+});
+
+
+it("cron refunds a cancelled paid checkout without webhook or return exactly once", async () => {
+  const { session, token } = await open();
+  const permit = await getPermitByToken(token);
+  await cancelPermit(permit!.id, "Cancelled at desk", staffId);
+  markPaid(session);
+  await db.pool.query("UPDATE orders SET created_at=now()-interval '3 minutes'");
+  await Promise.all([runScheduledJob(), runScheduledJob()]);
+  await runScheduledJob();
+  expect(refundCalls.length).toBeGreaterThan(0);
+  expect(new Set(refundCalls.map(call => call.key)).size).toBe(1);
+  expect(refundsByKey.size).toBe(1);
+  expect((await db.pool.query("SELECT count(*)::int AS n FROM refunds")).rows).toEqual([{ n: 1 }]);
+  expect(await getPermitByToken(token)).toMatchObject({ status: "cancelled", orders: [{ status: "refund_due", refundedCents: 300 }] });
+});
+
+it("concurrent Dashboard refund deliveries record one refund", async () => {
+  const { session, token } = await paidOrder();
+  const refund = { id: "re_dashboard_race", amount: 100, payment_intent: session.payment_intent, metadata: {}, status: "succeeded" };
+  const replies = await Promise.all([deliver(refund, { type: "refund.created" }), deliver(refund, { type: "refund.updated" })]);
+  expect(replies.map(reply => reply.status)).toEqual([200, 200]);
+  expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 100 }] });
+  expect((await db.pool.query("SELECT count(*)::int AS n FROM refunds")).rows).toEqual([{ n: 1 }]);
+});
+
+it("cron discovers Dashboard refunds without webhooks and ignores unrelated or in-flight app refunds", async () => {
+  const { session, token } = await paidOrder();
+  const { rows: [{ id }] } = await db.pool.query("SELECT request_refund($1,100,'In flight',$2) AS id", [session.metadata.order_id, staffId]);
+  refundsByKey.set("dashboard", { id: "re_dashboard_lost", amount: 100, payment_intent: session.payment_intent, metadata: { parking_refund_id: null }, status: "succeeded" });
+  refundsByKey.set("app", { id: "re_app_inflight", amount: 100, payment_intent: session.payment_intent, metadata: { parking_refund_id: id }, status: "succeeded" });
+  refundsByKey.set("other", { id: "re_other_account", amount: 900, payment_intent: "pi_other", metadata: { parking_refund_id: null }, status: "succeeded" });
+  refundsByKey.set("unknown-app", { id: "re_unknown_app", amount: 100, payment_intent: session.payment_intent, metadata: { parking_refund_id: "unknown" }, status: "succeeded" });
+  await Promise.all([runScheduledJob(), runScheduledJob()]);
+  await runScheduledJob();
+  expect(await getPermitByToken(token)).toMatchObject({ orders: [{ refundedCents: 200 }] });
+  expect((await db.pool.query("SELECT amount_cents,status,stripe_refund_id FROM refunds ORDER BY stripe_refund_id")).rows).toEqual([
+    { amount_cents: 100, status: "succeeded", stripe_refund_id: "re_app_inflight" },
+    { amount_cents: 100, status: "succeeded", stripe_refund_id: "re_dashboard_lost" },
+  ]);
+  expect(refundCalls).toEqual([]);
+  await expect(refundOrder(session.metadata.order_id, 101, "Too much", staffId)).rejects.toThrow();
+});
+
+it("a failed recent-refund scan does not prevent cron from settling paid checkouts", async () => {
+  await paidOrder();
+  const { session, token } = await open("SCANFAIL");
+  markPaid(session);
+  await db.pool.query("UPDATE orders SET created_at=now()-interval '3 minutes'");
+  declineRefundListing = true;
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const response = await runCron(new Request("http://localhost/api/cron", { method: "POST", headers: { authorization: `Bearer ${cronSecret}` } }));
+    expect(response.status).toBe(500);
+    expect(await getPermitByToken(token)).toMatchObject({ status: "active", orders: [{ status: "paid" }] });
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+it("defers unidentified legacy submissions instead of recording a duplicate Dashboard refund", async () => {
+  const { session } = await paidOrder();
+  const { rows: [{ id }] } = await db.pool.query("SELECT request_refund($1,100,'Legacy submission',NULL) AS id", [session.metadata.order_id]);
+  await db.pool.query("UPDATE refunds SET stripe_idempotency_key='legacy-key' WHERE id=$1", [id]);
+  refundsByKey.set("legacy", { id: "re_legacy", amount: 100, payment_intent: session.payment_intent, metadata: { parking_refund_id: null }, status: "succeeded" });
+  await runRecentRefundJob(performance.now() + 58_000);
+  expect((await db.pool.query("SELECT id,status,stripe_refund_id FROM refunds")).rows).toEqual([{ id, status: "pending", stripe_refund_id: null }]);
+  expect(refundCalls).toEqual([]);
+});
+
+
+it("stops asking about checkouts Stripe no longer knows, such as test ones after going live", async () => {
+  await startCheckout(registration);
+  sessions.clear();
+  const age = (interval: string) => db.pool.query(
+    "UPDATE orders SET created_at=now()-$1::interval, last_stripe_check_at=NULL", [interval]);
+  const tick = () => runCron(new Request("http://localhost/api/cron", { method: "POST", headers: { authorization: "Bearer " + cronSecret } }));
+  const closed = async () => (await db.pool.query("SELECT stripe_session_closed_at FROM orders")).rows[0].stripe_session_closed_at;
+
+  await age("10 minutes");
+  expect((await tick()).status).toBe(200);
+  expect(await closed()).toBeNull();
+
+  await age("4 days");
+  expect((await tick()).status).toBe(200);
+  expect(await closed()).not.toBeNull();
 });

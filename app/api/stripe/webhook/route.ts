@@ -24,9 +24,12 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (event.type === "checkout.session.completed") {
-      await settleCheckoutSession(event.data.object.id);
+      if (event.data.object.metadata?.order_id) await settleCheckoutSession(event.data.object.id);
     } else if (event.type === "checkout.session.expired") {
-      await query("SELECT void_order(id) FROM orders WHERE stripe_session_id=$1", [event.data.object.id]);
+      if (event.data.object.metadata?.order_id) {
+        await query("SELECT void_order(id) FROM orders WHERE stripe_session_id=$1", [event.data.object.id]);
+        await query("UPDATE orders SET stripe_session_closed_at=now() WHERE stripe_session_id=$1", [event.data.object.id]);
+      }
     } else if (event.type === "refund.created" || event.type === "refund.updated" || event.type === "refund.failed" || event.type === "charge.refund.updated") {
       await reconcileStripeRefund(event.data.object);
     }

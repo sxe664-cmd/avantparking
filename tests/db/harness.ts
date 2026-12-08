@@ -68,6 +68,15 @@ export async function startDatabase(beforeMigration?: string) {
       await database.initialise();
       await database.start();
     }
+    await pool.query(`
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY, email text);
+      CREATE ROLE anon NOLOGIN;
+      CREATE ROLE authenticated NOLOGIN;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated;
+    `);
     const migrations = join(process.cwd(), 'supabase', 'migrations');
     for (const file of (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()) {
       if (file === beforeMigration) break;

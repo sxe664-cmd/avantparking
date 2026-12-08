@@ -1,8 +1,10 @@
 import { expect, test, vi } from "vitest";
 import { DB_QUERY_BUDGET_MS, query } from "../../lib/db";
+import { runCheckoutJob } from "../../lib/server/checkout";
 import { sendPermitEmail } from "../../lib/server/email";
 import { runNotificationJob } from "../../lib/server/notifications";
 import { runRefundJob } from "../../lib/server/refunds";
+import { runRecentRefundJob } from "../../lib/server/refund-reconciliation";
 import { refundOrder } from "../../lib/server/staff";
 import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "../../lib/server/stripe";
 
@@ -120,4 +122,48 @@ test("returns the stored provider ID for a pending staff card refund", async () 
 
   expect(create).toHaveBeenCalledOnce();
   expect(refund).toMatchObject({ status: "pending", stripeRefundId: providerId });
+});
+
+
+test("cron defers checkout reconciliation when its database and Stripe budget cannot fit", async () => {
+  vi.mocked(query).mockClear();
+  vi.mocked(getStripe).mockClear();
+  await runCheckoutJob(performance.now());
+  expect(query).not.toHaveBeenCalled();
+  expect(getStripe).not.toHaveBeenCalled();
+});
+
+test("recent refund discovery defers Stripe requests when its full recording budget cannot fit", async () => {
+  vi.mocked(query).mockClear();
+  vi.mocked(getStripe).mockClear();
+  await runRecentRefundJob(performance.now() + STRIPE_REQUEST_TIMEOUT_MS + 2 * DB_QUERY_BUDGET_MS - 1);
+  expect(query).not.toHaveBeenCalled();
+  expect(getStripe).not.toHaveBeenCalled();
+});
+
+test("recent refund discovery stops before recording exceeds the deadline and continues past a broken refund", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const deadline = 58_000;
+  const remote = { id: "re_recent", amount: 100, payment_intent: "pi_local", metadata: {}, status: "succeeded" };
+  const list = vi.fn().mockResolvedValue({ data: [remote, { ...remote, id: "re_next" }, { ...remote, id: "re_deferred" }] });
+  vi.mocked(getStripe).mockReturnValue({ refunds: { list } } as unknown as ReturnType<typeof getStripe>);
+  const recorded: unknown[][] = [];
+  vi.mocked(query).mockImplementation(async (sql, params) => {
+    if (sql.includes("SELECT 1 FROM orders")) return [{}];
+    if (sql.includes("SELECT r.id")) {
+      if (params?.[0] === "re_recent") throw new Error("Broken refund");
+      return [];
+    }
+    recorded.push(params ?? []);
+    clock.mockReturnValue(deadline - 2 * DB_QUERY_BUDGET_MS + 1);
+    return [];
+  });
+  try {
+    await expect(runRecentRefundJob(deadline)).rejects.toThrow("Recent Stripe refund reconciliation failed");
+    expect(recorded).toEqual([["pi_local", "re_next", 100, "succeeded"]]);
+    expect(list).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledWith({ created: { gte: expect.any(Number) }, limit: 100 });
+  } finally {
+    clock.mockRestore();
+  }
 });

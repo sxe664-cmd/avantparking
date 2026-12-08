@@ -114,5 +114,16 @@ export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void
       AND r.amount_cents=$3 AND o.stripe_payment_intent_id=$4
     ) ORDER BY (r.stripe_refund_id IS NOT NULL) DESC LIMIT 1
   `, [refund.id, refund.metadata?.parking_refund_id ?? null, refund.amount, paymentIntentId]);
-  if (local) await recordStripeRefund(local.id, refund);
+  if (local) {
+    await recordStripeRefund(local.id, refund);
+  } else if (paymentIntentId && !refund.metadata?.parking_refund_id) {
+    const status: RefundStatus = refund.status === "succeeded" ? "succeeded"
+      : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
+    // Legacy submissions have no metadata; recovery must identify them before importing Dashboard refunds.
+    await query(`SELECT record_external_refund($1,$2,$3,$4) WHERE NOT EXISTS (
+      SELECT 1 FROM refunds r JOIN orders o ON o.id=r.order_id
+      WHERE o.stripe_payment_intent_id=$1 AND r.status='pending'
+        AND r.stripe_refund_id IS NULL AND r.stripe_idempotency_key IS NOT NULL
+    )`, [paymentIntentId, refund.id, refund.amount, status]);
+  }
 }
