@@ -24,9 +24,7 @@ export async function signIn(_previous: { email: string; error: string }, form: 
       ? "That email and password did not match."
       : error.code === "email_not_confirmed"
         ? "Confirm your email before signing in."
-        : error.status === 429
-          ? "Too many sign-in attempts. Wait a moment and try again."
-          : "Sign-in is temporarily unavailable. Try again shortly.";
+        : "Sign-in is temporarily unavailable. Try again shortly.";
     return { email, error: message };
   }
   redirect("/staff");

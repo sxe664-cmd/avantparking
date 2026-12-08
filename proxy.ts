@@ -1,31 +1,27 @@
-import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { supabaseKey, supabaseUrl } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/client";
 
 export async function proxy(request: NextRequest) {
   const isLogin = request.nextUrl.pathname.replace(/\/$/, "") === "/staff/login";
   const loginUrl = new URL("/staff/login", request.url);
   const redirectStatus = request.method === "GET" || request.method === "HEAD" ? 307 : 303;
-  if (!supabaseUrl || !supabaseKey) {
+  let response = NextResponse.next({ request });
+  const auth = createSupabaseServerClient({
+    getAll: () => request.cookies.getAll(),
+    setAll: (updates, headers) => {
+      for (const { name, value } of updates) request.cookies.set(name, value);
+      const next = NextResponse.next({ request });
+      for (const cookie of response.cookies.getAll()) next.cookies.set(cookie);
+      for (const { name, value, options } of updates) next.cookies.set(name, value, options);
+      for (const [key, value] of Object.entries(headers)) next.headers.set(key, value);
+      response = next;
+    },
+  });
+  if (!auth) {
     const response = isLogin ? NextResponse.next() : NextResponse.redirect(loginUrl, redirectStatus);
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
-
-  let response = NextResponse.next({ request });
-  const auth = createServerClient(supabaseUrl, supabaseKey, {
-    cookies: {
-      getAll: () => request.cookies.getAll(),
-      setAll: (updates, headers) => {
-        for (const { name, value } of updates) request.cookies.set(name, value);
-        const next = NextResponse.next({ request });
-        for (const cookie of response.cookies.getAll()) next.cookies.set(cookie);
-        for (const { name, value, options } of updates) next.cookies.set(name, value, options);
-        for (const [key, value] of Object.entries(headers)) next.headers.set(key, value);
-        response = next;
-      },
-    },
-  });
   let signedOut = false;
   try {
     const { data, error } = await auth.auth.getClaims();
