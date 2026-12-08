@@ -19,7 +19,7 @@ Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) an
 
 ### 1. Create the accounts
 
-- **Supabase**: create a project with a database password made of letters and numbers only (symbols break the connection addresses below). Under **Authentication > Users > Add user > Create new user**, create your staff login with **Auto Confirm User** on. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
+- **Supabase**: create a project with a database password made of letters and numbers only (symbols break the connection addresses below). Under **Authentication > Users > Add user > Create new user**, create your staff login with **Auto Confirm User** on (the app cannot sign in an unconfirmed user). Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
 - **Stripe**: use an account that takes payments for parking only (other online payments on it would make the app's webhook fail), set its business name and logo (guests see them at checkout), and copy a test secret key (`sk_test_...`).
 - **Vercel**: create an account. Business use needs a paid plan.
 - **Gmail**: use a dedicated sending account, enable 2-Step Verification, and create an [app password](https://support.google.com/accounts/answer/185833?hl=en).
@@ -115,6 +115,7 @@ A personal Gmail account can send up to [500 messages per day](https://support.g
 
 - Unauthenticated holds can temporarily fill capacity. There is no guest identity verification or hold-abuse protection.
 - Hold replacement can reveal a matching plate and email registration and invalidate its pending Checkout. See the test inventory.
+- On the one autumn night when clocks go back, staff cannot pick the second 1:00 to 2:00 hour for a manual extension. Pick 2:00 or later.
 - Extensions charge current rates. Original orders retain their purchased rates.
 - Capacity counts authorized permits and holds, not physical vehicles. There is no gate or occupancy sensor integration.
 - SMTP has no provider deduplication guarantee. A crash after sending but before recording success can resend an email.
