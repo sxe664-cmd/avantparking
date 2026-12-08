@@ -95,6 +95,15 @@ test('staff email settings keep credentials private and send a test email', asyn
   await capture(page, 'settings-email');
 });
 
+// Separate from the purchase journey: next dev compiling a new route can reload an open page.
+test('policy pages load with their titles', async ({ request }) => {
+  for (const [path, title] of [['/terms', 'Parking Terms'], ['/privacy', 'Privacy Policy'], ['/refunds', 'Refund Policy']]) {
+    const response = await request.get(path);
+    await expect(response).toBeOK();
+    expect(await response.text()).toContain(`<title>${title}</title>`);
+  }
+});
+
 test('purchase hourly, confirmation link, extension, overnight and responsive guest evidence',async({page})=>{
   await page.setViewportSize(sizes[0]);
   await page.goto('/');
@@ -111,6 +120,20 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   expect((await plate.boundingBox())?.y).toBe((await make.boundingBox())?.y);
   expect((await color.boundingBox())?.y).toBe((await room.boundingBox())?.y);
   await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
+  const policyNotice = page.getByText('By continuing, you agree to the Terms, Privacy Policy and Refund Policy.', { exact: true });
+  const policyFooter = page.getByRole('navigation', { name: 'Parking policies' });
+  const policies = [
+    { href: '/terms', label: 'Terms', title: 'Parking Terms' },
+    { href: '/privacy', label: 'Privacy Policy', title: 'Privacy Policy' },
+    { href: '/refunds', label: 'Refund Policy', title: 'Refund Policy' },
+  ];
+  await expect(policyNotice).toBeVisible();
+  for (const { href, label } of policies) {
+    await expect(policyFooter.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', href);
+    const link = policyNotice.getByRole('link', { name: label, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+  }
   const dial = page.getByRole('slider', { name: 'Parking duration' });
   await dial.scrollIntoViewIfNeeded();
   const box = (await dial.boundingBox())!;
@@ -146,6 +169,13 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
   expect(email.text).not.toMatch(/^Room:/m);
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
+  await expect(policyNotice).toBeVisible();
+  for (const { href, label } of policies) {
+    await expect(policyFooter.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', href);
+    const link = policyNotice.getByRole('link', { name: label, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+  }
   const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
   await dial.press('ArrowRight');
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');

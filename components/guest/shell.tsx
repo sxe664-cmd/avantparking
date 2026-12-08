@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import avantStayLogo from "./avantstay-logo.png";
+import { GuestLegalNav } from "./legal-links";
 
 export function GuestShell({ children }: { children: ReactNode }) {
   return <div className="min-h-dvh bg-background">
@@ -14,7 +15,10 @@ export function GuestShell({ children }: { children: ReactNode }) {
       </div>
     </header>
     <main className="mx-auto max-w-xl px-5 py-8 sm:py-12">{children}</main>
-    <footer className="mx-auto max-w-xl px-5 pb-8 text-center text-xs leading-5 text-muted-foreground">Need a hand? Your front desk can help with parking.</footer>
+    <footer className="mx-auto max-w-xl px-5 pb-8 text-center text-sm leading-5 text-muted-foreground">
+      <p>Need a hand? Your front desk can help with parking.</p>
+      <GuestLegalNav />
+    </footer>
   </div>;
 }
 

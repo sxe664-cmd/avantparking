@@ -67,10 +67,9 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 
 ## Go live
 
-Fix or accept these first. None of them is handled by the app yet:
+Review these before going live.
 
-- Anyone can fill the lot with unpaid holds. There is no rate limit or bot check.
-- There are no privacy, terms or refund policy pages.
+- Have the wording in the parking [Terms](app/(guest)/terms/page.tsx), [Privacy Policy](app/(guest)/privacy/page.tsx) and [Refund Policy](app/(guest)/refunds/page.tsx) reviewed before launch.
 - There are no error alerts. Failures only appear in Vercel logs.
 - Check that your Supabase plan includes backups.
 

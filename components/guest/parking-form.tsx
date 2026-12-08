@@ -7,6 +7,7 @@ import { HOURLY_MIN_MINUTES, quote } from "@/lib/pricing";
 import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
 import { DurationDial } from "./duration-dial";
+import { PaymentPolicyNotice } from "./legal-links";
 import type { CheckoutResult } from "./quote-confirmation";
 import { extendAction, registerAction } from "@/app/(guest)/actions";
 
@@ -134,5 +135,6 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
     {!state.ok && <p role="alert" className="rounded-lg border border-destructive/20 bg-red-50 p-4 text-sm leading-6 text-destructive">{state.error}</p>}
     {expired && <p role="alert" className="text-sm text-destructive">Your permit has expired. Please register again for parking.</p>}
     <Button type="submit" className="h-13 w-full bg-[#02254a] text-base hover:bg-[#02254a]/90" disabled={pending || !preview || Boolean(expired)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
+    <PaymentPolicyNotice />
   </form>;
 }
