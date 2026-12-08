@@ -44,7 +44,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 ## Rules and what enforces them
 
-Based on payment review findings and corrections in commits `e1df7de`, `f19fe2f`, and `b11b7a0`. References below exist; listing a check does not claim it was run.
+Based on payment review findings and corrections in commits `e1df7de`, `f19fe2f`, and `b11b7a0`. References below exist; listing a check does not claim it was run. `npm run check` runs the lint rules and tests locally and in `.github/workflows/check.yml`.
 
 | Rule | Enforcing check or gap |
 | --- | --- |
@@ -53,8 +53,10 @@ Based on payment review findings and corrections in commits `e1df7de`, `f19fe2f`
 | A migration that adds a table, view, sequence or function takes back Supabase's default grants to `anon` and `authenticated`, and enables row level security on tables. | `tests/db/exposure.test.ts` |
 | E2e must own its local stack and reject occupied ports rather than drive another app. | `tests/e2e/local-stack.check.ts` asserts occupied IPv4/IPv6 ports are rejected without stopping existing listeners; `playwright.config.ts` sets `reuseExistingServer: false` and uses the shared stack URL. |
 | Show plain-English validation and status labels, never raw schema errors or internal `void`. | `tests/unit/validation.test.ts`: `covers empty and garbage input for %s` rejects raw schema wording. `tests/e2e/parking.spec.ts`: `staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue` asserts `Not paid` in the filter, row, and detail dialog. |
-| Guest failure wording lives only in `expectedReservationErrors` in `lib/server/checkout.ts`. A new database refusal gets a message there. | `tests/e2e/parking.spec.ts`: `a second booking for a car that already has parking says why` covers that one code. Other codes: **NOT ENFORCED**. |
+| Guest failure wording lives only in `expectedReservationErrors` in `lib/server/checkout.ts`. | Lint in `eslint.config.mjs` rejects a written-out `AppError` message in that file. Database refusals without an entry: **NOT ENFORCED**. |
 | A rule about who may hold a permit is enforced where permits activate (`settle_order`), not only where booking starts. | `tests/db/transitions.test.ts` duplicate settlement cases. Other future rules: **NOT ENFORCED**. |
-| The test database lacks what Supabase adds (`auth.users`, default grants). Behaviour that depends on them is tested with them created first. | `tests/db/exposure.test.ts` creates both. Other database tests do not: **NOT ENFORCED** there. |
-| Render staff pages per request; the open dashboard must show new data by itself. | `tests/e2e/parking.spec.ts`: `the open dashboard shows new cars and time left by itself and keeps what staff type` (fails if a refresh returns stale data). The normal run uses the dev server. `app/staff/(app)/layout.tsx` exports `dynamic = "force-dynamic"`. |
+| Open screens update by themselves without refreshing the page. | Lint rejects `.refresh()`. `tests/e2e/parking.spec.ts`: the open-dashboard journeys. `app/staff/(app)/layout.tsx` exports `dynamic = "force-dynamic"`. |
+| Time shown on screen follows the server clock. | Lint rejects `new Date()` and `Date.now()` in `components/`. |
+| One Supabase client, in `lib/supabase/client.ts`. | Lint rejects other `@supabase` imports. `tests/server/supabase-fetch.test.ts`. |
+| A payment's outcome never depends on one webhook or on the guest coming back. | `tests/server/payment-invariants.test.ts` |
 | Let pending DB operations finish before reset/teardown and allow DB tests time under load. | `tests/db/transitions.test.ts` drains `previousTest` before reset/teardown and uses `finishTogether`; `vitest.config.ts` gives the database project 30-second test and 120-second hook timeouts. Load-flakiness regression check: **NOT ENFORCED**. |

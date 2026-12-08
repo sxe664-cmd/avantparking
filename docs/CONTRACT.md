@@ -49,11 +49,11 @@
 - `orders` (checkout intents and payment history): id, permit_id, kind `initial|extension`,
   method `stripe|offline`, quantity (minutes for hourly, nights for overnight), mode, unit_rate_cents, amount_cents, previous_ends_at,
   new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
-  stripe_payment_intent_id, paid_at, created_at.
+  stripe_payment_intent_id, paid_at, created_at, last_stripe_check_at, stripe_session_closed_at.
   Migration `0006_hourly_minutes.sql` multiplies existing hourly quantities by 60 and preserves
   their dates, rates, and amounts.
 - `refunds`: id, order_id, amount_cents >0, status `pending|succeeded|failed`, stripe_refund_id
-  unique, reason, staff_id (null = automatic), created_at, and stripe_idempotency_key for
+  unique, reason, staff_id (null = automatic or Stripe Dashboard), created_at, and stripe_idempotency_key for
   automatic requests interrupted before the refund reconciliation migration.
 - `audit_events`: id, permit_id, actor (staff uuid text | 'system' | 'guest'), action,
   details jsonb, created_at. Every cancel, refund, manual/complimentary create, staff
@@ -131,16 +131,19 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   and metadata carry order_id. Line item description includes the exact "valid until" local time.
 - One function `settleCheckoutSession(sessionId)` retrieves the session from Stripe, requires
   `payment_status === 'paid'`, calls `settle_order`; on `refund_due` issues the Stripe refund with
-  idempotency key `auto-refund:{refund_id}` for new reservations. Used by the webhook and by
+  idempotency key `auto-refund:{refund_id}` for new reservations. Used by the reconciliation cron, webhook and by
   the return page, which first verifies the permit token and checks that the stored session
   belongs to one of the permit’s orders.
-- If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling it. Refuse the new checkout with `already_has_parking` only when the old permit is active and unexpired; otherwise return `checkout_replaced` and reconcile any refund.
+- If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling it. Refuse the new checkout with `already_has_parking` for initial bookings or `already_extended` for extensions only when the old permit is active and unexpired; otherwise return `checkout_replaced` and reconcile any refund.
 - Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
   `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
-  `refund.failed`, and `charge.refund.updated` (reconcile the local staff or automatic refund).
-  Non-2xx on processing errors.
-- Issue refunds only through the app staff dashboard. Stripe Dashboard refunds are not tracked by the app.
+  `refund.failed`, and `charge.refund.updated` (reconcile staff, automatic, or Stripe Dashboard refunds).
+  Checkout events without metadata.order_id are ignored with 200. Non-2xx on processing errors for our sessions.
+- Stripe Dashboard refunds are recorded against the payment intent with reason `Refunded in Stripe` and no staff ID. Provider ID deduplicates created/updated/failed events; existing refund terminal-state rules apply. These failures do not count toward automatic-refund retry limits.
+- Cron independently lists the newest 100 Stripe refunds created in the last seven days and records them through the webhook reconciliation path, within its shared deadline. Scan failures do not block other jobs or other refunds. Unknown payment intents and unmatched app refund metadata are ignored; metadata links in-flight app refunds to their reserved row. Unidentified legacy submissions defer external imports until recovery resolves them. More than 100 account refunds in this window, or an outage longer than seven days, requires manual reconciliation (a durable cursor is needed at higher volume).
 - Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".
+
+- Every minute cron reconciles at most ten pending or void Stripe checkouts older than two minutes, oldest checked first, claiming checks atomically. Paid complete sessions use the existing settlement and automatic refund path; expired sessions are voided and marked closed. Open void sessions are expired. Failed checks remain eligible for retry and do not block other orders. Jobs share a monotonic deadline and defer work when the remaining request/database budget is insufficient.
 
 ## Notifications
 `/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Gmail SMTP with
@@ -174,7 +177,7 @@ refreshes the session and redirects.
 - `settings.ts`: getSettings(), updateSettings(input, staffId)
 - `checkout.ts`: startCheckout(registrationInput) -> {url, token}; startExtension(token, quantity, mode) -> {url};
   getPermitByToken(token) -> GuestPermit|null; settleCheckoutSession(sessionId); releaseHold(token);
-  resumeCheckout(token) -> {url}
+  resumeCheckout(token) -> {url}; runCheckoutJob(deadline) reconciles unsettled Stripe sessions
 - `staff.ts`: getDashboard() -> {activeCount, capacity, available, expiringSoon, revenueTodayCents,
   held}; listPermits({q, status}); getPermitDetail(id) (orders, refunds, audit, notifications);
   createStaffPermit(input, staffId); updateVehicle(id, input, staffId);
@@ -193,7 +196,9 @@ refreshes the session and redirects.
 - The default permit filter is `now` ("Parked now"): active permits with `ends_at > now() - 24 hours`. An ended permit is hidden if the same plate has an active, unended permit.
 - `now` and `active` sort by end time ascending; other filters sort newest first. An unfiltered search covers all statuses; an explicitly chosen status is respected.
 - The permits table shares one browser timer anchored to the dashboard server timestamp. Active rows show time left, amber within the reminder window, or red elapsed overstay time. Other statuses have no countdown.
-- The dashboard refreshes every 30 seconds while visible and online, and immediately on visibility or connectivity recovery. Stable client component keys preserve search and dialog edits. The update timestamp uses the property timezone. Staff errors retry every 30 seconds while online and retain manual retry.
+- The dashboard reads `GET /staff/dashboard-data` (staff only, same view as the page) every 30 seconds while visible and online, and at once on visibility or connectivity recovery. It never refreshes the page. A failed read keeps the list and says it is old. Open dialogs keep what was typed. The staff error page retries once that read succeeds.
+- A guest permit page reads `GET /p/{token}/status`, which returns only a fingerprint of what the page shows, and reloads once when it changes. With `session_id` it also confirms that permit's own unconfirmed checkout.
+- Supabase answers 408, 429 and 5xx count as network failures, so they never end a staff session.
 
 ## Ownership
 - C (data/payments): `supabase/`, `lib/server/` (except auth.ts), `lib/db.ts`, `lib/token.ts`,

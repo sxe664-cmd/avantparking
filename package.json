@@ -12,6 +12,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run lint && npm test",
     "test": "vitest run",
     "e2e": "playwright test",
     "local-stack": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts"
