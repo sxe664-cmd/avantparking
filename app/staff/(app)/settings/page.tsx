@@ -10,23 +10,25 @@ import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
 import { AppError } from "@/lib/server/errors";
 import { getMailAccount } from "@/lib/server/mail-account";
-import type { MailAccount } from "@/lib/types";
 import styles from "../../staff.module.css";
 
 export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr] = await Promise.all([getSettings(), getGuestQrCode()]);
-  let mailAccount: MailAccount | null = null;
-  let mailLoadError: string | undefined;
-  try {
-    mailAccount = await getMailAccount();
-  } catch (error) {
-    mailLoadError = error instanceof AppError
-      ? `Email settings could not be loaded. ${error.message}`
-      : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.";
-  }
+  const [settings, qr, { mailAccount, mailLoadError }] = await Promise.all([
+    getSettings(),
+    getGuestQrCode(),
+    getMailAccount().then(
+      (mailAccount) => ({ mailAccount, mailLoadError: undefined }),
+      (error: unknown) => ({
+        mailAccount: null,
+        mailLoadError: error instanceof AppError
+          ? `Email settings could not be loaded. ${error.message}`
+          : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.",
+      }),
+    ),
+  ]);
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
   return (
