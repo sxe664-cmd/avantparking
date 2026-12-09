@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import { startDatabase } from '../tests/db/harness';
-import { assertPortsAvailable, ports, urls } from '../tests/e2e/local-stack';
+import { assertPortsAvailable, fakeMail, ports, urls } from '../tests/e2e/local-stack';
 
 await assertPortsAvailable(Object.values(ports));
 const site = urls.app;
@@ -92,14 +92,14 @@ const smtp = new SMTPServer({
   secure: false,
   disabledCommands: ['STARTTLS'],
   onAuth(auth, _session, callback) {
-    if (auth.username !== 'parking.sender@gmail.com' || auth.password !== 'abcdefghijklmnop') {
+    if (auth.username !== fakeMail.login || auth.password !== fakeMail.key) {
       return callback(new Error('Invalid fake SMTP credentials'));
     }
     callback(null, { user: auth.username });
   },
   onData(stream, session, callback) {
-    void simpleParser(stream).then(async message => {
-      emails.push({ subject: message.subject, text: message.text,
+    void simpleParser(stream, { skipImageLinks: true }).then(async message => {
+      emails.push({ subject: message.subject, text: message.text, html: message.html || '',
         to: session.envelope.rcptTo.map(recipient => recipient.address),
         idempotencyKey: message.messageId, id: randomUUID() });
       await writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2));

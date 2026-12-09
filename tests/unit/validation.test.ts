@@ -9,6 +9,8 @@ it.each([undefined, "", "call me", "12345"])("rejects an invalid guest phone num
   expect(result.error?.flatten().fieldErrors.phone).toEqual([expect.stringMatching(/phone number/i)]);
 });
 
+// Brevo SMTP keys are long. The exact text does not matter here.
+const longKey = "k".repeat(100);
 const registrationFields = {
   room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
@@ -32,7 +34,7 @@ const schemaCases = [
   ["refund", refundSchema, { amountCents: 100, reason: "Duplicate" }],
   ["settings", settingsSchema, settings],
   ["mail account", mailAccountSchema, {
-    address: "parking@example.com", senderName: "Parking", appPassword: "abcd efgh ijkl mnop",
+    login: "smtp-login", address: "parking@example.com", senderName: "Parking", smtpKey: longKey,
   }],
 ] as const;
 
@@ -76,16 +78,16 @@ describe("plain-English validation feedback", () => {
 });
 
 describe("mail account validation", () => {
-  const account = { address: "parking@example.com", senderName: "Parking" };
-  it("accepts a grouped app password and treats a blank password as omitted", () => {
-    expect(mailAccountSchema.parse({ ...account, appPassword: "abcd efgh ijkl mnop" }).appPassword)
-      .toBe("abcdefghijklmnop");
-    expect(mailAccountSchema.parse({ ...account, appPassword: " " }).appPassword).toBeUndefined();
-    expect(mailAccountSchema.parse(account).appPassword).toBeUndefined();
+  const account = { login: "smtp-login", address: "parking@example.com", senderName: "Parking" };
+  it("accepts a long Brevo SMTP key and treats a blank password as omitted", () => {
+    expect(mailAccountSchema.parse({ ...account, smtpKey: longKey }).smtpKey)
+      .toBe(longKey);
+    expect(mailAccountSchema.parse({ ...account, smtpKey: " " }).smtpKey).toBeUndefined();
+    expect(mailAccountSchema.parse(account).smtpKey).toBeUndefined();
   });
   it.each([
     { address: "not an email" }, { senderName: "Parking\nBcc: another@example.com" }, { senderName: "\rParking" },
-    { senderName: "x".repeat(81) }, { appPassword: "abcdefghijklmno1" }, { appPassword: "abcdefghijklmnop\n" },
+    { senderName: "x".repeat(81) }, { smtpKey: "x".repeat(1025) }, { smtpKey: "invalid key" }, { login: "invalid login" },
   ])("rejects invalid mail account fields %j", (change) => {
     expect(mailAccountSchema.safeParse({ ...account, ...change }).success).toBe(false);
   });

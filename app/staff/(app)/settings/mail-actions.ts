@@ -10,9 +10,10 @@ import { mailAccountSchema } from "@/lib/validation";
 export async function saveEmailAccount(form: FormData): Promise<ActionResult<MailAccount>> {
   const { userId } = await requireStaff();
   const parsed = mailAccountSchema.safeParse({
+    login: form.get("login"),
     address: form.get("address"),
     senderName: form.get("senderName"),
-    appPassword: form.get("appPassword") || undefined,
+    smtpKey: form.get("smtpKey") ?? undefined,
   });
   if (!parsed.success) {
     return { ok: false, error: "Check the highlighted fields and try again.", fieldErrors: parsed.error.flatten().fieldErrors };
@@ -20,7 +21,7 @@ export async function saveEmailAccount(form: FormData): Promise<ActionResult<Mai
   try {
     const account = await saveMailAccount(parsed.data, userId);
     revalidatePath("/staff/settings");
-    return { ok: true, data: { address: account.address, senderName: account.senderName, hasPassword: account.hasPassword } };
+    return { ok: true, data: { login: account.login, address: account.address, senderName: account.senderName, hasPassword: account.hasPassword } };
   } catch (error) {
     return { ok: false, error: error instanceof AppError ? error.message : "Email settings could not be saved. Try again." };
   }
@@ -30,7 +31,7 @@ export async function sendStaffTestEmail(): Promise<ActionResult> {
   const { email } = await requireStaff();
   try {
     const account = await getMailAccount();
-    if (!account?.hasPassword) return { ok: false, error: "Save your Gmail account and app password before sending a test email." };
+    if (!account?.hasPassword) return { ok: false, error: "Save your Brevo SMTP settings before sending a test email." };
     await sendTestEmail(email);
     return { ok: true };
   } catch (error) {

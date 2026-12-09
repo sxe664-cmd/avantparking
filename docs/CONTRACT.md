@@ -6,7 +6,7 @@
   parameterized SQL. No ORM. No supabase-js data access. Queries must work through Supabase's
   transaction pooler (no named prepared statements, no session state).
 - Supabase: Postgres, Auth (staff only, `@supabase/ssr`), pg_cron + pg_net.
-- Stripe hosted Checkout (cards only), Gmail SMTP through `nodemailer`, `qrcode`, `zod`, `date-fns-tz`.
+- Stripe hosted Checkout (cards only), Brevo SMTP through `nodemailer`, `qrcode`, `zod`, `date-fns-tz`.
 - RLS enabled on every table with no policies. `anon`/`authenticated` get nothing; all data goes
   through the server. Function EXECUTE revoked from `public`.
 
@@ -35,9 +35,9 @@
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
   notify_expired bool. Seeded with sensible defaults.
-- `mail_account` (single row id=1): address, sender_name, password_ciphertext, updated_by, updated_at.
-  The Gmail app password is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
-  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the password.
+- `mail_account` (single row id=1): login, address, sender_name, password_ciphertext, updated_by, updated_at.
+  The Brevo SMTP key is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
+  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the key. Migration `0013_brevo_sender.sql` clears the old sending account; staff must save Brevo credentials again.
 - `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here. The row survives Auth user deletion to preserve permit and refund history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
   staff creates and corrections require 2–8 letters or numbers after uppercasing and removing
@@ -146,7 +146,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
 - Every minute cron reconciles at most ten pending or void Stripe checkouts older than two minutes, oldest checked first, claiming checks atomically. Paid complete sessions use the existing settlement and automatic refund path; expired sessions are voided and marked closed. Open void sessions are expired. Failed checks remain eligible for retry and do not block other orders. Jobs share a monotonic deadline and defer work when the remaining request/database budget is insufficient.
 
 ## Notifications
-`/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Gmail SMTP with
+`/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Brevo SMTP with
 a stable Message-ID derived from dedupe_key, then finish. SMTP has no provider deduplication guarantee.
 A crash after acceptance but before recording success can resend the email. The database still keeps one notification event.
 The job also runs best-effort after a settlement. Skip (mark
@@ -156,14 +156,14 @@ or has already expired.
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
-CRON_SECRET. `MAIL_SECRET_KEY` must have at least 32 characters. Gmail credentials are saved through staff Settings.
+CRON_SECRET. `MAIL_SECRET_KEY` must have at least 32 characters. Brevo credentials are saved through staff Settings.
 `STRIPE_SECRET_KEY` accepts `sk_test_`, `rk_test_`, `sk_live_` and `rk_live_` keys. For a restricted key, grant
 **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds**
 (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID
 from Checkout when calling the Refunds API. Webhook signature verification uses
 `STRIPE_WEBHOOK_SECRET` locally.
 Test only: STRIPE_API_BASE (honoured only for `sk_test_` and `rk_test_` keys; any non-empty value with a live key is a configuration error), SMTP_HOST, SMTP_PORT.
-SMTP overrides work only for loopback hosts. Otherwise delivery uses `smtp.gmail.com:465` with TLS.
+SMTP overrides work only for loopback hosts. Otherwise delivery uses `smtp-relay.brevo.com:465` with TLS.
 Missing configuration must produce a clear error, never a fake success.
 
 ## Routes

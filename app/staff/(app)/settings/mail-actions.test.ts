@@ -11,13 +11,15 @@ import { AppError } from "@/lib/server/errors";
 import { getMailAccount, saveMailAccount, sendTestEmail } from "@/lib/server/mail-account";
 import { saveEmailAccount, sendStaffTestEmail } from "./mail-actions";
 import { EmailForm } from "@/components/staff/settings/email-form";
+import { fakeMail } from "@/tests/e2e/local-stack";
 
-const account = { address: "parking@gmail.com", senderName: "Hotel Parking", hasPassword: true };
-function form(password = "abcdefghijklmnop") {
+const account = { login: fakeMail.login, address: fakeMail.address, senderName: "Hotel Parking", hasPassword: true };
+function form(password: string = fakeMail.key) {
   const data = new FormData();
+  data.set("login", account.login);
   data.set("address", account.address);
   data.set("senderName", account.senderName);
-  data.set("appPassword", password);
+  data.set("smtpKey", password);
   return data;
 }
 
@@ -30,15 +32,15 @@ describe("email settings actions", () => {
   });
 
   it("saves validated input without returning the password, even if the service includes extra fields", async () => {
-    const serviceResult = { ...account, appPassword: "abcdefghijklmnop" };
+    const serviceResult = { ...account, smtpKey: fakeMail.key };
     vi.mocked(saveMailAccount).mockResolvedValue(serviceResult);
     expect(await saveEmailAccount(form())).toEqual({ ok: true, data: account });
-    expect(saveMailAccount).toHaveBeenCalledWith({ address: account.address, senderName: account.senderName, appPassword: "abcdefghijklmnop" }, "staff-id");
+    expect(saveMailAccount).toHaveBeenCalledWith({ login: account.login, address: account.address, senderName: account.senderName, smtpKey: fakeMail.key }, "staff-id");
   });
 
   it("allows a blank password so the existing password can be kept", async () => {
     expect(await saveEmailAccount(form(""))).toMatchObject({ ok: true });
-    expect(saveMailAccount).toHaveBeenCalledWith(expect.objectContaining({ appPassword: undefined }), "staff-id");
+    expect(saveMailAccount).toHaveBeenCalledWith(expect.objectContaining({ smtpKey: undefined }), "staff-id");
   });
 
   it("rejects invalid input without saving it or returning the password", async () => {
@@ -46,7 +48,7 @@ describe("email settings actions", () => {
     data.set("address", "invalid");
     const result = await saveEmailAccount(data);
     expect(result).toMatchObject({ ok: false, fieldErrors: { address: expect.any(Array) } });
-    expect(JSON.stringify(result)).not.toContain("abcdefghijklmnop");
+    expect(JSON.stringify(result)).not.toContain(fakeMail.key);
     expect(saveMailAccount).not.toHaveBeenCalled();
   });
 
@@ -81,17 +83,18 @@ describe("email settings actions", () => {
     const html = renderToStaticMarkup(createElement(EmailForm, { account: null, staffEmail: "staff@hotel.com" }));
     expect(html).toContain("Not set up yet: guests will not receive emails.");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Send test email<\/button>/);
-    expect(html).toContain("https://myaccount.google.com/apppasswords");
+    expect(html).toContain("Brevo SMTP login");
+    expect(html.match(/<input[^>]*name="login"[^>]*>/)?.[0]).toContain('autoComplete="off"');
     expect(html).toContain('type="password"');
     expect(html).toContain('autoComplete="new-password"');
   });
 
   it("offers a test for a saved account and leaves the password empty", () => {
     const html = renderToStaticMarkup(createElement(EmailForm, { account, staffEmail: "staff@hotel.com" }));
-    expect(html).toContain("A password is saved. Leave blank to keep it.");
+    expect(html).toContain("A key is saved. Leave it blank to keep it, or re-enter it to change the sender email.");
     expect(html).toContain("staff@hotel.com");
     expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Send test email<\/button>/);
-    const password = html.match(/<input[^>]*name="appPassword"[^>]*>/)?.[0];
+    const password = html.match(/<input[^>]*name="smtpKey"[^>]*>/)?.[0];
     expect(password).toBeDefined();
     expect(password).not.toContain("value=");
   });

@@ -18,7 +18,7 @@ export default defineConfig({
       {
         test: {
           name: "default",
-          include: ["tests/**/*.test.ts"],
+          include: ["{app,components,lib,scripts,tests}/**/*.test.{ts,tsx}"],
           exclude: [...configDefaults.exclude, ...databaseTests],
         },
       },

@@ -23,6 +23,7 @@ export interface Settings {
 }
 
 export interface MailAccount {
+  login: string;
   address: string;
   senderName: string;
   hasPassword: boolean;

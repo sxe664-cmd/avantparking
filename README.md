@@ -1,6 +1,6 @@
 # Avant Parking
 
-Single-hotel parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Gmail SMTP.
+Single-hotel parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Brevo SMTP.
 
 ## Try it without any accounts
 
@@ -22,7 +22,7 @@ Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) an
 - **Supabase**: create a project with a database password made of letters and numbers only (symbols break the connection addresses below). Under **Authentication > Users > Add user > Create new user**, create your staff login with **Auto Confirm User** on (the app cannot sign in an unconfirmed user). Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
 - **Stripe**: use an account that takes payments for parking only (other online payments on it would make the app's webhook fail), set its business name and logo (guests see them at checkout), and copy a test secret key (`sk_test_...`).
 - **Vercel**: create an account. Business use needs a paid plan.
-- **Gmail**: use a dedicated sending account, enable 2-Step Verification, and create an [app password](https://support.google.com/accounts/answer/185833?hl=en).
+- **Brevo**: verify the sender in Brevo, then copy the SMTP login and create an SMTP key under Settings > SMTP & API. Use the SMTP key, not the API key. Turn off blocking of unknown IPs for SMTP keys under Settings > Security > Authorized IPs because Vercel has no fixed IP. Brevo may replace a free-mail sender address with its own until a domain is verified.
 
 ### 2. Fill in `.env.local`
 
@@ -54,13 +54,13 @@ npm run setup
 
 It checks your keys, links the Vercel project (signing you in if needed), generates the app secrets, creates the Stripe webhook, prepares the database and the reminder job, sends the settings to Vercel, and deploys. If a step fails, fix what it reports and run it again. If Vercel reports that you are not signed in, run `npx vercel@68 login` first.
 
-**Back up `.env.local`** somewhere private, such as a password manager, and never commit it. Setup creates `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` in Vercel once and never overwrites them, so a later run from another machine cannot break existing permit links or the saved Gmail password.
+**Back up `.env.local`** somewhere private, such as a password manager, and never commit it. Setup creates `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` in Vercel once and never overwrites them, so a later run from another machine cannot break existing permit links or the saved Brevo SMTP key.
 
 ### 4. Finish in the browser
 
 1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.
 2. Sign in at `/staff/login`. Under **Settings**, set capacity, rates, checkout time and timezone.
-3. Save the Gmail address, sender name and app password, then send a test email.
+3. Save the Brevo SMTP login, Brevo SMTP key, sender email and sender name, then send a test email.
 4. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
 5. Leave that permit alone until its reminder email arrives, about 30 minutes later with the default settings. That proves the scheduled job works.
 6. Then extend it, cancel it and refund it from the staff dashboard.
@@ -80,7 +80,7 @@ Review these before going live.
 
 Then:
 
-1. Test permits stay in the database: they use spaces and count as revenue. For a clean start, create a new Supabase project (with a staff user and sign-ups turned off, as in step 1), put its values in `.env.local`, and after setup redo step 4: Site URL, settings and Gmail. Pause or delete the old project. Otherwise cancel every test permit and finish every test refund **before** switching keys.
+1. Test permits stay in the database: they use spaces and count as revenue. For a clean start, create a new Supabase project (with a staff user and sign-ups turned off, as in step 1), put its values in `.env.local`, and after setup redo step 4: Site URL, settings and Brevo. Pause or delete the old project. Otherwise cancel every test permit and finish every test refund **before** switching keys.
 2. Activate your Stripe account.
 3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
 4. Make one small real purchase and refund it from the staff dashboard.
@@ -94,7 +94,7 @@ To use a restricted key (`rk_test_` or `rk_live_`), grant **Write** on **Checkou
 - **Remove a staff member:** delete their user in Supabase.
 - **Reset a staff password:** the app has no reset screen. Delete the user in Supabase, then add them again as above with a new password.
 - **Refunds:** issue them from the staff dashboard. A refund made in the Stripe Dashboard is picked up within a few minutes.
-- **Secrets:** do not change `PERMIT_LINK_SECRET` (it breaks existing permit links) or `MAIL_SECRET_KEY` (you would have to save the Gmail password again).
+- **Secrets:** do not change `PERMIT_LINK_SECRET` (it breaks existing permit links) or `MAIL_SECRET_KEY` (you would have to save the Brevo SMTP key again).
 - **Migrations:** never edit an applied file in `supabase/migrations/`. Add a new one.
 
 ## Check your changes
@@ -107,9 +107,9 @@ This runs the type check, the lint rules and the tests. GitHub runs the same com
 
 Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
 
-## Gmail sending limits
+## Brevo sending limits
 
-A personal Gmail account can send up to [500 messages per day](https://support.google.com/mail/answer/22839?hl=en). Google Workspace has [account-specific limits](https://knowledge.workspace.google.com/admin/gmail/gmail-sending-limits-in-google-workspace). Confirmations, extensions, reminders and test messages share the limit.
+Sending limits depend on your [Brevo plan](https://www.brevo.com/pricing/). Confirmations, extensions, reminders and test messages share that allowance.
 
 ## Known limitations
 

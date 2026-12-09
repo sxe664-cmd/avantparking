@@ -4,7 +4,7 @@ import { Pool } from 'pg';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
-import { urls } from './local-stack';
+import { fakeMail, urls } from './local-stack';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
 function watchBrowserErrors(page: Page, errors: string[]) {
@@ -66,30 +66,30 @@ async function capture(page: Page, name: string, overlay = false) {
 async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
 async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
-async function emails(): Promise<Array<{subject:string;text:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
+async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
 
 test('staff email settings keep credentials private and send a test email', async ({ page, request }) => {
-  const address = 'parking.sender@gmail.com';
-  const password = 'abcdefghijklmnop';
+  const { address, key: password } = fakeMail;
   await login(page);
   await page.goto('/staff/settings');
   await waitForHydration(page);
-  await page.getByLabel('Gmail address', { exact: true }).fill(address);
+  await page.getByLabel('Brevo SMTP login', { exact: true }).fill(fakeMail.login);
+  await page.getByLabel('Sender email', { exact: true }).fill(address);
   await page.getByLabel('Sender name', { exact: true }).fill('Parking Test');
-  await page.getByLabel('App password', { exact: true }).fill(password);
+  await page.getByLabel('Brevo SMTP key', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
   await expect(page.getByText('Email settings saved.', { exact: true })).toBeVisible();
-  await expect(page.getByLabel('App password', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
   await page.reload();
-  await expect(page.getByLabel('Gmail address', { exact: true })).toHaveValue(address);
-  await expect(page.getByLabel('App password', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Sender email', { exact: true })).toHaveValue(address);
+  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
   expect(await page.content()).not.toContain(password);
   expect(await (await request.get('/staff/settings')).text()).not.toContain(password);
   const guestHtml = await (await request.get('/')).text();
   expect(guestHtml).not.toContain(address);
   expect(guestHtml).not.toContain(password);
   await page.getByRole('button', { name: 'Send test email', exact: true }).click();
-  await expect(page.getByText('Test email sent to staff@example.test. Check your inbox.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Test email sent to staff@example.test. Check your inbox. If nothing arrives within a minute, check that the sender email is verified in Brevo.', { exact: true })).toBeVisible();
   await expect.poll(async () => (await emails()).filter(email =>
     email.subject === 'Avant Parking test email' && email.to.includes('staff@example.test')).length).toBe(1);
   await capture(page, 'settings-email');
@@ -163,12 +163,30 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await capture(page,'guest-validation-hourly');
   await purchase(page,'E2EHOUR'); await pay(page); await capture(page,'success');
   const permitHtml = await page.content();
-  expect(permitHtml).not.toContain('parking.sender@gmail.com');
-  expect(permitHtml).not.toContain('abcdefghijklmnop');
+  expect(permitHtml).not.toContain(fakeMail.address);
+  expect(permitHtml).not.toContain(fakeMail.key);
   await expect.poll(async()=> (await emails()).filter(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR')).length).toBe(1);
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
   expect(email.text).not.toMatch(/^Room:/m);
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
+  // The "View your permit" button must lead a guest with nothing but the email to the right permit.
+  const button = email.html.match(/<a href="([^"]+)"[^>]*>View your permit<\/a>/)?.[1];
+  expect(button).toBe(link);
+  const guest = await page.context().browser()!.newContext({ viewport: { width: 390, height: 800 } });
+  const permitPage = await guest.newPage();
+  await permitPage.goto(button!);
+  await expect(permitPage.getByRole('heading', { name: 'Your parking permit' })).toBeVisible();
+  await expect(permitPage.getByText('Active', { exact: true })).toBeVisible();
+  await expect(permitPage.getByText('E2EHOUR', { exact: true })).toBeVisible();
+  await expect(permitPage.getByLabel('Parking time remaining')).toContainText('left');
+  const validUntil = email.text.match(/^Valid until: (.+)$/m)![1];
+  const amount = email.text.match(/^Amount: (.+)$/m)![1];
+  await expect(permitPage.getByText(validUntil, { exact: true })).toBeVisible();
+  await expect(permitPage.getByText(amount, { exact: true }).first()).toBeVisible();
+  await expect(permitPage.getByText('Your parking is confirmed.', { exact: false })).toBeVisible();
+  await expect(permitPage.getByRole('heading', { name: 'Extend your parking' })).toBeVisible();
+  await capture(permitPage, 'permit-from-email');
+  await guest.close();
   await expect(policyNotice).toBeVisible();
   for (const { href, label } of policies) {
     await expect(policyFooter.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', href);

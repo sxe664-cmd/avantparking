@@ -9,6 +9,13 @@ export const ports = Object.fromEntries(Object.entries(defaults).map(([service, 
 })) as Record<keyof typeof defaults, number>;
 if (new Set(Object.values(ports)).size !== 4) throw new Error('Local stack ports must be distinct');
 
+// The one fake Brevo account. The fake mail server, the browser test and the unit tests all read it from here.
+export const fakeMail = {
+  login: 'synthetic-login@smtp-brevo.example',
+  key: 'xsmtpsib-fake-test-key-0123456789abcdef-0123456789abcdef-0123456789abcdef',
+  address: 'parking.sender@example.com',
+} as const;
+
 export const urls = {
   app: `http://localhost:${ports.app}`,
   auth: `http://localhost:${ports.auth}`,

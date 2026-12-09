@@ -32,13 +32,13 @@ function decryptPassword(ciphertext: string, address: string): string {
   const key = encryptionKey();
   try {
     const data = Buffer.from(ciphertext, "base64");
-    if (data.length !== 44 || data.toString("base64") !== ciphertext) throw new Error();
+    if (data.length <= 28 || data.toString("base64") !== ciphertext) throw new Error();
     const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
     decipher.setAAD(Buffer.from(address));
     decipher.setAuthTag(data.subarray(12, 28));
     return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString("utf8");
   } catch {
-    throw new AppError("configuration_error", "The saved Gmail app password could not be read. Save it again in Settings.");
+    throw new AppError("configuration_error", "The saved Brevo SMTP key could not be read. Save it again in Settings.");
   }
 }
 
@@ -52,7 +52,7 @@ async function mailQuery<T>(sql: string, values?: unknown[]): Promise<T[]> {
 
 export async function getMailAccount(): Promise<MailAccount | null> {
   const [account] = await mailQuery<MailAccount>(`
-    SELECT address, sender_name, password_ciphertext <> '' AS has_password FROM mail_account WHERE id = 1
+    SELECT login, address, sender_name, password_ciphertext <> '' AS has_password FROM mail_account WHERE id = 1
   `);
   return account ?? null;
 }
@@ -60,35 +60,36 @@ export async function getMailAccount(): Promise<MailAccount | null> {
 export async function saveMailAccount(input: MailAccountInput, staffId: string): Promise<MailAccount> {
   const parsed = mailAccountSchema.safeParse(input);
   if (!parsed.success) throw new AppError("configuration_error", parsed.error.issues[0].message);
-  const { address, senderName, appPassword } = parsed.data;
+  const { login, address, senderName, smtpKey } = parsed.data;
   const key = encryptionKey();
-  const [account] = appPassword
+  const [account] = smtpKey
     ? await mailQuery<MailAccount>(`
-        INSERT INTO mail_account (id, address, sender_name, password_ciphertext, updated_by)
-        VALUES (1, $1, $2, $3, $4)
-        ON CONFLICT (id) DO UPDATE SET address = excluded.address, sender_name = excluded.sender_name,
+        INSERT INTO mail_account (id, address, login, sender_name, password_ciphertext, updated_by)
+        VALUES (1, $1, $2, $3, $4, $5)
+        ON CONFLICT (id) DO UPDATE SET address = excluded.address, login = excluded.login, sender_name = excluded.sender_name,
           password_ciphertext = excluded.password_ciphertext, updated_by = excluded.updated_by, updated_at = now()
-        RETURNING address, sender_name, true AS has_password
-      `, [address, senderName, encryptPassword(appPassword, address, key), staffId])
+        RETURNING login, address, sender_name, true AS has_password
+      `, [address, login, senderName, encryptPassword(smtpKey, address, key), staffId])
     : await mailQuery<MailAccount>(`
-        UPDATE mail_account SET sender_name = $2, updated_by = $3, updated_at = now()
+        UPDATE mail_account SET login = $2, sender_name = $3, updated_by = $4, updated_at = now()
         WHERE id = 1 AND address = $1 AND password_ciphertext <> ''
-        RETURNING address, sender_name, true AS has_password
-      `, [address, senderName, staffId]);
+        RETURNING login, address, sender_name, true AS has_password
+      `, [address, login, senderName, staffId]);
   if (!account) {
-    throw new AppError("mail_password_required", "Enter a Gmail app password to set up mail or change the sending address.");
+    throw new AppError("mail_password_required", "Enter the Brevo SMTP key to set up email or change the sender email.");
   }
   return account;
 }
 
 export async function sendAccountEmail(message: {
   to: string; subject: string; text: string; html?: string; messageId?: string;
+  attachments?: { filename: string; path: string; cid: string }[];
 }): Promise<void> {
-  const [account] = await mailQuery<{ address: string; senderName: string; passwordCiphertext: string }>(`
-    SELECT address, sender_name, password_ciphertext FROM mail_account WHERE id = 1
+  const [account] = await mailQuery<{ login: string; address: string; senderName: string; passwordCiphertext: string }>(`
+    SELECT login, address, sender_name, password_ciphertext FROM mail_account WHERE id = 1
   `);
   if (!account?.passwordCiphertext) {
-    throw new AppError("mail_not_configured", "Set up the Gmail sending account in Settings.");
+    throw new AppError("mail_not_configured", "Set up Brevo email in Settings.");
   }
   const password = decryptPassword(account.passwordCiphertext, account.address);
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
@@ -96,7 +97,7 @@ export async function sendAccountEmail(message: {
     || (isIPv4(override) && override.startsWith("127."));
   const host = loopback
     ? (override === "localhost" ? "127.0.0.1" : override.replace(/^\[|\]$/g, ""))
-    : "smtp.gmail.com";
+    : "smtp-relay.brevo.com";
   const port = loopback && process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : 465;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new AppError("configuration_error", "Set SMTP_PORT to a valid TCP port.");
@@ -107,7 +108,7 @@ export async function sendAccountEmail(message: {
       port,
       secure: !loopback,
       ignoreTLS: loopback,
-      auth: { user: account.address, pass: password },
+      auth: { user: account.login, pass: password },
       connectionTimeout: 5_000,
       greetingTimeout: 5_000,
       socketTimeout: 5_000,
@@ -116,11 +117,19 @@ export async function sendAccountEmail(message: {
       ...message,
       to: { address: message.to, name: "" },
       from: { address: account.address, name: account.senderName },
+      replyTo: account.address,
       signal: AbortSignal.timeout(SMTP_SEND_TIMEOUT_MS),
     });
     if (result.accepted.length !== 1) throw new Error();
-  } catch {
-    throw new AppError("mail_send_failed", "Gmail could not send the email. Check the sending address and app password in Settings.");
+  } catch (error) {
+    const smtp = error as { responseCode?: unknown; response?: unknown } | null;
+    const response = typeof smtp?.response === "string" ? smtp.response : undefined;
+    console.error(
+      "Email send failed",
+      typeof smtp?.responseCode === "number" ? smtp.responseCode : undefined,
+      response?.replaceAll(password, "[redacted]").replace(/[^\s<>@]+@[^\s<>@]+/g, "[email]"),
+    );
+    throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
   }
 }
 

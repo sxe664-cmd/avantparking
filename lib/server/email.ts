@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { formatDateTime, formatMoney } from "../format";
 import { createPermitToken } from "../token";
 import type { NotificationKind, Permit, Settings } from "../types";
@@ -9,7 +10,35 @@ import { sendAccountEmail } from "./mail-account";
 const titles: Record<NotificationKind, string> = {
   confirmation: "Parking confirmed", extension: "Parking extended", expiring: "Your parking expires soon", expired: "Your parking has expired",
 };
+const intros: Record<NotificationKind, string> = {
+  confirmation: "You’re all set. Keep this email to view or extend your permit.",
+  extension: "Your extra time has been added.",
+  expiring: "Need more time? Open your permit to extend before it ends.",
+  expired: "If your car is still here, please see the front desk.",
+};
+const navy = "#02254a";
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+// Tables and inline styles because mail apps ignore most CSS.
+function layout(title: string, intro: string, [property, ...details]: string[], link: string): string {
+  // Label above value, so a long date never wraps awkwardly on a phone.
+  const rows = details.map((line) => {
+    const [label, ...value] = line.split(": ");
+    return `<tr><td style="padding:10px 0;border-top:1px solid #e5e5e5"><div style="font-size:12px;color:#595959">${escape(label)}</div><div style="font-size:16px;font-weight:bold;color:#171717">${escape(value.join(": "))}</div></td></tr>`;
+  }).join("");
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;font-family:Helvetica,Arial,sans-serif">
+<tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #e5e5e5;border-top:4px solid ${navy};border-radius:12px">
+<tr><td align="center" style="padding:32px 32px 8px"><img src="cid:logo" width="120" alt="AvantStay" style="display:block;border:0;color:${navy};font-size:20px"></td></tr>
+<tr><td align="center" style="padding:16px 24px 0">
+<p style="margin:0;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#595959">${escape(property)}</p>
+<h1 style="margin:8px 0;font-size:22px;color:${navy}">${escape(title)}</h1>
+<p style="margin:0 0 24px;font-size:15px;line-height:22px;color:#595959">${escape(intro)}</p></td></tr>
+<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table></td></tr>
+<tr><td align="center" style="padding:24px 24px 32px"><a href="${escape(link)}" style="display:inline-block;background:${navy};color:#ffffff;text-decoration:none;font-size:15px;font-weight:bold;padding:14px 28px;border-radius:8px">View your permit</a></td></tr>
+</table>
+<p style="margin:16px 0 0;font-size:13px;color:#595959">Need a hand? Your front desk can help with parking.</p>
+</td></tr></table>`;
+}
 export async function sendPermitEmail(kind: NotificationKind, permit: Permit, settings: Settings, amountCents: number, dedupeKey: string): Promise<void> {
   const site = process.env.NEXT_PUBLIC_SITE_URL;
   if (!site) throw new AppError("configuration_error", "NEXT_PUBLIC_SITE_URL is required.");
@@ -21,7 +50,8 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   const messageId = `<${createHash("sha256").update(dedupeKey).digest("hex")}@avantparking>`;
   await sendAccountEmail({ to: permit.email, subject: title, messageId,
     text: [title, ...lines, `View your permit: ${link}`].join("\n"),
-    html: `<h1>${escape(title)}</h1>${lines.map(line => `<p>${escape(line)}</p>`).join("")}<p><a href="${escape(link)}">View your permit</a></p>`,
+    html: layout(title, intros[kind], lines, link),
+    attachments: [{ filename: "avantstay.png", path: join(process.cwd(), "components/guest/avantstay-logo.png"), cid: "logo" }],
   });
 }
 

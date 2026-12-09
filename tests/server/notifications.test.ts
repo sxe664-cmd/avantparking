@@ -13,7 +13,7 @@ import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 vi.mock("next/server", () => ({ after: vi.fn() }));
 
 const staffId = "00000000-0000-4000-8000-000000000001";
-const { address, senderName, appPassword } = smtpAccount;
+const { login, address, senderName, smtpKey } = smtpAccount;
 let database: Awaited<ReturnType<typeof startDatabase>>;
 let smtp: Awaited<ReturnType<typeof startFakeSmtp>>;
 const cronDeadline = () => performance.now() + maxDuration * 1_000 - 2_000;
@@ -35,7 +35,7 @@ afterAll(async () => {
 beforeEach(async () => {
   smtp.messages.length = 0;
   smtp.authAttempts.length = 0;
-  smtp.state.rejectDelivery = false;
+  smtp.state.deliveryError = "";
   await database.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits,staff,mail_account CASCADE");
   await database.pool.query("UPDATE settings SET notify_expiring=false,notify_expired=false");
 });
@@ -127,7 +127,7 @@ test("missing account records a failed attempt without sending", async () => {
   await expect(sendTestEmail("guest@example.com")).rejects.toMatchObject({ code: "mail_not_configured" });
   await runNotificationJob(cronDeadline());
   expect(await currentNotification()).toMatchObject({
-    status: "pending", attempts: 1, sent_at: null, last_error: "Set up the Gmail sending account in Settings.",
+    status: "pending", attempts: 1, sent_at: null, last_error: "Set up Brevo email in Settings.",
   });
   expect(smtp.authAttempts).toEqual([]);
 });
@@ -135,27 +135,41 @@ test("missing account records a failed attempt without sending", async () => {
 test("SMTP failures retry at most five times and store a safe error", async () => {
   await saveMailAccount(smtpAccount, staffId);
   await notification();
-  smtp.state.rejectDelivery = true;
+  smtp.state.deliveryError = "Synthetic SMTP delivery rejection";
   for (let attempt = 0; attempt < 7; attempt++) {
     await runNotificationJob(cronDeadline());
     await database.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 minute'");
   }
   expect(await currentNotification()).toMatchObject({
     status: "failed", attempts: 5, sent_at: null,
-    last_error: "Gmail could not send the email. Check the sending address and app password in Settings.",
+    last_error: "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.",
   });
-  expect(smtp.authAttempts).toEqual(Array(5).fill(address));
+  expect(smtp.authAttempts).toEqual(Array(5).fill(login));
   expect(smtp.messages).toEqual([]);
+});
+
+test("SMTP failure logs redact email addresses and never include the key", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  smtp.state.deliveryError = `Sender ${address} rejected for ${smtpKey}`;
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(sendTestEmail("staff@example.com")).rejects.toMatchObject({ code: "mail_send_failed" });
+    expect(log).toHaveBeenCalledWith("Email send failed", expect.any(Number), expect.stringContaining("[email]"));
+    expect(JSON.stringify(log.mock.calls)).not.toContain(address);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(smtpKey);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test("retries a failed notification and reuses its Message-ID after a stale claim", async () => {
   await saveMailAccount(smtpAccount, staffId);
   await notification();
-  smtp.state.rejectDelivery = true;
+  smtp.state.deliveryError = "Synthetic SMTP delivery rejection";
   await runNotificationJob(cronDeadline());
   expect(await currentNotification()).toMatchObject({ status: "pending", attempts: 1, sent_at: null });
 
-  smtp.state.rejectDelivery = false;
+  smtp.state.deliveryError = "";
   await database.pool.query("UPDATE notifications SET next_attempt_at=now()");
   await runNotificationJob(cronDeadline());
   await runNotificationJob(cronDeadline());
@@ -189,6 +203,8 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
     expect(message.html).toContain("&lt;script&gt;");
     expect(message.html).not.toContain("<script>");
     expect(message.html).toContain("Hotel &amp; Spa");
+    expect(message.html).toContain("View your permit");
+    expect(message.attachments.map((file) => file.contentType)).toEqual(["image/png"]);
     expect(message.text).toContain("$12.34");
     expect(message.text).toContain("1:00 PM EST");
     expect(message.text).toMatch(/https:\/\/parking.example\/p\/00000000-0000-4000-8000-000000000001\.[\w-]{43}/);
@@ -206,34 +222,36 @@ test("confirmation email omits absent room and color from text and HTML", async 
 
   expect(smtp.messages).toHaveLength(1);
   const [message] = smtp.messages;
+  expect(message.text).toContain("Plate: ABC123");
+  expect(message.html).toMatch(/>Plate<[^]*>ABC123</);
   for (const body of [message.text, message.html]) {
-    expect(body).toContain("Plate: ABC123");
     expect(body).toContain("$12.34");
-    expect(body).not.toMatch(/Room:|Color:|null/);
+    expect(body).not.toMatch(/Room|Color:|null/);
   }
 });
 
 test("stores encrypted credentials, keeps them on a blank save and authenticates with the decrypted password", async () => {
   expect(await getMailAccount()).toBeNull();
-  await expect(saveMailAccount({ address, senderName }, staffId))
+  await expect(saveMailAccount({ login, address, senderName }, staffId))
     .rejects.toMatchObject({ code: "mail_password_required" });
-  const account = { address, senderName, hasPassword: true };
-  expect(await saveMailAccount({ ...smtpAccount, appPassword: "abcd efgh ijkl mnop" }, staffId)).toEqual(account);
+  const account = { login, address, senderName, hasPassword: true };
+  expect(await saveMailAccount(smtpAccount, staffId)).toEqual(account);
   expect(await getMailAccount()).toEqual(account);
   const stored = await database.pool.query("SELECT password_ciphertext, updated_by FROM mail_account");
-  expect(stored.rows[0].password_ciphertext).not.toContain(appPassword);
+  expect(stored.rows[0].password_ciphertext).not.toContain(smtpKey);
   expect(stored.rows[0].updated_by).toBe(staffId);
 
-  await expect(saveMailAccount({ address: "new@example.com", senderName, appPassword: "" }, staffId))
+  await expect(saveMailAccount({ login, address: "new@example.com", senderName, smtpKey: "" }, staffId))
     .rejects.toMatchObject({ code: "mail_password_required" });
-  await expect(saveMailAccount({ address, senderName: "Front Desk", appPassword: " " }, staffId))
+  await expect(saveMailAccount({ login, address, senderName: "Front Desk", smtpKey: " " }, staffId))
     .resolves.toEqual({ ...account, senderName: "Front Desk" });
   expect((await database.pool.query("SELECT password_ciphertext FROM mail_account")).rows[0].password_ciphertext)
     .toBe(stored.rows[0].password_ciphertext);
   await sendTestEmail("staff@example.com");
-  expect(smtp.authAttempts).toEqual([address]);
+  expect(smtp.authAttempts).toEqual([login]);
   expect(smtp.messages[0]).toMatchObject({
     from: { value: [{ address, name: "Front Desk" }] },
+    replyTo: { value: [{ address, name: "" }] },
     to: { value: [{ address: "staff@example.com" }] },
     subject: "Avant Parking test email",
   });
@@ -270,7 +288,7 @@ test("ignores non-loopback SMTP host and port overrides", async () => {
   try {
     await expect(sendTestEmail("staff@example.com")).rejects.toMatchObject({ code: "mail_send_failed" });
     expect(createTransport).toHaveBeenCalledWith(expect.objectContaining({
-      host: "smtp.gmail.com", port: 465, secure: true, ignoreTLS: false,
+      host: "smtp-relay.brevo.com", port: 465, secure: true, ignoreTLS: false,
     }));
   } finally {
     createTransport.mockRestore();

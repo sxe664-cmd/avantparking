@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { expect, test } from "vitest";
 import type { GuestPermit } from "@/lib/types";
 import { permitState } from "./permit-state";
 
@@ -18,22 +17,22 @@ const order: GuestPermit["orders"][number] = {
 };
 
 test("active parking becomes expiring and expires at the exact end time", () => {
-  assert.equal(permitState(permit, now, 15), "active");
-  assert.equal(permitState(permit, Date.parse("2026-12-04T12:45:00Z"), 15), "expiring");
-  assert.equal(permitState(permit, Date.parse(permit.endsAt), 15), "expired");
+  expect(permitState(permit, now, 15)).toBe("active");
+  expect(permitState(permit, Date.parse("2026-12-04T12:45:00Z"), 15)).toBe("expiring");
+  expect(permitState(permit, Date.parse(permit.endsAt), 15)).toBe("expired");
 });
 
 test("unpaid parking is pending only while its hold is valid", () => {
   const pending = { ...permit, status: "pending" as const, orders: [order] };
-  assert.equal(permitState(pending, now, 15), "pending");
-  assert.equal(permitState(pending, Date.parse(order.holdExpiresAt!), 15), "released");
-  assert.equal(permitState({ ...pending, status: "void" }, now, 15), "released");
+  expect(permitState(pending, now, 15)).toBe("pending");
+  expect(permitState(pending, Date.parse(order.holdExpiresAt!), 15)).toBe("released");
+  expect(permitState({ ...pending, status: "void" }, now, 15)).toBe("released");
 });
 
 test("late payments show refund due without reviving released or cancelled permits", () => {
   const orders = [{ ...order, status: "refund_due" as const }];
-  assert.equal(permitState({ ...permit, status: "void", orders }, now, 15), "refund_due");
-  assert.equal(permitState({ ...permit, status: "void", orders: [{ ...orders[0], refundedCents: 500 }] }, now, 15), "refunded");
-  assert.equal(permitState({ ...permit, status: "cancelled", orders }, now, 15), "cancelled");
-  assert.equal(permitState({ ...permit, orders }, now, 15), "active");
+  expect(permitState({ ...permit, status: "void", orders }, now, 15)).toBe("refund_due");
+  expect(permitState({ ...permit, status: "void", orders: [{ ...orders[0], refundedCents: 500 }] }, now, 15)).toBe("refunded");
+  expect(permitState({ ...permit, status: "cancelled", orders }, now, 15)).toBe("cancelled");
+  expect(permitState({ ...permit, orders }, now, 15)).toBe("active");
 });

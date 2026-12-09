@@ -284,7 +284,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     step = 'provision database and cron';
     await deps.provision(env);
     for (const name of runtimeVars) {
-      // Rotating these breaks permit links and the saved Gmail password, and Vercel will not show
+      // Rotating these breaks permit links and the saved Brevo SMTP key, and Vercel will not show
       // the stored value to compare. So create them once and never overwrite them.
       const stable = stableSecrets.some(secret => secret === name);
       if (stable && production.some(entry => entry.key === name)) {
@@ -305,7 +305,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
     deps.log(`Disable Supabase Auth sign-ups and set the Auth Site URL to ${site}.`);
-    deps.log('In staff Settings, configure capacity, rates and timezone. Save Gmail credentials and send a test email.');
+    deps.log('In staff Settings, configure capacity, rates and timezone. Save Brevo credentials and send a test email.');
     deps.log('Make a test purchase, then print the sign from Staff > Signage.');
   } catch (error) {
     const detail = error instanceof SetupError ? `\n${error.message}` : '';

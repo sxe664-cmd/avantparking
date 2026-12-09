@@ -37,6 +37,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
     await applyMigrations(client);
     expect((await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows).toEqual(first);
     expect(first.map(row => row.filename)).toContain('0006_hourly_minutes.sql');
+    expect(first.map(row => row.filename)).toContain('0013_brevo_sender.sql');
     expect((await client.query('SELECT * FROM orders ORDER BY mode')).rows)
       .toEqual(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
         order.mode === 'hourly' ? { ...order, quantity: 120 } : order));

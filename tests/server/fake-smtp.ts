@@ -1,23 +1,25 @@
 import { simpleParser, type ParsedMail } from "mailparser";
 import { SMTPServer } from "smtp-server";
 import { vi } from "vitest";
+import { fakeMail } from "../e2e/local-stack";
 
 export const smtpAccount = {
+  login: fakeMail.login,
   address: "parking@example.com",
   senderName: "Hotel Parking",
-  appPassword: "abcdefghijklmnop",
+  smtpKey: fakeMail.key,
 };
 
 export async function startFakeSmtp() {
   const messages: ParsedMail[] = [];
   const authAttempts: string[] = [];
-  const state = { rejectDelivery: false };
+  const state = { deliveryError: "" };
   const server = new SMTPServer({
     disabledCommands: ["STARTTLS"],
     allowInsecureAuth: true,
     onAuth(auth, _session, callback) {
       authAttempts.push(auth.username ?? "");
-      if (auth.username === smtpAccount.address && auth.password === smtpAccount.appPassword) {
+      if (auth.username === smtpAccount.login && auth.password === smtpAccount.smtpKey) {
         callback(null, { user: auth.username });
       } else {
         callback(new Error("Synthetic SMTP authentication rejection"));
@@ -25,8 +27,8 @@ export async function startFakeSmtp() {
     },
     onData(stream, _session, callback) {
       void simpleParser(stream).then((message) => {
-        if (state.rejectDelivery) {
-          callback(new Error("Synthetic SMTP delivery rejection"));
+        if (state.deliveryError) {
+          callback(new Error(state.deliveryError));
         } else {
           messages.push(message);
           callback(null);

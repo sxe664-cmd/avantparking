@@ -18,19 +18,30 @@ const guestWording = {
   message: "Guests only see messages listed in expectedReservationErrors. Add the code there and use it, or the guest gets a generic error.",
 };
 
+const fakeMailCopy = "Import fakeMail from tests/e2e/local-stack.ts. The fake mail server, the browser test and the unit tests must read one definition, or a stale copy keeps passing.";
+const noFakeMailCopy = [
+  { selector: "Literal[value=/^xsmtpsib-|smtp-brevo\\.example/]", message: fakeMailCopy },
+  { selector: "TemplateElement[value.raw=/xsmtpsib-|smtp-brevo\\.example/]", message: fakeMailCopy },
+];
+
+const oneRunner = { name: "node:test", message: "Write tests with Vitest (import from \"vitest\"). npm test does not run node:test files, so they are silently skipped." };
+
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
   { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh] } },
+  { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], ignores: ["tests/e2e/local-stack.ts"], rules: { "no-restricted-syntax": ["error", ...noFakeMailCopy] } },
+  { files: ["app/**/*.test.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noFakeMailCopy] } },
   { files: ["components/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noDeviceClock] } },
   { files: ["lib/server/checkout.ts"], rules: { "no-restricted-syntax": ["error", ...noRefresh, guestWording] } },
   {
     files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}", "proxy.ts"],
     ignores: ["lib/supabase/client.ts"],
-    rules: { "no-restricted-imports": ["error", { patterns: [{
+    rules: { "no-restricted-imports": ["error", { paths: [oneRunner], patterns: [{
       group: ["@supabase/*"],
       message: "Use createSupabaseServerClient from lib/supabase/client.ts. A second client signs staff out when sign-in has a bad moment.",
     }] }] },
   },
+  { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], rules: { "no-restricted-imports": ["error", { paths: [oneRunner] }] } },
   globalIgnores([".next/**", ".npm-cache/**", ".worktrees/**", "artifacts/**", "out/**", "coverage/**", "playwright-report/**", "test-results/**", "next-env.d.ts"]),
 ]);

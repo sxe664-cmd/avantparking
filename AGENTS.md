@@ -57,6 +57,8 @@ Based on payment review findings and corrections in commits `e1df7de`, `f19fe2f`
 | A rule about who may hold a permit is enforced where permits activate (`settle_order`), not only where booking starts. | `tests/db/transitions.test.ts` duplicate settlement cases. Other future rules: **NOT ENFORCED**. |
 | Open screens update by themselves without refreshing the page. | Lint rejects `.refresh()`. `tests/e2e/parking.spec.ts`: the open-dashboard journeys. `app/staff/(app)/layout.tsx` exports `dynamic = "force-dynamic"`. |
 | Time shown on screen follows the server clock. | Lint rejects `new Date()` and `Date.now()` in `components/`. |
+| Every test file runs under Vitest, with no folder list to keep in sync. | `vitest.config.ts` includes `{app,components,lib,scripts,tests}/**/*.test.{ts,tsx}`. Lint rejects `node:test` imports. |
+| The fake Brevo account is defined once, in `tests/e2e/local-stack.ts` (`fakeMail`). | Lint rejects a copy of the fake key or login anywhere else in `tests/`, `scripts/` or `app/**/*.test.ts`. |
 | One Supabase client, in `lib/supabase/client.ts`. | Lint rejects other `@supabase` imports. `tests/server/supabase-fetch.test.ts`. |
 | A payment's outcome never depends on one webhook or on the guest coming back. | `tests/server/payment-invariants.test.ts` |
 | Let pending DB operations finish before reset/teardown and allow DB tests time under load. | `tests/db/transitions.test.ts` drains `previousTest` before reset/teardown and uses `finishTogether`; `vitest.config.ts` gives the database project 30-second test and 120-second hook timeouts. Load-flakiness regression check: **NOT ENFORCED**. |

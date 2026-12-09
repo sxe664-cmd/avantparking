@@ -71,7 +71,7 @@ const permit: PermitDetail = {
 };
 
 test.each([
-  { name: "staff email", form: createElement(EmailForm, { account: null, staffEmail: "staff@example.com" }), field: "appPassword" },
+  { name: "staff email", form: createElement(EmailForm, { account: null, staffEmail: "staff@example.com" }), field: "smtpKey" },
   { name: "staff login", form: createElement(LoginForm), field: "password" },
   { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "propertyName" },
   { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now }), field: "email" },
