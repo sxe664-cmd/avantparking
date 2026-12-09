@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTypeScript from "eslint-config-next/typescript";
@@ -28,6 +30,20 @@ const noFakeMailCopy = [
 
 const oneRunner = { name: "node:test", message: "Write tests with Vitest (import from \"vitest\"). npm test does not run node:test files, so they are silently skipped." };
 
+const staffRoot = join(import.meta.dirname, "app", "staff");
+const staffLoading = {
+  create(context) {
+    return {
+      Program(node) {
+        for (let segment = dirname(context.physicalFilename); segment.startsWith(staffRoot + sep); segment = dirname(segment)) {
+          if (statSync(join(segment, "loading.tsx"), { throwIfNoEntry: false })?.isFile()) return;
+        }
+        context.report({ node, message: "Add loading.tsx to this segment or an ancestor below app/staff so staff navigation shows feedback." });
+      },
+    };
+  },
+};
+
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
@@ -36,6 +52,19 @@ export default defineConfig([
   { files: ["app/**/*.test.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noFakeMailCopy] } },
   { files: ["components/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noDeviceClock] } },
   { files: ["lib/server/checkout.ts"], rules: { "no-restricted-syntax": ["error", ...noRefresh, guestWording] } },
+  {
+    files: ["app/staff/**/page.tsx"],
+    ignores: ["app/staff/login/page.tsx", "app/staff/**/_*/**"],
+    plugins: { local: { rules: { "staff-loading": staffLoading } } },
+    rules: { "local/staff-loading": "error" },
+  },
+  {
+    files: ["next.config.ts"],
+    rules: { "no-restricted-syntax": ["error", {
+      selector: "Property:matches([computed=false][key.name='devIndicators'], [key.value='devIndicators']):not([value.type='Literal'][value.value=false])",
+      message: "Set devIndicators to false so the Next.js development indicator stays hidden when idle.",
+    }] },
+  },
   {
     files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}", "proxy.ts"],
     ignores: ["lib/supabase/client.ts"],
