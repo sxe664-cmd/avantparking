@@ -21,48 +21,56 @@ This runs the app with a throwaway database and fake sign-in, payments and email
 
 ## How it works
 
-- Guests scan the QR sign from `/staff/signage` to open registration at `/`. `app/staff/(app)/signage/page.tsx` renders the sign.
-- Guests enter their plate, email, phone and vehicle make. They choose how long to park. `app/(guest)/actions.ts` validates the form and starts the order.
-- `lib/server/checkout.ts` reserves a space while payment is pending. It sends the guest to Stripe's hosted Checkout and asks Stripe for card payments only. Checkout expires after about 31 minutes. The hold can last five minutes longer.
-- On supported devices, Stripe's hosted Checkout can show Apple Pay without extra setup. It can also show Google Pay when enabled in Stripe, with no extra app code. The project's tests do not cover these wallets. This has not been tested on a real iPhone here. [Stripe Apple Pay docs](https://docs.stripe.com/apple-pay?platform=web), [Stripe Google Pay docs](https://docs.stripe.com/google-pay?platform=web).
-- Stripe's webhook at `/api/stripe/webhook` and the guest's return to `/p/[token]` can each settle a paid order. Both use `settleCheckoutSession` in `lib/server/checkout.ts`.
-- The scheduled job at `/api/cron` also checks unfinished payments. Any one of the three paths can confirm payment on its own. The shared SQL function `settle_order` handles repeat calls without applying the same payment twice.
-- Settlement activates the permit or adds the purchased time. If a late payment can no longer be applied, `lib/server/refunds.ts` handles the automatic refund. A guest who leaves Checkout can resume payment while the hold is live or release the hold from the permit page.
-- `lib/server/notifications.ts` sends the confirmation through Brevo. The **View your permit** button in `lib/server/email.ts` opens a signed link at `/p/[token]`.
-- `/p/[token]` shows the plate, permit status, parking times and amount paid. An active permit shows a countdown and can be extended. `lib/token.ts` signs the permit ID so the link can open the permit without a guest account.
-- `scripts/setup-supabase.ts` uses `pg_cron` and `pg_net` to call `/api/cron` every minute. `supabase/migrations/0001_init.sql` defines when reminders are due.
-- The job sends a reminder about 30 minutes before expiry by default. Staff can change the lead time or disable the reminder. The job also queues a separate notice for permits that expired in the last 24 hours when that notice is enabled.
-- `app/(guest)/actions.ts` and `lib/server/checkout.ts` quote extensions from the permit's current expiry at current rates. If the total changes or the quoted expiry shifts by more than two minutes, the guest confirms the updated quote before returning to Checkout.
-- The `/staff` dashboard opens on **Parked now**. `components/staff/permits-table.tsx` shows the plate, time left or time since expiry. The dashboard also shows active permits, available permits, upcoming expiries and today's revenue.
-- Staff can create a manual or complimentary permit at the front desk. `/staff/dashboard-data` updates the open dashboard every 30 seconds while it is visible and online.
-- Staff can correct a vehicle, add time, cancel a permit or refund a payment from its details in `/staff`. `app/staff/actions.ts` handles the request, and `lib/server/refunds.ts` submits card refunds to Stripe.
-- The webhook and the scheduled scan in `lib/server/refund-reconciliation.ts` also record refunds made in the Stripe Dashboard. The app matches them to the original payment.
+```mermaid
+flowchart LR
+  Guest["Guest phone<br/>scans the QR sign"] -->|register and pay| App["Next.js app on Vercel<br/>app/ and lib/server/"]
+  App -->|hosted Checkout| Stripe
+  Stripe -->|webhook| App
+  Cron["Supabase pg_cron<br/>every minute"] -->|/api/cron| App
+  App <-->|plain SQL| DB[("Supabase Postgres<br/>permits, orders, refunds")]
+  App -->|SMTP| Brevo -->|confirmation and reminder emails| Guest
+  Staff["Staff browser<br/>/staff"] -->|Supabase Auth sign-in| App
+```
+
+1. The guest scans the QR sign (rendered at `/staff/signage`) and registers at `/` with plate, email, phone, make and duration. `app/(guest)/actions.ts` validates the form.
+2. `lib/server/checkout.ts` holds a space and sends the guest to Stripe's hosted Checkout, which is asked for card payments. Checkout expires after about 31 minutes and the hold lasts five minutes longer.
+3. Stripe's hosted Checkout can show Apple Pay on supported devices, and Google Pay when enabled in Stripe, with no extra app code ([Apple Pay](https://docs.stripe.com/apple-pay?platform=web), [Google Pay](https://docs.stripe.com/google-pay?platform=web)). This has not been tested on a real iPhone here.
+4. Three paths can settle a paid order: the Stripe webhook (`/api/stripe/webhook`), the guest's return to `/p/[token]`, and the cron job. The SQL function `settle_order` applies a payment once. A late payment that can no longer be applied is refunded automatically (`lib/server/refunds.ts`).
+5. The confirmation email (`lib/server/email.ts`) has a **View your permit** button. It opens a signed link at `/p/[token]` (`lib/token.ts`), so guests need no account.
+6. The permit page shows a countdown and can extend the permit. An extension is priced from the current expiry at current rates. If the total changes or the expiry shifts by more than two minutes, the guest confirms the updated quote first.
+7. `scripts/setup-supabase.ts` schedules `/api/cron` every minute. The job checks unfinished payments and refunds, then sends a reminder about 30 minutes before expiry (staff can change this) and an expired notice for permits that ended in the last 24 hours.
+8. The `/staff` dashboard opens on **Parked now** with plates and time left, and refreshes every 30 seconds. Staff can create manual or complimentary permits, correct a vehicle, add time, cancel and refund. A refund made in the Stripe Dashboard is matched to its payment by `lib/server/refund-reconciliation.ts`.
 
 ## Design decisions
 
-- One settings row holds the rates, timezone and capacity for one hotel. The initial capacity is 20 spaces. Staff can change it in **Settings**.
-- The server computes every guest price with `lib/pricing.ts`. The browser uses the same calculation for its preview, and the server checks the price before payment. Staff enter amounts for payments made at the desk.
-- Amounts use integer US cents. Orders keep the rate and amount charged so later rate changes apply to new purchases and extensions.
-- The server uses `pg` with plain parameterized SQL and Postgres functions. This works through Supabase's transaction pooler without an ORM or named prepared statements.
-- The SQL functions `permit_occupies` and `occupied_count` define which permits and payment holds use a space. Changes that add occupancy lock the hotel settings row before counting so simultaneous requests cannot overbook the lot.
-- App tables have row level security enabled with no policies. Browser roles have no grants, so app data goes through the server.
-- Supabase Auth signs in staff with email and password. The app's sign-in screen has no second-factor step. Staff access also requires an entry in the app's staff list. Turn off public sign-ups so staff accounts are created by an administrator.
-- Guest checkout starts without identity verification or hold-abuse protection. See [Known limitations](#known-limitations) for the effect of unpaid holds on capacity.
-- The permit page uses `same-origin` for its referrer policy. This lets a guest submit a form before the page scripts load and keeps the permit address from other sites.
+- **Small and simple on purpose.** This is one hotel with a tiny lot, so easy setup and use come first. There is no 2FA for staff and no protection against guests holding spaces without paying. This is a choice, not an oversight. See [Known limitations](#known-limitations).
+- **The server prices everything.** `lib/pricing.ts` computes every guest price in integer US cents. The browser uses it only for a preview. Orders keep the rate they were bought at.
+- **Plain SQL, no ORM.** The app uses `pg` with parameterized SQL and Postgres functions. This works through Supabase's transaction pooler.
+- **One capacity rule.** The SQL functions `permit_occupies` and `occupied_count` decide what uses a space, and requests lock the settings row so two guests cannot overbook the lot.
+- **Data only through the server.** Tables have row level security on with no policies, and browser roles have no grants. Staff sign in with Supabase Auth (email and password), need an entry in the app's staff list, and sign-ups are turned off.
+- **The permit page uses referrer policy `same-origin`.** A form tapped before the page scripts load still works, and other sites do not see the permit address.
 
 ## Folder map
 
-| Path | What lives there | When you would touch it |
-| --- | --- | --- |
-| `app/` | Guest pages, staff pages, form actions and API routes. | Change a page, a form submission or an endpoint. |
-| `components/` | Guest forms, staff screens and shared UI controls. | Change what guests or staff see and use. |
-| `lib/` | Shared pricing, validation, types and formatting. | Change a rule or display format used across the app. |
-| `lib/server/` | Server code for payments, refunds, email and staff data. | Change how the app handles a payment, sends mail or reads staff data. |
-| `supabase/migrations/` | SQL that creates tables and defines how permits, payments and notifications change state. | Add a migration when the database structure or rules change. |
-| `scripts/` | `setup.ts` configures and deploys the app. `setup-supabase.ts` applies migrations, provisions staff access and schedules the job. `local-stack.ts` runs the app with a temporary database and fake services. | Change deployment, database setup or the local demo. |
-| `tests/` | Unit, server, database and browser tests. | Check behavior when a parking or payment rule changes. |
-| `docs/` | The app contract and test inventory. | Look up how parking works or which checks cover it. |
-| `proxy.ts` | Staff session handling and redirects to `/staff/login`. Staff pages and actions also check access on the server. | Change how staff sessions are refreshed or how signed-out requests are redirected. |
+```text
+avantparking/
+├── app/
+│   ├── (guest)/           Registration at /, permit page p/[token], legal pages, form actions
+│   ├── staff/             Dashboard, login, settings and QR signage for staff
+│   └── api/
+│       ├── stripe/webhook/   Stripe events
+│       └── cron/             Minute job for payments, refunds and emails
+├── components/            guest/ and staff/ screens, ui/ (shadcn controls)
+├── lib/                   Shared code: pricing, validation, tokens, types
+│   └── server/            Server-only services: checkout, refunds, email, mail-account, notifications, settings
+├── supabase/
+│   ├── migrations/        SQL for tables and rules. Add a new file, never edit an applied one
+│   └── cron.sql           Manual version of the minute job that setup schedules for you
+├── scripts/               setup.ts (deploy), setup-supabase.ts (database), local-stack.ts (fake demo)
+├── tests/                 unit/, server/, db/ (embedded Postgres) and e2e/ (Playwright)
+├── docs/                  CONTRACT.md (rules and state machines), testing/TESTS.md (test inventory)
+└── proxy.ts               Staff session refresh and redirect to /staff/login
+```
 
 ## Set up and deploy
 
@@ -123,9 +131,9 @@ Do this before printing the QR sign. Add the domain to the Vercel project, wait 
 
 ### Supabase setup walkthrough
 
-Supabase hosts the parking database and provides staff sign-in. Create the project and the confirmed staff user in step 1. Copy the connection URLs and public project key in step 2. `NEXT_PUBLIC_SUPABASE_ANON_KEY` accepts a publishable key or a legacy anon key. When `DATABASE_URL_DIRECT` is blank, setup uses `DATABASE_URL` for setup as well as for app traffic.
+Supabase hosts the database and staff sign-in. `NEXT_PUBLIC_SUPABASE_ANON_KEY` accepts a publishable key or a legacy anon key. When `DATABASE_URL_DIRECT` is blank, setup uses `DATABASE_URL` for both.
 
-Setup checks the database connection, the public Auth key and the user named in `STAFF_EMAIL`. It applies each unapplied migration, adds that user to the staff list, and schedules `parking-every-minute`. The scheduled job sends an authenticated request to `/api/cron` using the secret saved in Supabase Vault. The Supabase dashboard steps for disabling sign-ups and setting the Auth Site URL are manual.
+Setup checks the connection, the public key and the user named in `STAFF_EMAIL`. It applies each unapplied migration, adds that user to the staff list, and schedules `parking-every-minute`, which calls `/api/cron` with a secret saved in Supabase Vault. Disabling sign-ups and setting the Auth Site URL are manual dashboard steps.
 
 ### Vercel
 
@@ -138,7 +146,7 @@ Link the project when `npm run setup` prompts you. Choose **No** if Vercel offer
 3. For a restricted key, grant **Write** on **Checkout Sessions**, **Charges and Refunds**, and **Webhook Endpoints**. The app creates, retrieves and expires Checkout Sessions and creates, retrieves and lists refunds. Setup manages the webhook endpoint. Write includes read access. See [`.env.example`](.env.example).
 4. Run `npm run setup`. It creates or updates `<site>/api/stripe/webhook` for the mode of your key and subscribes it to Checkout completion, Checkout expiry and refund events. When setup creates an endpoint, it saves the signing secret and endpoint ID to `.env.local`. The deployed app uses the signing secret to verify incoming events.
 5. In test mode, buy one hour using `4242 4242 4242 4242`, a future expiry date and any three-digit CVC. Open **Developers > Webhooks**, select the app endpoint and open the delivery for the purchase. A `200` means the handler succeeded. Check this even if the permit already shows **Active**. The return page or scheduled job can settle the payment when the webhook fails. [Stripe test cards](https://docs.stripe.com/testing#use-test-cards).
-6. On supported devices, hosted Checkout can show Apple Pay without extra setup and Google Pay when enabled in Stripe. Neither needs extra app code. This has not been tested on a real iPhone here. [Stripe Apple Pay docs](https://docs.stripe.com/apple-pay?platform=web), [Stripe Google Pay docs](https://docs.stripe.com/google-pay?platform=web).
+6. Apple Pay and Google Pay: see step 3 of [How it works](#how-it-works).
 
 ## Email setup with Brevo (SMTP)
 
@@ -175,8 +183,6 @@ Then:
 3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
 4. Make one small real purchase and refund it from the staff dashboard.
 
-To use a restricted key (`rk_test_` or `rk_live_`), grant **Write** on **Checkout Sessions**, **Charges and Refunds**, and **Webhook Endpoints**.
-
 ## Day to day
 
 - To deploy an update, run `git pull`, `npm ci` and `npm run setup`.
@@ -199,15 +205,7 @@ Database tests start a disposable embedded PostgreSQL. See [test inventory and g
 
 Vitest runs unit and server tests alongside a separate database project. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
 
-The custom lint rules protect these conventions:
-
-- Use status polling to update an open screen and preserve unfinished form entries.
-- Keep the permit page referrer policy compatible with forms submitted before scripts load.
-- Use the server clock for countdowns displayed in components.
-- Keep guest checkout error wording in `expectedReservationErrors`.
-- Share one definition of the fake Brevo credentials across tests.
-- Use Vitest imports so `npm test` discovers test files.
-- Use the shared Supabase client to keep staff session handling consistent.
+The custom lint rules in `eslint.config.mjs` protect the conventions listed in `AGENTS.md`, such as updating open screens without refreshing, using the server clock in components, one wording home for guest errors, and one Supabase client.
 
 ## When something goes wrong
 
