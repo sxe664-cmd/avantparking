@@ -85,7 +85,7 @@ async function openCheckout(
         replaced = await stripe.checkout.sessions.retrieve(id);
       }
       if (replaced?.status === "complete" && replaced.payment_status === "paid") {
-        // Free the replacement's slot before settling the payment it superseded.
+        // Free the replacement's hold before settling the paid checkout.
         await query("SELECT void_order($1)", [orderId]);
         await settle(stripe, replaced);
         const [active] = await query<{ id: string }>(`SELECT p.id FROM permits p JOIN orders o ON o.permit_id=p.id

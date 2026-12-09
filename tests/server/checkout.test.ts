@@ -4,7 +4,9 @@ import Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
+import * as database from "@/lib/db";
 import { getPermitByToken, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
+import { AppError } from "@/lib/server/errors";
 import { saveMailAccount } from "@/lib/server/mail-account";
 import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
 import { getSettings, updateSettings } from "@/lib/server/settings";
@@ -501,13 +503,83 @@ it("cron closes expired and void open sessions and isolates a broken order", asy
 it("settles a paid replaced extension before allowing another payment", async () => {
   const { token } = await paidOrder();
   const before = await getPermitByToken(token);
+  const { url: expiredUrl } = await startExtension(token, 60, "hourly");
+  const expired = [...sessions.values()].find(session => session.url === expiredUrl)!;
+  expired.status = "expired";
   const { url } = await startExtension(token, 60, "hourly");
   const extension = [...sessions.values()].find(session => session.url === url)!;
   markPaid(extension);
   await expect(startExtension(token, 60, "hourly")).rejects.toMatchObject({ code: "already_extended" });
-  expect(sessions.size).toBe(2);
+  expect(sessions.size).toBe(3);
   const after = await getPermitByToken(token);
   expect(Date.parse(after!.endsAt)-Date.parse(before!.endsAt)).toBe(3_600_000);
+});
+
+it("blocks a concurrent extension retry while settling a replaced payment", async () => {
+  const { token } = await paidOrder();
+  const before = await getPermitByToken(token);
+  const { url } = await startExtension(token, 60, "hourly");
+  const extension = [...sessions.values()].find(session => session.url === url)!;
+  markPaid(extension);
+
+  let retryResult: unknown;
+  let startedRetry = false;
+  const query = database.query;
+  const settlement = vi.spyOn(database, "query").mockImplementation(async (sql, params) => {
+    if (!startedRetry && sql.startsWith("SELECT settle_order(") && params?.[1] === extension.id) {
+      startedRetry = true;
+      // Retry after Stripe has returned the paid session, before the permit end time changes.
+      retryResult = await startExtension(token, 60, "hourly").catch((error: unknown) => error);
+    }
+    return query(sql, params);
+  });
+  try {
+    await expect(startExtension(token, 60, "hourly")).rejects.toMatchObject({ code: "already_extended" });
+  } finally {
+    settlement.mockRestore();
+  }
+
+  expect(sessions.size).toBe(2);
+  expect(retryResult).toBeInstanceOf(AppError);
+  expect(retryResult).toMatchObject({ code: "already_extended" });
+  const after = await getPermitByToken(token);
+  expect(Date.parse(after!.endsAt) - Date.parse(before!.endsAt)).toBe(3_600_000);
+  expect(after!.orders.filter(order => order.kind === "extension").map(order => order.status).sort()).toEqual(["paid", "void", "void"]);
+});
+
+it("recovers a paid replaced extension after a retry fails to settle it", async () => {
+  const { token } = await paidOrder();
+  const before = await getPermitByToken(token);
+  const { url } = await startExtension(token, 60, "hourly");
+  const extension = [...sessions.values()].find(session => session.url === url)!;
+  markPaid(extension);
+
+  const failure = new Error("Synthetic settlement failure");
+  const query = database.query;
+  const settlement = vi.spyOn(database, "query").mockImplementation((sql, params) => {
+    if (sql.startsWith("SELECT settle_order(") && params?.[1] === extension.id) {
+      settlement.mockRestore();
+      return Promise.reject(failure);
+    }
+    return query(sql, params);
+  });
+  try {
+    await expect(startExtension(token, 60, "hourly")).rejects.toBe(failure);
+  } finally {
+    settlement.mockRestore();
+  }
+
+  const interrupted = await getPermitByToken(token);
+  expect(interrupted!.endsAt).toBe(before!.endsAt);
+  expect(interrupted!.orders.filter(order => order.kind === "extension").map(order => order.status)).toEqual(["void", "void"]);
+
+  const retryResult = await startExtension(token, 60, "hourly").catch((error: unknown) => error);
+  expect(sessions.size).toBe(2);
+  expect(retryResult).toBeInstanceOf(AppError);
+  expect(retryResult).toMatchObject({ code: "already_extended" });
+  const after = await getPermitByToken(token);
+  expect(Date.parse(after!.endsAt) - Date.parse(before!.endsAt)).toBe(3_600_000);
+  expect(after!.orders.filter(order => order.kind === "extension" && order.status === "paid")).toHaveLength(1);
 });
 
 it("ignores unrelated checkout webhooks but fails for an unknown local order", async () => {
