@@ -8,6 +8,8 @@ const noRefresh = [
   { selector: "CallExpression[callee.property.name='refresh']", message: refresh },
   { selector: "VariableDeclarator[init.callee.name='useRouter'] > ObjectPattern > Property[key.name='refresh']", message: refresh },
 ];
+const noReferrerCopy = "referrer: no-referrer makes a form posted before the page scripts run send Origin: null, and the server answers Internal Server Error. Use same-origin: it still keeps the address from other sites.";
+const noNoReferrer = [{ selector: "Property[key.name='referrer'][value.value='no-referrer']", message: noReferrerCopy }];
 const clock = "Device clocks are wrong on some phones and desks. Pass serverNow from the server and use startServerClock from lib/countdown.ts.";
 const noDeviceClock = [
   { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: clock },
@@ -29,7 +31,7 @@ const oneRunner = { name: "node:test", message: "Write tests with Vitest (import
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
-  { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh] } },
+  { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noNoReferrer] } },
   { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], ignores: ["tests/e2e/local-stack.ts"], rules: { "no-restricted-syntax": ["error", ...noFakeMailCopy] } },
   { files: ["app/**/*.test.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noFakeMailCopy] } },
   { files: ["components/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noDeviceClock] } },

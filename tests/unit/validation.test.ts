@@ -135,6 +135,10 @@ describe("registration and staff validation", () => {
     expect(extensionSchema.safeParse({ mode: "overnight", quantity: 2 }).success).toBe(true);
     expect(extensionSchema.safeParse({ mode: "hourly", quantity: 0 }).success).toBe(false);
   });
+  it("accepts hourly extensions only from one hour in 15-minute steps", () => {
+    for (const quantity of [45, 59, 61]) expect(extensionSchema.safeParse({ mode: "hourly", quantity }).success).toBe(false);
+    for (const quantity of [60, 75]) expect(extensionSchema.safeParse({ mode: "hourly", quantity }).success).toBe(true);
+  });
   it("requires zero cents for complimentary permits", () => {
     expect(staffCreateSchema.safeParse({ ...registration, source: "complimentary", amountCents: 0 }).success).toBe(true);
     expect(staffCreateSchema.safeParse({ ...registration, source: "complimentary", amountCents: 100 }).success).toBe(false);

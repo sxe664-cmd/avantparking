@@ -16,7 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Your parking permit", robots: { index: false, follow: false }, referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Your parking permit", robots: { index: false, follow: false }, referrer: "same-origin" };
 
 export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[] }> }) {
   const { token } = await params;

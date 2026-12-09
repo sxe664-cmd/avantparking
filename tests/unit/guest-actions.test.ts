@@ -62,6 +62,14 @@ describe("guest quote confirmation actions", () => {
     expect(startCheckout).not.toHaveBeenCalled();
   });
 
+  it("requires confirmation when an extension price changes even if expiry is unchanged", async () => {
+    vi.mocked(getPermitByToken).mockResolvedValue({ endsAt: "2027-03-15T15:00:00Z" } as GuestPermit);
+    const result = await extendAction("token", { ok: true }, form("2027-03-16T15:00:00Z", "2000"));
+    expect(result).toMatchObject({ ok: false, updatedQuote: { endsAt: "2027-03-16T15:00:00.000Z", amountCents: 2500 } });
+    expect(startExtension).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
   it("remembers an extension before redirecting, and cookie failure cannot prevent checkout", async () => {
     const token = `00000000-0000-4000-8000-000000000001.${"a".repeat(43)}`;
     const set = vi.fn();

@@ -203,6 +203,21 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await purchase(page,'E2ENIGHT',true); await pay(page); expect((await pool.query("select mode,status from permits where plate='E2ENIGHT'")).rows[0]).toEqual({mode:'overnight',status:'active'});
 });
 
+test('a guest who taps before the page scripts run still reaches checkout, and the permit address stays private',async({page})=>{
+  await purchase(page,'E2EEARLY'); await pay(page);
+  const permitUrl = page.url().split('?')[0];
+  // JavaScript off is the same as tapping before the scripts load: the browser posts the form the old way.
+  const early = await page.context().browser()!.newContext({ javaScriptEnabled: false });
+  const earlyPage = await early.newPage();
+  const referers: Array<string | undefined> = [];
+  earlyPage.on('request', request => { if (!request.url().startsWith(urls.app)) referers.push(request.headers().referer); });
+  await earlyPage.goto(permitUrl);
+  await earlyPage.getByRole('button', { name: /Pay for extension/ }).click();
+  await expect(earlyPage).toHaveURL(new RegExp(`^${urls.stripe}/`));
+  expect(referers.length).toBeGreaterThan(0);
+  expect(referers.every(referer => referer === undefined)).toBe(true);
+  await early.close();
+});
 test('cancel and decline never activate; capacity full; tampered token 404',async({page,request})=>{
   await purchase(page,'E2EUNPAY'); await page.getByRole('button',{name:'Decline',exact:true}).click(); await expect(page.getByRole('heading',{name:/card declined/})).toBeVisible();
   expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('pending');
@@ -233,8 +248,8 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await page.getByLabel('Reason',{exact:true}).fill('E2E cancellation'); await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await expect(page.getByText('Permit cancelled.',{exact:true})).toBeVisible();
   const confirmation=(await emails()).find(e=>e.text.includes('E2EHOUR'))!; const link=confirmation.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; const guest=await page.context().newPage(); await guest.goto(link); await expect(guest.getByText('Cancelled',{exact:true})).toBeVisible(); await capture(guest,'cancelled'); await guest.close();
   for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
-  // Hand calculation: hourly initial + hourly extension + overnight + desk extension $3 + manual $7 - refund $1.
-  const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT') and o.method='stripe' and o.status='paid'")).rows;
+  // Hand calculation: hourly initial + hourly extension + overnight + the early-tap permit + desk extension $3 + manual $7 - refund $1.
+  const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT','E2EEARLY') and o.method='stripe' and o.status='paid'")).rows;
   const expected=orders.reduce((sum,row)=>sum+row.amount_cents,0)+300+700-100;
   await page.goto('/staff'); await expect(page.getByLabel('Parking metrics')).toContainText(`$${(expected/100).toFixed(2)}`);
   const statusFilter = page.getByLabel('Permit status');

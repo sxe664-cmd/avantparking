@@ -253,6 +253,7 @@ test('extensions apply once, reject stale quotes, and superseded payments add th
   const next = new Date(base.getTime()+3600000);
   const first = await extension(a.permit_id,base,next); await session(first.order_id);
   const second = await extension(a.permit_id,base,next); await session(second.order_id);
+  expect((await db.pool.query('SELECT status FROM orders WHERE id=$1',[first.order_id])).rows[0].status).toBe('void');
   expect(second.replaced_session_ids).toEqual([`cs_${first.order_id}`]);
   expect(await settle(second.order_id)).toBe('extended');
   await expect(extension(a.permit_id,base,next)).rejects.toThrow('stale_quote');
@@ -260,6 +261,12 @@ test('extensions apply once, reject stale quotes, and superseded payments add th
   expect(await settle(first.order_id)).toBe('already_settled');
   expect((await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at.getTime()).toBe(base.getTime()+7200000);
   expect((await db.pool.query("SELECT count(*)::int n FROM notifications WHERE kind='extension'")).rows[0].n).toBe(2);
+});
+test('an expired permit cannot be extended', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 minute' WHERE id=$1",[a.permit_id]);
+  const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at as Date;
+  await expect(extension(a.permit_id,base,new Date(base.getTime()+3600000))).rejects.toThrow('not_extendable');
 });
 test('expired permit with pending extension still occupies exactly one slot', async () => {
   await db.pool.query('UPDATE settings SET capacity=1');
