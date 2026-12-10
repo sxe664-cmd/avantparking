@@ -74,6 +74,19 @@ avantparking/
 
 ## Set up and deploy
 
+### First day checklist
+
+Do these in order:
+
+1. Create the Supabase, Stripe, Vercel and Brevo accounts ([step 1](#1-create-the-accounts)).
+2. Fill in `.env.local` with a Stripe **test** key ([step 2](#2-fill-in-envlocal)).
+3. Run `npm run setup` and keep the staff link it prints ([step 3](#3-run-setup)).
+4. Set your password from that link, then set capacity, rates and timezone in **Settings** ([step 4](#4-finish-in-the-browser)).
+5. Save Brevo in **Settings** and send a test email ([Email setup with Brevo](#email-setup-with-brevo-smtp)).
+6. Make test purchases with the test card and with Apple Pay on an iPhone. Check that the email arrives and that its **View your permit** button opens the permit. Then extend, cancel and refund ([step 4](#4-finish-in-the-browser)).
+7. Switch to live Stripe keys, make one small real purchase and refund it ([Go live](#go-live)).
+8. Print the QR sign ([step 4](#4-finish-in-the-browser)).
+
 Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) and Node.js 24 or newer. On Windows, use **Command Prompt** and type `copy` where these steps say `cp` (PowerShell can block `npm`).
 
 ### 1. Create the accounts
@@ -121,7 +134,7 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.
 2. Send staff the set-password link printed by setup. They open it, choose a password, and are signed in. The link works once and expires in about an hour, as configured under Supabase **Auth > Email OTP expiry**. Staff can later change their password in **Settings**. Set capacity, rates, checkout time and timezone there too.
 3. Save the Brevo SMTP login, Brevo SMTP key, sender email and sender name, then send a test email. Follow [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp).
-4. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
+4. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. Buy another hour on an iPhone with Apple Pay. In test mode Apple Pay charges nothing, even with a real card in the wallet. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
 5. Leave that permit alone until its reminder email arrives, about 30 minutes later with the default settings. That proves the scheduled job works.
 6. Then extend it, cancel it and refund it from the staff dashboard.
 7. Print the QR sign last, and scan it with a phone. Changing the address afterwards makes printed signs wrong.
