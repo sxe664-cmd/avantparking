@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
+import { z } from 'zod';
 
 export async function applyMigrations(client: ClientBase, directory = join(process.cwd(), 'supabase/migrations')) {
   for (const file of (await readdir(directory)).filter(name => name.endsWith('.sql')).sort()) {
@@ -34,23 +35,47 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
   }
 }
 
-class StaffSetupError extends Error {}
+export class StaffSetupError extends Error {}
 
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
   await applyMigrations(client);
   if (env.STAFF_EMAIL) {
-    const user = await client.query('SELECT id, email FROM auth.users WHERE lower(email)=lower($1)', [env.STAFF_EMAIL]);
-    if (user.rowCount === 1) {
-      await client.query(`INSERT INTO public.staff(user_id,email) VALUES ($1,$2)
-        ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.rows[0].id, user.rows[0].email]);
-      log('Staff allow-list updated.');
-    } else {
-      throw new StaffSetupError('Migrations applied, but no matching Auth user exists for STAFF_EMAIL. Supabase Dashboard > Authentication > Users > Add user: create the user with STAFF_EMAIL, disable Allow new users to sign up under Sign In / Providers, then rerun npm run db:setup.');
+    if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      throw new StaffSetupError('Set SUPABASE_SECRET_KEY from Supabase Dashboard > Project Settings > API Keys. Use a secret key (sb_secret_...) or the legacy service_role key. It is used only during setup.');
     }
+    if (!env.NEXT_PUBLIC_SUPABASE_URL || !env.NEXT_PUBLIC_SITE_URL) {
+      throw new StaffSetupError('Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SITE_URL before creating the staff set-password link.');
+    }
+    const admin = async <T>(path: string, body: object, schema: z.ZodType<T>, step: string): Promise<T> => {
+      let response: Response;
+      try {
+        response = await fetch(new URL(`/auth/v1/admin/${path}`, env.NEXT_PUBLIC_SUPABASE_URL), {
+          method: 'POST',
+          headers: { apikey: env.SUPABASE_SECRET_KEY!, Authorization: `Bearer ${env.SUPABASE_SECRET_KEY}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10_000),
+        });
+      } catch {
+        throw new StaffSetupError(`Could not ${step}: Supabase Auth could not be reached. Check the project URL and network connection.`);
+      }
+      if (!response.ok) throw new StaffSetupError(`Could not ${step}: Supabase Auth returned HTTP ${response.status}. Check SUPABASE_SECRET_KEY in Project Settings > API Keys.`);
+      const parsed = schema.safeParse(await response.json().catch(() => null));
+      if (!parsed.success) throw new StaffSetupError(`Could not ${step}: Supabase Auth returned an invalid response (HTTP ${response.status}).`);
+      return parsed.data;
+    };
+    const users = await client.query('SELECT id, email FROM auth.users WHERE lower(email)=lower($1)', [env.STAFF_EMAIL]);
+    const user = users.rows[0] ?? await admin('users', { email: env.STAFF_EMAIL, email_confirm: true },
+      z.object({ id: z.uuid(), email: z.email() }), 'create staff login');
+    await client.query(`INSERT INTO public.staff(user_id,email) VALUES ($1,$2)
+      ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.id, user.email]);
+    log('Staff allow-list updated.');
+    const link = await admin('generate_link', { type: 'recovery', email: env.STAFF_EMAIL },
+      z.object({ hashed_token: z.string().min(1) }), 'make set-password link');
+    log(`${new URL(env.NEXT_PUBLIC_SITE_URL).origin}/staff/set-password?token_hash=${encodeURIComponent(link.hashed_token)}`);
+    log('Send this link to staff. It works once and expires in about an hour (Supabase Auth > Email OTP expiry). Run `npm run db:setup` again for a new link.');
     log('Supabase Dashboard > Authentication > Sign In / Providers: disable Allow new users to sign up.');
   }
   if (!env.STAFF_EMAIL && !(await client.query('SELECT 1 FROM public.staff LIMIT 1')).rowCount) {
-    throw new StaffSetupError('Migrations applied, but the staff allow-list is empty. Set STAFF_EMAIL to an existing Supabase Auth user and rerun npm run db:setup.');
+    throw new StaffSetupError('Migrations applied, but the staff allow-list is empty. Set STAFF_EMAIL and SUPABASE_SECRET_KEY and rerun npm run db:setup.');
   }
   const site = env.NEXT_PUBLIC_SITE_URL ? new URL(env.NEXT_PUBLIC_SITE_URL) : undefined;
   if (site?.protocol !== 'https:' || !env.CRON_SECRET) {

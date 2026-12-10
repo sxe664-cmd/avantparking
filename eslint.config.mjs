@@ -54,7 +54,7 @@ export default defineConfig([
   { files: ["lib/server/checkout.ts"], rules: { "no-restricted-syntax": ["error", ...noRefresh, guestWording] } },
   {
     files: ["app/staff/**/page.tsx"],
-    ignores: ["app/staff/login/page.tsx", "app/staff/**/_*/**"],
+    ignores: ["app/staff/login/page.tsx", "app/staff/set-password/page.tsx", "app/staff/**/_*/**"],
     plugins: { local: { rules: { "staff-loading": staffLoading } } },
     rules: { "local/staff-loading": "error" },
   },

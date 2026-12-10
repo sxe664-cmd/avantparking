@@ -6,18 +6,23 @@ import { spawn } from 'node:child_process';
 import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import { startDatabase } from '../tests/db/harness';
-import { assertPortsAvailable, fakeMail, ports, urls } from '../tests/e2e/local-stack';
+import { assertPortsAvailable, fakeMail, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
 
 await assertPortsAvailable(Object.values(ports));
 const site = urls.app;
 const staffId = '11111111-1111-4111-8111-111111111111';
 const outsiderId = '22222222-2222-4222-8222-222222222222';
+const recoveryStaffId = '33333333-3333-4333-8333-333333333333';
+const authEmails = new Map([[staffId, 'staff@example.test'], [outsiderId, 'outsider@example.test'], [recoveryStaffId, recoveryStaffEmail]]);
+const authPasswords = new Map([...authEmails.keys()].map(id => [id, 'test-password']));
+const recoveryTokens = new Map<string, string>();
 const webhookSecret = 'whsec_local_fake_only';
 const db = await startDatabase();
 await mkdir('artifacts', { recursive: true });
 const port = db.pool.options.port;
 const databaseUrl = `postgresql://postgres:test-only@127.0.0.1:${port}/postgres`;
 await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staffId, 'staff@example.test']);
+await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [recoveryStaffId, recoveryStaffEmail]);
 await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseUrl, site }));
 const emails: unknown[] = [];
 await writeFile('artifacts/emails.json', '[]');
@@ -26,21 +31,48 @@ const idempotency = new Map<string, unknown>();
 const refunds = new Map<string, unknown>();
 async function body(req: IncomingMessage) { let value = ''; for await (const chunk of req) value += chunk; return value; }
 function json(res: ServerResponse, value: unknown, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); }
-function user(id: string) { return { id, aud: 'authenticated', role: 'authenticated', email: id === staffId ? 'staff@example.test' : 'outsider@example.test', app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: new Date().toISOString() }; }
+function user(id: string) { return { id, aud: 'authenticated', role: 'authenticated', email: authEmails.get(id), app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: new Date().toISOString() }; }
 function token(id: string) { const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url'); return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub: id, aud: 'authenticated', role: 'authenticated', exp: Math.floor(Date.now()/1000)+3600, iat: Math.floor(Date.now()/1000) })}.fake-signature`; }
 function identity(value: string) { try { return JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString()).sub as string; } catch { return ''; } }
+function userId(email: string) { return [...authEmails].find(([, address]) => address === email)?.[0]; }
+function session(id: string) {
+  return { access_token: token(id), refresh_token: token(id), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now()/1000)+3600, user: user(id) };
+}
 const auth = createServer(async (req, res) => {
   try {
     const url = new URL(req.url!, urls.auth);
     if (url.pathname === '/auth/v1/token') {
       const input = JSON.parse(await body(req));
-      const id = url.searchParams.get('grant_type') === 'refresh_token' ? identity(input.refresh_token) : input.email === 'staff@example.test' ? staffId : input.email === 'outsider@example.test' ? outsiderId : '';
-      if (!id || (url.searchParams.get('grant_type') !== 'refresh_token' && input.password !== 'test-password')) return json(res, { error: 'invalid_grant', error_description: 'Invalid fake credentials' }, 400);
-      return json(res, { access_token: token(id), refresh_token: token(id), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now()/1000)+3600, user: user(id) });
+      const refresh = url.searchParams.get('grant_type') === 'refresh_token';
+      const id = refresh ? identity(input.refresh_token) : userId(input.email);
+      if (!id || !authEmails.has(id) || (!refresh && input.password !== authPasswords.get(id))) return json(res, { error_code: 'invalid_credentials', message: 'Invalid fake credentials' }, 400);
+      return json(res, session(id));
+    }
+    if (url.pathname === '/auth/v1/admin/generate_link' && req.method === 'POST') {
+      const input = JSON.parse(await body(req));
+      const id = userId(input.email);
+      if (input.type !== 'recovery' || !id) return json(res, { message: 'Expected recovery and an existing fake user' }, 400);
+      const hashed_token = randomUUID();
+      recoveryTokens.set(hashed_token, id);
+      return json(res, { ...user(id), hashed_token, verification_type: 'recovery' });
+    }
+    if (url.pathname === '/auth/v1/verify' && req.method === 'POST') {
+      const input = JSON.parse(await body(req));
+      const id = recoveryTokens.get(input.token_hash);
+      if (input.type !== 'recovery' || !id) return json(res, { error_code: 'otp_expired', message: 'Invalid fake recovery token' }, 403);
+      recoveryTokens.delete(input.token_hash);
+      return json(res, session(id));
     }
     if (url.pathname === '/auth/v1/user') {
       const id = identity((req.headers.authorization ?? '').replace('Bearer ', ''));
-      return id === staffId || id === outsiderId ? json(res, user(id)) : json(res, { message: 'Invalid token' }, 401);
+      if (!authEmails.has(id)) return json(res, { message: 'Invalid token' }, 401);
+      if (req.method === 'PUT') {
+        const { password } = JSON.parse(await body(req));
+        if (typeof password !== 'string' || password.length < 8) return json(res, { error_code: 'weak_password', message: 'Weak fake password' }, 422);
+        if (password === authPasswords.get(id)) return json(res, { error_code: 'same_password', message: 'Same fake password' }, 422);
+        authPasswords.set(id, password);
+      }
+      return json(res, user(id));
     }
     if (url.pathname === '/auth/v1/logout') return json(res, {});
     json(res, { error: 'Unknown fake Auth endpoint' }, 404);

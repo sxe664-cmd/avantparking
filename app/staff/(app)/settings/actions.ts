@@ -1,11 +1,38 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { requireStaff } from "@/lib/server/auth";
+import { passwordUpdateError, requireStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
 import { updateSettings } from "@/lib/server/settings";
 import type { ActionResult } from "@/lib/types";
+import { createAuthClient } from "@/lib/supabase/server";
+import { newPassword } from "@/lib/validation";
 import { parseSettingsForm } from "./form-data";
+
+export async function changePassword(_previous: ActionResult | null, form: FormData): Promise<ActionResult> {
+  const staff = await requireStaff();
+  const current = form.get("currentPassword");
+  if (typeof current !== "string" || !current) return { ok: false, error: "Enter your current password." };
+  const parsed = newPassword.safeParse({
+    password: form.get("password"),
+    confirmPassword: form.get("confirmPassword"),
+  });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+
+  const client = await createAuthClient(true);
+  const unavailable = { ok: false, error: "Password changes are temporarily unavailable. Try again shortly." } as const;
+  if (!client) return unavailable;
+  const { data, error } = await client.auth.signInWithPassword({ email: staff.email, password: current });
+  if (error?.code === "invalid_credentials") return { ok: false, error: "Your current password is not correct." };
+  if (error) return unavailable;
+  if (data.user?.id !== staff.userId) {
+    await client.auth.signOut({ scope: "local" });
+    return unavailable;
+  }
+
+  const { error: updateError } = await client.auth.updateUser({ password: parsed.data.password });
+  return updateError ? { ok: false, error: passwordUpdateError(updateError.code) } : { ok: true };
+}
 
 export async function saveSettings(form: FormData): Promise<ActionResult> {
   const { userId } = await requireStaff();
