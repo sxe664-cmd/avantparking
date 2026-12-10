@@ -30,6 +30,31 @@ const noFakeMailCopy = [
 
 const oneRunner = { name: "node:test", message: "Write tests with Vitest (import from \"vitest\"). npm test does not run node:test files, so they are silently skipped." };
 
+const plainWords = {
+  create(context) {
+    function check(node, text) {
+      if (typeof text === "string" && /npm run|npx |`[^`]+`/.test(text)) {
+        context.report({ node, message: "Staff and guests see this text. Write what they should do in plain words; put commands in README.md." });
+      }
+    }
+    return {
+      Literal: node => check(node, node.value),
+      TemplateElement: node => check(node, node.value.cooked ?? node.value.raw),
+      JSXText: node => check(node, node.value),
+    };
+  },
+};
+
+const appAlerts = {
+  create(context) {
+    return {
+      "CallExpression[callee.property.name='getByRole'][arguments.0.value='alert']"(node) {
+        context.report({ node, message: "Next's route announcer is also role=alert. Use appAlert(page) from tests/e2e/parking.spec.ts." });
+      },
+    };
+  },
+};
+
 const staffRoot = join(import.meta.dirname, "app", "staff");
 const staffLoading = {
   create(context) {
@@ -47,6 +72,9 @@ const staffLoading = {
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
+  { plugins: { local: { rules: { "staff-loading": staffLoading, "plain-words": plainWords, "app-alerts": appAlerts } } } },
+  { files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"], ignores: ["**/*.test.*"], rules: { "local/plain-words": "error" } },
+  { files: ["tests/e2e/**/*.{ts,tsx}"], rules: { "local/app-alerts": "error" } },
   { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noNoReferrer] } },
   { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], ignores: ["tests/e2e/local-stack.ts"], rules: { "no-restricted-syntax": ["error", ...noFakeMailCopy] } },
   { files: ["app/**/*.test.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noFakeMailCopy] } },
@@ -55,7 +83,6 @@ export default defineConfig([
   {
     files: ["app/staff/**/page.tsx"],
     ignores: ["app/staff/login/page.tsx", "app/staff/set-password/page.tsx", "app/staff/**/_*/**"],
-    plugins: { local: { rules: { "staff-loading": staffLoading } } },
     rules: { "local/staff-loading": "error" },
   },
   {

@@ -8,6 +8,10 @@ import { formatInTimeZone } from 'date-fns-tz';
 import { fakeMail, recoveryStaffEmail, urls } from './local-stack';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
+function appAlert(page: Page) {
+  return page.locator('[role="alert"]:not(#__next-route-announcer__)');
+}
+
 function watchBrowserErrors(page: Page, errors: string[]) {
   page.on('console', message => {
     if (message.type() === 'error' || /hydrat|server.rendered/i.test(message.text())) {
@@ -157,7 +161,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await capture(page,'guest-overnight');
   await expect(dial).toHaveCount(0);
   await page.locator('form').evaluate(form=>form.setAttribute('novalidate',''));
-  await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.getByRole('alert')).toBeVisible(); await capture(page,'guest-validation-overnight');
+  await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(appAlert(page)).toBeVisible(); await capture(page,'guest-validation-overnight');
   await overnight.press('ArrowLeft');
   await expect(hourly).toBeChecked();
   await expect(dial).toBeVisible();
@@ -250,7 +254,7 @@ test('staff set a password before scripts load, change it in Settings, and canno
   try {
     const setup = await early.newPage();
     await setup.goto(`${urls.app}/staff/set-password`);
-    await expect(setup.getByRole('alert')).toContainText('This link has expired or was already used.');
+    await expect(appAlert(setup)).toContainText('This link has expired or was already used.');
     await expect(setup.getByRole('button', { name: 'Set password', exact: true })).toHaveCount(0);
     await setup.goto(link);
     await setup.getByLabel('New password', { exact: true }).fill(password);
@@ -276,7 +280,7 @@ test('staff set a password before scripts load, change it in Settings, and canno
   await page.getByLabel('Confirm password', { exact: true }).fill(changed);
   await page.getByRole('button', { name: 'Set password', exact: true }).click();
   // Next's route announcer is also role="alert" once scripts run.
-  await expect(page.getByRole('alert').filter({ hasText: 'This link has expired or was already used.' })).toBeVisible();
+  await expect(appAlert(page).filter({ hasText: 'This link has expired or was already used.' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Set password', exact: true })).toHaveCount(0);
 
   await login(page, recoveryStaffEmail, password);
