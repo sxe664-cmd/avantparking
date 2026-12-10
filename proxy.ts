@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/client";
 
 export async function proxy(request: NextRequest) {
-  const isLogin = request.nextUrl.pathname.replace(/\/$/, "") === "/staff/login";
+  const isPublic = ["/staff/login", "/staff/set-password"].includes(request.nextUrl.pathname.replace(/\/$/, ""));
   const loginUrl = new URL("/staff/login", request.url);
   const redirectStatus = request.method === "GET" || request.method === "HEAD" ? 307 : 303;
   let response = NextResponse.next({ request });
@@ -18,7 +18,7 @@ export async function proxy(request: NextRequest) {
     },
   });
   if (!auth) {
-    const response = isLogin ? NextResponse.next() : NextResponse.redirect(loginUrl, redirectStatus);
+    const response = isPublic ? NextResponse.next() : NextResponse.redirect(loginUrl, redirectStatus);
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
@@ -29,7 +29,7 @@ export async function proxy(request: NextRequest) {
   } catch {
     // Server authorization surfaces outages inside the staff error boundary.
   }
-  if (!isLogin && signedOut) {
+  if (!isPublic && signedOut) {
     const redirect = NextResponse.redirect(loginUrl, redirectStatus);
     for (const cookie of response.cookies.getAll()) redirect.cookies.set(cookie);
     response = redirect;

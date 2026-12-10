@@ -12,6 +12,7 @@ const required = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_example',
   STRIPE_SECRET_KEY: 'rk_test_example',
   STAFF_EMAIL: 'staff@example.com',
+  SUPABASE_SECRET_KEY: 'sb_secret_setup_only',
 };
 const site = 'https://parking.vercel.app';
 const url = `${site}/api/stripe/webhook`;
@@ -130,6 +131,7 @@ function fixture(extra = '') {
       seen.push('db provision');
       if (remote.failProvision) throw new Error('provision failed');
       expect(env.NEXT_PUBLIC_SITE_URL).toMatch(/^https:\/\//);
+      expect(env.SUPABASE_SECRET_KEY).toBe(required.SUPABASE_SECRET_KEY);
       expect(env.CRON_SECRET).toMatch(/^[a-f0-9]{64}$/);
     },
     log: message => logs.push(message),
@@ -259,7 +261,7 @@ describe('npm run setup', () => {
   it('checks live Auth, Stripe, and database access before changing anything', async () => {
     const fake = fixture();
     fake.remote.staff = false;
-    await expect(fake.run()).rejects.toThrow(/Authentication > Users > Add user.*disable Allow new users to sign up/);
+    await expect(fake.run()).rejects.toThrow('Could not verify database access');
     expect(fake.seen.sort()).toEqual(['auth', 'db check', 'stripe list']);
     expect(fake.read()).toBe(fake.original);
   });
@@ -280,6 +282,7 @@ describe('npm run setup', () => {
     const saved = parseEnv(fake.read());
     expect(saved.NEXT_PUBLIC_SITE_URL).toBe(site);
     expect(saved.STRIPE_WEBHOOK_ENDPOINT_ID).toBe('we_test');
+    expect(fake.uploads.has('SUPABASE_SECRET_KEY')).toBe(false);
     const deployed = Object.fromEntries(fake.uploads);
     expect(deployed).toEqual({
       DATABASE_URL: required.DATABASE_URL,
@@ -293,7 +296,7 @@ describe('npm run setup', () => {
       CRON_SECRET: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     const visible = [...fake.seen, ...fake.logs].join('\n');
-    for (const name of ['DATABASE_URL', 'DATABASE_URL_DIRECT', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET']) {
+    for (const name of ['DATABASE_URL', 'DATABASE_URL_DIRECT', 'SUPABASE_SECRET_KEY', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'CRON_SECRET']) {
       expect(visible).not.toContain(saved[name]);
     }
     expect(visible).toContain(`${site} in Stripe TEST mode`);

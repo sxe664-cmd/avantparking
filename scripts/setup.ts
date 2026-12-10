@@ -7,7 +7,7 @@ import { parseEnv } from 'node:util';
 import { Client } from 'pg';
 import Stripe from 'stripe';
 import { z } from 'zod';
-import { connectionOptions, provision } from './setup-supabase';
+import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
 
 const events = [
   'checkout.session.completed', 'checkout.session.expired', 'refund.created',
@@ -61,6 +61,7 @@ const config = z.looseObject({
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().refine(supabasePublicKey),
   STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   STAFF_EMAIL: z.email(),
+  SUPABASE_SECRET_KEY: z.string().trim().min(1),
   NEXT_PUBLIC_SITE_URL: z.string().refine(value => {
     const site = origin(value);
     return !value || Boolean(site && (site.protocol === 'https:' || loopback.includes(site.hostname)));
@@ -74,7 +75,8 @@ const locations = {
   NEXT_PUBLIC_SUPABASE_URL: 'Use the HTTPS project origin from Supabase Dashboard > Project Settings > Data API.',
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'Use the Publishable or legacy anon key from Supabase Dashboard > Project Settings > API Keys.',
   STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
-  STAFF_EMAIL: 'Use the email of a user in Supabase Dashboard > Authentication > Users.',
+  STAFF_EMAIL: 'Use the email for the staff login. Setup creates it if needed.',
+  SUPABASE_SECRET_KEY: 'Use a secret key (sb_secret_...) or legacy service_role key from Supabase Dashboard > Project Settings > API Keys. Setup only; never deployed.',
   NEXT_PUBLIC_SITE_URL: 'Use an HTTPS origin from Vercel > Project > Domains, or leave it blank for automatic discovery.',
   MAIL_SECRET_KEY: 'Use the original value of at least 32 characters from .env.local, or leave it blank to have setup generate one.',
 } satisfies Record<keyof typeof config.shape, string>;
@@ -184,7 +186,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     ] as const);
     const [db, auth, payment] = checks;
     if (db.status === 'rejected') invalid.push('Check DATABASE_URL and DATABASE_URL_DIRECT in Supabase Dashboard > Connect. For TLS errors, set DATABASE_CA_CERT from Database settings > SSL Configuration.');
-    else if (!db.value) invalid.push('Create the STAFF_EMAIL user in Supabase Dashboard > Authentication > Users > Add user. Under Sign In / Providers, disable Allow new users to sign up.');
+    else if (!db.value) invalid.push('Could not verify database access. Check DATABASE_URL and DATABASE_URL_DIRECT in Supabase Dashboard > Connect.');
     if (auth.status === 'rejected' || !auth.value.ok) invalid.push('Supabase Auth did not accept the key. Check NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in Project Settings.');
     if (payment.status === 'rejected') invalid.push('Stripe could not list webhook endpoints. Check STRIPE_SECRET_KEY and grant Webhook Endpoints Write for a restricted key.');
     if (invalid.length) throw new SetupError(invalid.join('\n'));
@@ -308,7 +310,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     deps.log('In staff Settings, configure capacity, rates and timezone. Save Brevo credentials and send a test email.');
     deps.log('Make a test purchase, then print the sign from Staff > Signage.');
   } catch (error) {
-    const detail = error instanceof SetupError ? `\n${error.message}` : '';
+    const detail = (error instanceof SetupError || error instanceof StaffSetupError) ? `\n${error.message}` : '';
     throw new Error(`Setup failed at ${step}.${detail}\nAfter addressing the issue, re-running npm run setup is safe.`);
   }
 }
@@ -360,13 +362,10 @@ async function main() {
     vercel: (args, options) => runVercel(cwd, args, options),
     fetch,
     checkDatabase: async env => {
-      const staff = async (client: Client) => (await client.query(
-        'SELECT 1 FROM auth.users WHERE lower(email) = lower($1)', [env.STAFF_EMAIL],
-      )).rowCount === 1;
       if (env.DATABASE_URL_DIRECT) {
         await withDatabase({ ...env, DATABASE_URL_DIRECT: undefined }, client => client.query('SELECT 1'));
       }
-      return withDatabase(env, staff);
+      return withDatabase(env, async client => (await client.query('SELECT 1')).rowCount === 1);
     },
     provision: env => withDatabase(env, client => provision(client, env)),
     log: console.log,

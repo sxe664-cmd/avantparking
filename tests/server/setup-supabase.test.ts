@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { startDatabase } from '../db/harness';
 import { applyMigrations, connectionOptions, provision } from '../../scripts/setup-supabase';
+
+afterEach(() => vi.unstubAllGlobals());
 
 let db: Awaited<ReturnType<typeof startDatabase>>;
 beforeAll(async () => { db = await startDatabase(); }, 120000);
@@ -81,22 +83,82 @@ test('missing staff configuration fails only after migrations have committed', a
   } finally { client.release(); }
 });
 
-test('staff provisioning converges and a missing user gets exact dashboard instructions', async () => {
+const staffEnv = {
+  STAFF_EMAIL: 'staff@example.com',
+  SUPABASE_SECRET_KEY: 'sb_secret_setup_only',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example.com',
+  NEXT_PUBLIC_SITE_URL: 'https://parking.example.com/ignored-path',
+};
+const staffId = '00000000-0000-4000-8000-000000000001';
+
+test('creates a missing staff login, allow-lists it, and prints a fresh set-password link on every run', async () => {
   const client = await db.pool.connect();
   const messages: string[] = [];
+  const calls: string[] = [];
+  let links = 0;
+  vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    calls.push(path);
+    expect(input.origin).toBe(staffEnv.NEXT_PUBLIC_SUPABASE_URL);
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('apikey')).toBe(staffEnv.SUPABASE_SECRET_KEY);
+    expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${staffEnv.SUPABASE_SECRET_KEY}`);
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+    if (path === '/auth/v1/admin/users') {
+      expect(JSON.parse(String(init.body))).toEqual({ email: staffEnv.STAFF_EMAIL, email_confirm: true });
+      await client.query('INSERT INTO auth.users(id,email) VALUES ($1,$2)', [staffId, staffEnv.STAFF_EMAIL]);
+      return Response.json({ id: staffId, email: staffEnv.STAFF_EMAIL }, { status: 201 });
+    }
+    expect(path).toBe('/auth/v1/admin/generate_link');
+    expect(JSON.parse(String(init.body))).toEqual({ type: 'recovery', email: staffEnv.STAFF_EMAIL });
+    return Response.json({ id: staffId, email: staffEnv.STAFF_EMAIL, hashed_token: `hash+/=?${++links}` });
+  });
   try {
-    const env = { STAFF_EMAIL: 'staff@example.com' };
-    await expect(provision(client, env, message => messages.push(message))).rejects.toThrow('Authentication > Users > Add user');
-    expect(messages).not.toContain('Database setup complete.');
-    expect((await client.query('SELECT * FROM staff')).rows).toHaveLength(0);
-    await client.query("INSERT INTO auth.users VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
-    await provision(client, env, () => {});
-    await provision(client, env, () => {});
-    expect((await client.query('SELECT email FROM staff')).rows).toEqual([{ email: 'staff@example.com' }]);
+    await provision(client, staffEnv, message => messages.push(message));
+    await provision(client, staffEnv, message => messages.push(message));
+    expect(calls).toEqual(['/auth/v1/admin/users', '/auth/v1/admin/generate_link', '/auth/v1/admin/generate_link']);
+    expect((await client.query('SELECT user_id,email FROM staff')).rows).toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL }]);
+    const output = messages.join('\n');
+    expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F1');
+    expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F2');
+    // The cron-skipped line also mentions db:setup, so require the rerun hint on a line about the link.
+    expect(output.split('\n').some(line => /link/i.test(line) && /npm run db:setup/.test(line))).toBe(true);
+    expect(output).not.toContain(staffEnv.SUPABASE_SECRET_KEY);
     await expect(provision(client, {}, () => {})).resolves.toBeUndefined();
-    await expect(provision(client, { STAFF_EMAIL: 'missing@example.com' }, () => {})).rejects.toThrow('no matching Auth user');
   } finally { client.release(); }
 });
+
+test.each([
+  ['create staff login', 'missing@example.com', 403, { message: staffEnv.SUPABASE_SECRET_KEY }],
+  ['make set-password link', staffEnv.STAFF_EMAIL, 500, { token: 'private-token', message: staffEnv.SUPABASE_SECRET_KEY }],
+  ['create staff login', 'missing@example.com', 200, { id: 'invalid' }],
+  ['make set-password link', staffEnv.STAFF_EMAIL, 200, { properties: { hashed_token: 'private-token' } }],
+])('reports %s failures safely (HTTP %s, status %s)', async (step, email, status, body) => {
+  const client = await db.pool.connect();
+  try {
+    const messages: string[] = [];
+    vi.stubGlobal('fetch', async () => Response.json(body, { status }));
+    const error = await provision(client, { ...staffEnv, STAFF_EMAIL: email }, message => messages.push(message))
+      .then(() => new Error('Expected setup to fail'), (reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.message).toContain(`Could not ${step}`);
+    expect(error?.message).toContain(`HTTP ${status}`);
+    expect([error?.message, ...messages].join('\n')).not.toContain(staffEnv.SUPABASE_SECRET_KEY);
+    expect([error?.message, ...messages].join('\n')).not.toContain('private-token');
+  } finally { client.release(); }
+});
+
+test('missing setup secret gives its dashboard location before calling Auth', async () => {
+  const client = await db.pool.connect();
+  try {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(provision(client, { ...staffEnv, SUPABASE_SECRET_KEY: '' }, () => {}))
+      .rejects.toThrow('Set SUPABASE_SECRET_KEY from Supabase Dashboard > Project Settings > API Keys');
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { client.release(); }
+});
+
 
 test('CLI exits nonzero with staff instructions and never reports setup complete', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'parking-setup-cli-'));
@@ -104,11 +166,11 @@ test('CLI exits nonzero with staff instructions and never reports setup complete
     await cp(join(process.cwd(), 'supabase'), join(directory, 'supabase'), { recursive: true });
     await db.pool.query('DELETE FROM staff');
     const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
-    for (const [email, message] of [['', 'staff allow-list is empty'], ['missing@example.com', 'no matching Auth user']]) {
+    for (const [email, message] of [['', 'staff allow-list is empty'], ['missing@example.com', 'Set SUPABASE_SECRET_KEY']]) {
       await expect(promisify(execFile)(process.execPath, ['--require', join(process.cwd(), 'scripts/local-runtime.cjs'), '--import', loader, join(process.cwd(), 'scripts/setup-supabase.ts')], {
         cwd: directory,
         windowsHide: true,
-        env: { ...process.env, STAFF_EMAIL: email, DATABASE_URL_DIRECT: `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres` },
+        env: { ...process.env, SUPABASE_SECRET_KEY: '', STAFF_EMAIL: email, DATABASE_URL_DIRECT: `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres` },
       })).rejects.toMatchObject({
         code: 1,
         stdout: expect.not.stringContaining('Database setup complete.'),
