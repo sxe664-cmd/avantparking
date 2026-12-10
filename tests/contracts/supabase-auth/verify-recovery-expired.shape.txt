@@ -1,0 +1,3 @@
+$: object
+code: string
+message: string

@@ -1,0 +1,13 @@
+$: object
+keys: array
+keys[].alg: string
+keys[].crv: string
+keys[].ext: boolean
+keys[].key_ops: array
+keys[].key_ops[]: string
+keys[].kid: string
+keys[].kty: string
+keys[].use: string
+keys[].x: string
+keys[].y: string
+keys[]: object
