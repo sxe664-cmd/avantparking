@@ -27,7 +27,7 @@ afterEach(() => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(extra = '') {
+function fixture(extra = '', databaseError?: Error) {
   const cwd = mkdtempSync(join(tmpdir(), 'avantparking-setup-'));
   directories.push(cwd);
   const path = join(cwd, '.env.local');
@@ -125,6 +125,7 @@ function fixture(extra = '') {
       seen.push('db check');
       expect(env.DATABASE_URL).toBe(required.DATABASE_URL);
       expect(env.STAFF_EMAIL).toBe(required.STAFF_EMAIL);
+      if (databaseError) throw databaseError;
       return remote.staff;
     },
     async provision(env) {
@@ -262,6 +263,18 @@ describe('npm run setup', () => {
     const fake = fixture();
     fake.remote.staff = false;
     await expect(fake.run()).rejects.toThrow('Could not verify database access');
+    expect(fake.seen.sort()).toEqual(['auth', 'db check', 'stripe list']);
+    expect(fake.read()).toBe(fake.original);
+  });
+
+  it('reports the database TLS error code without connection details', async () => {
+    const fake = fixture('', Object.assign(new Error(`Connection to ${required.DATABASE_URL} failed`), {
+      code: 'SELF_SIGNED_CERT_IN_CHAIN',
+    }));
+    const error: unknown = await fake.run().catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty('message', expect.stringContaining('Could not establish a secure database connection (SELF_SIGNED_CERT_IN_CHAIN).'));
+    expect(error).toHaveProperty('message', expect.not.stringMatching(/postgres:\/\/|postgresql:\/\/|private-password|DATABASE_CA_CERT/));
     expect(fake.seen.sort()).toEqual(['auth', 'db check', 'stripe list']);
     expect(fake.read()).toBe(fake.original);
   });

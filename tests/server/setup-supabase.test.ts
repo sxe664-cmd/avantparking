@@ -3,6 +3,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -181,9 +182,32 @@ test('CLI exits nonzero with staff instructions and never reports setup complete
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('direct URL takes precedence and remote TLS verifies the supplied CA despite URL SSL flags', () => {
-  const options = connectionOptions({ DATABASE_URL: 'postgres://localhost/ignored', DATABASE_URL_DIRECT: 'postgres://user:password@db.example.com/postgres?sslmode=no-verify', DATABASE_CA_CERT: 'line1\\nline2' });
+test.each(['aws-2-us-east-1.pooler.supabase.com:5432', 'aws-2-us-east-1.pooler.supabase.com:6543', 'db.example-ref.supabase.co:5432'])('trusts the Supabase root for %s without an override', (host) => {
+  const { ssl } = connectionOptions({ DATABASE_URL: `postgres://user:password@${host}/postgres`, DATABASE_CA_CERT: '' });
+  expect(ssl).toMatchObject({ rejectUnauthorized: true });
+  expect(new X509Certificate(ssl ? ssl.ca ?? '' : '').subject.split('\n')).toContain('CN=Supabase Root 2021 CA');
+});
+
+test('selects TLS for the database host in the URL query', () => {
+  const { ssl } = connectionOptions({ DATABASE_URL: 'postgres://user:password@localhost/postgres?host=db.example-ref.supabase.co' });
+  expect(ssl).toMatchObject({ rejectUnauthorized: true });
+  expect(new X509Certificate(ssl ? ssl.ca ?? '' : '').subject.split('\n')).toContain('CN=Supabase Root 2021 CA');
+});
+
+test('direct URL takes precedence and the Supabase CA override wins despite URL SSL flags', () => {
+  const options = connectionOptions({ DATABASE_URL: 'postgres://localhost/ignored', DATABASE_URL_DIRECT: 'postgres://user:password@db.example-ref.supabase.co/postgres?sslmode=no-verify', DATABASE_CA_CERT: 'line1\\nline2' });
   expect(options.ssl).toEqual({ rejectUnauthorized: true, ca: 'line1\nline2' });
-  expect(new URL(options.connectionString).hostname).toBe('db.example.com');
+  expect(new URL(options.connectionString).hostname).toBe('db.example-ref.supabase.co');
   expect(new URL(options.connectionString).searchParams.has('sslmode')).toBe(false);
+});
+
+test.each(['db.example.com', 'db.supabase.com.example.com', 'db.notsupabase.co'])('uses Node trust for %s', (host) => {
+  const { ssl, connectionString } = connectionOptions({ DATABASE_URL: `postgres://user:password@${host}/postgres?sslrootcert=unused.pem` });
+  expect(ssl).toMatchObject({ rejectUnauthorized: true, ca: undefined });
+  expect(new URL(connectionString).searchParams.has('sslrootcert')).toBe(false);
+});
+
+test.each(['localhost', '127.0.0.1', '[::1]'])('disables TLS for %s even with a CA override', (host) => {
+  const { ssl } = connectionOptions({ DATABASE_URL: `postgres://user:password@${host}/postgres?sslmode=require`, DATABASE_CA_CERT: 'line1\\nline2' });
+  expect(ssl).toBe(false);
 });
