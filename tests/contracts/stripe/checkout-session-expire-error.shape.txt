@@ -1,0 +1,5 @@
+$: object
+error.message: string
+error.request_log_url: string
+error.type: string
+error: object
