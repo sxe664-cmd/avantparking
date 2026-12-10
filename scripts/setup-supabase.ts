@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
 import { z } from 'zod';
+import { databaseConnectionOptions } from '../lib/database-tls';
 
 export async function applyMigrations(client: ClientBase, directory = join(process.cwd(), 'supabase/migrations')) {
   for (const file of (await readdir(directory)).filter(name => name.endsWith('.sql')).sort()) {
@@ -114,10 +115,7 @@ export function connectionOptions(env: Readonly<Record<string, string | undefine
   if (!connection) throw new Error('Database URL required');
   const endpoint = new URL(connection);
   if (!['postgres:', 'postgresql:'].includes(endpoint.protocol)) throw new Error('PostgreSQL URL required');
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
-  const ca = env.DATABASE_CA_CERT?.replaceAll('\\n', '\n').trim() || undefined;
-  for (const name of ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert', 'sslnegotiation']) endpoint.searchParams.delete(name);
-  return { connectionString: endpoint.toString(), ssl: local ? false as const : { rejectUnauthorized: true, ca } };
+  return databaseConnectionOptions(endpoint, env);
 }
 
 async function main() {
