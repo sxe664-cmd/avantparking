@@ -71,7 +71,7 @@ const config = z.looseObject({
 const locations = {
   DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
   DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
-  DATABASE_CA_CERT: 'Use the CA PEM from Supabase Dashboard > Database settings > SSL Configuration, or leave it blank.',
+  DATABASE_CA_CERT: 'Leave it blank to use the bundled Supabase CA. If you need a custom CA, provide a valid PEM.',
   NEXT_PUBLIC_SUPABASE_URL: 'Use the HTTPS project origin from Supabase Dashboard > Project Settings > Data API.',
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'Use the Publishable or legacy anon key from Supabase Dashboard > Project Settings > API Keys.',
   STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
@@ -99,6 +99,14 @@ type Dependencies = {
 };
 
 class SetupError extends Error {}
+
+function databaseAccessError(error: unknown) {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && /^(?:ERR_(?:TLS|SSL)_[A-Z0-9_]{1,80}|CERT_[A-Z_]{1,80}|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?|UNABLE_TO_VERIFY_LEAF_SIGNATURE|INVALID_CA)$/.test(code)) {
+    return `Could not establish a secure database connection (${code}).`;
+  }
+  return 'Could not verify database access. Check DATABASE_URL and DATABASE_URL_DIRECT in Supabase Dashboard > Connect.';
+}
 
 function replaceEnvFile(path: string, contents: string) {
   const temp = `${path}.${randomUUID()}.tmp`;
@@ -185,8 +193,9 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       (async () => { for await (const endpoint of stripe.list()) endpoints.push(endpoint); })(),
     ] as const);
     const [db, auth, payment] = checks;
-    if (db.status === 'rejected') invalid.push('Check DATABASE_URL and DATABASE_URL_DIRECT in Supabase Dashboard > Connect. For TLS errors, set DATABASE_CA_CERT from Database settings > SSL Configuration.');
-    else if (!db.value) invalid.push('Could not verify database access. Check DATABASE_URL and DATABASE_URL_DIRECT in Supabase Dashboard > Connect.');
+    if (db.status === 'rejected' || !db.value) {
+      invalid.push(databaseAccessError(db.status === 'rejected' ? db.reason : undefined));
+    }
     if (auth.status === 'rejected' || !auth.value.ok) invalid.push('Supabase Auth did not accept the key. Check NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in Project Settings.');
     if (payment.status === 'rejected') invalid.push('Stripe could not list webhook endpoints. Check STRIPE_SECRET_KEY and grant Webhook Endpoints Write for a restricted key.');
     if (invalid.length) throw new SetupError(invalid.join('\n'));

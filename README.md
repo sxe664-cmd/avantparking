@@ -96,7 +96,7 @@ cp .env.example .env.local
 | --- | --- |
 | `DATABASE_URL` | Supabase **Connect** > transaction pooler. Put your database password in it. |
 | `DATABASE_URL_DIRECT` | Optional setup connection. Use Supabase **Connect** > session pooler. The direct address uses IPv6 by default. |
-| `DATABASE_CA_CERT` | Supabase **Database settings > SSL Configuration**. Paste the PEM if the connection fails certificate checks. |
+| `DATABASE_CA_CERT` | Optional custom CA in PEM format. Leave blank to use the bundled Supabase CA for Supabase database hosts. |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase publishable key or legacy anon key. |
 | `STRIPE_SECRET_KEY` | Stripe **Developers > API keys**. |

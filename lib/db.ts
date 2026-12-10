@@ -1,5 +1,6 @@
 import "server-only";
 import { Pool, types } from "pg";
+import { databaseConnectionOptions } from "./database-tls";
 import { AppError } from "./server/errors";
 
 const connectionTimeoutMillis = 2_000;
@@ -20,22 +21,11 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
     if (endpoint.protocol !== "postgres:" && endpoint.protocol !== "postgresql:") {
       throw new AppError("configuration_error", "DATABASE_URL must be a PostgreSQL connection URL.");
     }
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
-    const ca = process.env.DATABASE_CA_CERT?.replaceAll("\\n", "\n").trim() || undefined;
     // Keep the configured query budget independent of connection-string overrides.
     endpoint.searchParams.delete("connectionTimeoutMillis");
     endpoint.searchParams.delete("query_timeout");
-    // Connection-string SSL options otherwise override the pool's SSL configuration.
-    endpoint.searchParams.delete("sslmode");
-    endpoint.searchParams.delete("ssl");
-    if (local || ca) {
-      for (const name of ["sslcert", "sslkey", "sslrootcert", "sslnegotiation"]) {
-        endpoint.searchParams.delete(name);
-      }
-    }
     pool = new Pool({
-      connectionString: endpoint.toString(),
-      ssl: local ? false : { rejectUnauthorized: true, ca },
+      ...databaseConnectionOptions(endpoint),
       max: 3,
       connectionTimeoutMillis,
       query_timeout: queryTimeoutMillis,
