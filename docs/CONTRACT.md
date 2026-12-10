@@ -82,6 +82,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
 - `reserve_extension(permit_id, quantity, mode, unit_rate, amount, previous_ends_at, new_ends_at,
   hold_until)` -> order_id, replaced_session_ids[]. Only for active, unexpired permits
   (`not_extendable`); `previous_ends_at` must equal current (`stale_quote`).
+  Voids pending extension orders for the permit. Returns recorded Stripe session IDs from
+  pending extensions and from void extensions whose `stripe_session_closed_at` is null.
 - `settle_order(order_id, stripe_session_id, payment_intent_id, amount_cents)` -> outcome
   `activated|extended|already_settled|refund_due`. Idempotent. Amount and session must match
   (raise otherwise). A pending or void order that was paid late is activated only if the permit
@@ -134,7 +136,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   idempotency key `auto-refund:{refund_id}` for new reservations. Used by the reconciliation cron, webhook and by
   the return page, which first verifies the permit token and checks that the stored session
   belongs to one of the permit’s orders.
-- If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling it. Refuse the new checkout with `already_has_parking` for initial bookings or `already_extended` for extensions only when the old permit is active and unexpired; otherwise return `checkout_replaced` and reconcile any refund.
+- If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling the paid checkout. Extension retries recheck replaced sessions that are still recorded as unclosed. Refuse the new checkout with `already_has_parking` for initial bookings or `already_extended` for extensions only when the old permit is active and unexpired. Otherwise return `checkout_replaced` and reconcile any refund.
 - Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
   `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
   `refund.failed`, and `charge.refund.updated` (reconcile staff, automatic, or Stripe Dashboard refunds).
