@@ -247,6 +247,31 @@ test('late payment with full lot must be refunded', async () => {
 async function extension(pid: string, previous: Date, next: Date) {
   return (await db.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '36 minutes')",[pid,previous,next])).rows[0];
 }
+test('extension reservation returns pending and unclosed void sessions and voids pending orders', async () => {
+  const a = await reserve(); await session(a.order_id); await settle(a.order_id);
+  const { rows: [{ ends_at: base }] } = await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id]);
+  const next = new Date(base.getTime() + 3600000);
+  const closed = await extension(a.permit_id, base, next);
+  await session(closed.order_id);
+  await db.pool.query('SELECT void_order($1)', [closed.order_id]);
+  await db.pool.query('UPDATE orders SET stripe_session_closed_at=now() WHERE id=$1', [closed.order_id]);
+
+  const unclosed = await extension(a.permit_id, base, next);
+  const unclosedSession = await session(unclosed.order_id);
+  await db.pool.query('SELECT void_order($1)', [unclosed.order_id]);
+  const pending = await extension(a.permit_id, base, next);
+  const pendingSession = await session(pending.order_id);
+
+  const replacement = await extension(a.permit_id, base, next);
+  expect(replacement.replaced_session_ids.sort()).toEqual([unclosedSession, pendingSession].sort());
+  const { rows } = await db.pool.query("SELECT id, status FROM orders WHERE permit_id=$1 AND kind='extension'", [a.permit_id]);
+  expect(Object.fromEntries(rows.map(row => [row.id, row.status]))).toEqual({
+    [closed.order_id]: 'void',
+    [unclosed.order_id]: 'void',
+    [pending.order_id]: 'void',
+    [replacement.order_id]: 'pending',
+  });
+});
 test('extensions apply once, reject stale quotes, and superseded payments add their delta', async () => {
   const a = await reserve(); await session(a.order_id); await settle(a.order_id);
   const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1',[a.permit_id])).rows[0].ends_at as Date;

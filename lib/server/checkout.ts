@@ -20,6 +20,9 @@ export const expectedReservationErrors: Record<string, string> = {
   checkout_pending: "Checkout is still opening. Try again in a moment.",
   checkout_unavailable: "This checkout is no longer available.",
   invalid_quote: "This duration or price is not available. Choose another or ask the front desk.",
+  invalid_license_plate: "Enter a license plate with 2 to 8 letters or numbers.",
+  vehicle_make_required: "Enter a vehicle make.",
+  invalid_phone: "Enter a valid phone number.",
   already_has_parking: "This car already has parking. Add time from your parking permit on this phone or the link in your confirmation email, or ask the front desk.",
   capacity_full: "Parking is currently full. Please contact the front desk or try again later.",
   not_found: "Parking permit not found.",
@@ -85,7 +88,7 @@ async function openCheckout(
         replaced = await stripe.checkout.sessions.retrieve(id);
       }
       if (replaced?.status === "complete" && replaced.payment_status === "paid") {
-        // Free the replacement's slot before settling the payment it superseded.
+        // Free the replacement's hold before settling the paid checkout.
         await query("SELECT void_order($1)", [orderId]);
         await settle(stripe, replaced);
         const [active] = await query<{ id: string }>(`SELECT p.id FROM permits p JOIN orders o ON o.permit_id=p.id
