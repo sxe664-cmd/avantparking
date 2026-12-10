@@ -1,4 +1,4 @@
-export const expiredLink = "This link has expired or was already used. Ask whoever set up the app to run `npm run db:setup` for a new link.";
+export const expiredLink = "This link has expired or was already used. Ask whoever set up the app for a new link.";
 
 export const recoveryError = {
   unavailable: "Password setup is temporarily unavailable. Try again shortly.",
