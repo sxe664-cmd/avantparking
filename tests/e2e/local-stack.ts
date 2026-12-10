@@ -16,6 +16,8 @@ export const fakeMail = {
   address: 'parking.sender@example.com',
 } as const;
 
+export const recoveryStaffEmail = 'password-staff@example.test';
+
 export const urls = {
   app: `http://localhost:${ports.app}`,
   auth: `http://localhost:${ports.auth}`,

@@ -4,6 +4,26 @@ import { HOURLY_MIN_MINUTES, HOURLY_STEP_MINUTES } from "./pricing";
 export const PLATE_MIN = 2;
 export const PLATE_MAX = 8;
 
+export const passwordValidationMessages = {
+  missing: "Enter a new password.",
+  short: "Use at least 8 characters for your new password.",
+  long: "Use 72 characters or fewer for your new password.",
+  confirm: "Confirm your new password.",
+  mismatch: "The new passwords do not match.",
+};
+
+export const newPassword = z.object({
+  password: z.string({ error: passwordValidationMessages.missing })
+    .min(8, passwordValidationMessages.short)
+    .max(72, passwordValidationMessages.long),
+  confirmPassword: z.string({ error: passwordValidationMessages.confirm }),
+}).refine(({ password, confirmPassword }) => password === confirmPassword, {
+  message: passwordValidationMessages.mismatch,
+  path: ["confirmPassword"],
+});
+
+export const recoveryToken = z.string().trim().min(1).max(512);
+
 export function normalizePlate(plate: string): string {
   return plate.toUpperCase().replace(/[\s-]/g, "");
 }

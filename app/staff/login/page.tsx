@@ -24,6 +24,11 @@ export default async function LoginPage({ searchParams }: {
             <SignOutButton />
           </div>
         ) : <LoginForm />}
+        {configured && !denied && (
+          <p className="mt-4 text-sm text-muted-foreground">
+            First time or forgot your password? Ask whoever set up the app for a set-password link.
+          </p>
+        )}
       </section>
     </main>
   );

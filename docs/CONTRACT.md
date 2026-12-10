@@ -171,9 +171,15 @@ Missing configuration must produce a clear error, never a fake success.
 ## Routes
 `/` guest registration (the permanent QR target is `NEXT_PUBLIC_SITE_URL + "/"`).
 `/p/[token]` permit status and extension. `/api/stripe/webhook`, `/api/cron`.
-`/staff/login`, `/staff` dashboard, `/staff/settings`, `/staff/signage` (print).
-Staff pages and every staff server action call `requireStaff()` themselves; middleware only
-refreshes the session and redirects.
+`/staff/login` and `/staff/set-password?token_hash=…` are public. The dashboard at `/staff`,
+`/staff/settings`, and `/staff/signage` (print) require staff access.
+Protected staff pages and actions call `requireStaff()`; the proxy refreshes the session and redirects.
+
+Staff sign in with email and password. The hotel operator provides the one-time Supabase recovery link
+printed by `npm run db:setup` for an allow-listed account. The recovery page leaves the token untouched
+on GET and verifies it on form submission. It publishes a signed-in session only after the password
+update and staff allow-list check. Staff can change their password in Settings by confirming their
+current password. The app has no public sign-up or auth email flow.
 
 ## Server interface (`lib/server/`, types in `lib/types.ts`)
 - `settings.ts`: getSettings(), updateSettings(input, staffId)
@@ -185,7 +191,11 @@ refreshes the session and redirects.
   createStaffPermit(input, staffId); updateVehicle(id, input, staffId);
   staffExtend(id, input, staffId); cancelPermit(id, reason, staffId); refundOrder(orderId,
   amountCents, reason, staffId); listPayments()
-- `auth.ts`: requireStaff() -> {userId, email}
+- `auth.ts`: requireStaff() -> {userId, email}; findStaff(userId) -> staff identity or undefined;
+  passwordUpdateError(code) -> plain-English message for an Auth password-update failure.
+- Staff password actions: setPassword(form) verifies the recovery token, updates the password, checks
+  the allow-list, and redirects. changePassword(previous, form) requires staff, checks the current
+  password, and returns an action result without exposing provider errors.
 - `notifications.ts`: runNotificationJob(deadline, limit?) using a monotonic deadline in milliseconds
 - `mail-account.ts`: getMailAccount(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
 - Expected user errors are thrown as `AppError(code, message)`; actions return

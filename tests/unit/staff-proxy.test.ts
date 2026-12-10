@@ -23,3 +23,11 @@ test.each([null, { status: 401 }, { status: 404 }])("proxy redirects missing or 
   const response = await proxy(new NextRequest("https://parking.test/staff"));
   expect(response.headers.get("location")).toBe("https://parking.test/staff/login");
 });
+
+test.each(["GET", "POST"])("proxy allows a signed-out password setup %s", async (method) => {
+  getClaims.mockResolvedValue({ data: null, error: null });
+  const response = await proxy(new NextRequest("https://parking.test/staff/set-password?token_hash=test", { method }));
+  expect(response.headers.get("location")).toBeNull();
+  expect(response.headers.get("x-middleware-next")).toBe("1");
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+});
