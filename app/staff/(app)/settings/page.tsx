@@ -2,6 +2,7 @@ import { Download, ExternalLink } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { EmailForm } from "@/components/staff/settings/email-form";
+import { PasswordForm } from "@/components/staff/settings/password-form";
 import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
 import { SettingsForm } from "@/components/staff/settings/settings-form";
@@ -73,6 +74,7 @@ export default async function SettingsPage() {
         </section>
       } />
       <EmailForm account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
+      <PasswordForm />
     </main>
   );
 }

@@ -13,3 +13,18 @@ export async function createAuthClient(writable = false) {
     },
   });
 }
+
+export async function createPendingAuthClient() {
+  const store = await cookies();
+  const writes: Array<() => void> = [];
+  const client = createSupabaseServerClient({
+    getAll: () => store.getAll(),
+    setAll: (updates) => {
+      writes.push(() => {
+        for (const { name, value, options } of updates) store.set(name, value, options);
+      });
+    },
+  });
+  // A verified recovery session stays server-side until the staff allow-list check succeeds.
+  return { client, saveSession: () => writes.forEach((write) => write()) };
+}

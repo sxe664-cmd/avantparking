@@ -1,10 +1,11 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { readFile, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
-import { fakeMail, urls } from './local-stack';
+import { fakeMail, recoveryStaffEmail, urls } from './local-stack';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
 function watchBrowserErrors(page: Page, errors: string[]) {
@@ -63,7 +64,7 @@ async function capture(page: Page, name: string, overlay = false) {
     await page.screenshot({ path:`artifacts/screenshots/${name}-${size.width}.png`, fullPage:true, animations:'disabled' });
   }
 }
-async function login(page: Page, email='staff@example.test') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill('test-password'); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'staff@example.test' ? `${urls.app}/staff` : /reason=unauthorized/); }
+async function login(page: Page, email='staff@example.test', password='test-password') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill(password); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'outsider@example.test' ? /reason=unauthorized/ : `${urls.app}/staff`); }
 async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); await page.getByLabel('Phone number').fill('2025550123'); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
@@ -233,6 +234,63 @@ test('staff authorization and visual login',async({page})=>{
   for(const path of ['/staff','/staff/settings','/staff/signage']) {await page.goto(path); await expect(page).toHaveURL(/\/staff\/login/);}
   await capture(page,'staff-login'); await login(page,'outsider@example.test'); await expect(page).toHaveURL(/\/staff\/login\?reason=unauthorized/);
   for(const path of ['/staff','/staff/settings','/staff/signage']) {await page.goto(path); await expect(page).toHaveURL(/\/staff\/login/);}
+});
+
+test('staff set a password before scripts load, change it in Settings, and cannot reuse the link', async ({ browser, context, page, request }) => {
+  const response = await request.post(`${urls.auth}/auth/v1/admin/generate_link`, {
+    data: { type: 'recovery', email: recoveryStaffEmail },
+  });
+  expect(response.ok()).toBe(true);
+  const { hashed_token } = await response.json();
+  const link = `${urls.app}/staff/set-password?token_hash=${encodeURIComponent(hashed_token)}`;
+  const password = `first-${randomUUID()}`;
+  const changed = `changed-${randomUUID()}`;
+
+  const early = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const setup = await early.newPage();
+    await setup.goto(`${urls.app}/staff/set-password`);
+    await expect(setup.getByRole('alert')).toContainText('This link has expired or was already used.');
+    await expect(setup.getByRole('button', { name: 'Set password', exact: true })).toHaveCount(0);
+    await setup.goto(link);
+    await setup.getByLabel('New password', { exact: true }).fill(password);
+    await setup.getByLabel('Confirm password', { exact: true }).fill(password);
+    await setup.getByRole('button', { name: 'Set password', exact: true }).click();
+    await expect(setup).toHaveURL(`${urls.app}/staff`);
+    // Without scripts the dashboard stays on its streaming fallback; the signed-in staff shell proves the session.
+    await expect(setup.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+    await context.addCookies(await early.cookies());
+  } finally {
+    await early.close();
+  }
+
+  async function signOut() {
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expect(page).toHaveURL(`${urls.app}/staff/login`);
+  }
+  await page.goto('/staff');
+  await expect(page.getByRole('heading', { name: 'Parking dashboard' })).toBeVisible();
+  await signOut();
+  await page.goto(link);
+  await page.getByLabel('New password', { exact: true }).fill(changed);
+  await page.getByLabel('Confirm password', { exact: true }).fill(changed);
+  await page.getByRole('button', { name: 'Set password', exact: true }).click();
+  // Next's route announcer is also role="alert" once scripts run.
+  await expect(page.getByRole('alert').filter({ hasText: 'This link has expired or was already used.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Set password', exact: true })).toHaveCount(0);
+
+  await login(page, recoveryStaffEmail, password);
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  for (const [label, value] of [['Current password', password], ['New password', changed], ['Confirm password', changed]]) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await page.getByRole('button', { name: 'Change password', exact: true }).click();
+  await expect(page.getByText('Your password was changed.', { exact: true })).toBeVisible();
+  for (const label of ['Current password', 'New password', 'Confirm password']) {
+    await expect(page.getByLabel(label, { exact: true })).toHaveValue('');
+  }
+  await signOut();
+  await login(page, recoveryStaffEmail, changed);
 });
 
 test('staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue',async({page})=>{
