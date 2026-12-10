@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
+import Stripe from 'stripe';
 import { startDatabase } from '../tests/db/harness';
 import { assertPortsAvailable, fakeMail, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
 
@@ -89,6 +90,111 @@ export function createFakeAuthServer() {
   });
 }
 
+export function buildFakeStripeWebhook(session: Record<string, unknown>, secret: string) {
+  const timestamp = Math.floor(Date.now() / 1_000);
+  const payload = JSON.stringify({
+    id: `evt_${randomUUID()}`, object: 'event', api_version: Stripe.API_VERSION,
+    created: timestamp, livemode: false, pending_webhooks: 1,
+    type: 'checkout.session.completed', data: { object: session },
+  });
+  const signature = createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex');
+  return { payload, signature: `t=${timestamp},v1=${signature}` };
+}
+
+export function createFakeStripeServer(
+  webhookUrl: string,
+  webhookSecret: string,
+  onWebhookResponse?: (response: Response) => Promise<void>,
+) {
+  const sessions = new Map<string, Record<string, unknown>>();
+  const idempotency = new Map<string, unknown>();
+  const refunds = new Map<string, { id: string; created: number; payment_intent: string | null }>();
+  return createServer(async (req, res) => {
+    try {
+      const origin = `http://localhost:${req.socket.localPort}`;
+      const { pathname: path, searchParams } = new URL(req.url!, origin);
+      const key = String(req.headers['idempotency-key'] ?? '');
+      if (req.method === 'POST' && key && idempotency.has(key)) return json(res, idempotency.get(key));
+      const save = (value: unknown) => { if (key) idempotency.set(key, value); json(res, value); };
+      if (path === '/v1/checkout/sessions' && req.method === 'POST') {
+        const form = new URLSearchParams(await body(req));
+        const id = `cs_test_${randomUUID()}`;
+        const orderId = form.get('metadata[order_id]');
+        const session = {
+          id, object: 'checkout.session', status: 'open', payment_status: 'unpaid',
+          payment_intent: null, amount_total: Number(form.get('line_items[0][price_data][unit_amount]')),
+          currency: 'usd', metadata: orderId === null ? {} : { order_id: orderId },
+          client_reference_id: form.get('client_reference_id'), expires_at: Number(form.get('expires_at')),
+          success_url: form.get('success_url'), cancel_url: form.get('cancel_url'),
+          url: `${origin}/checkout/${id}`,
+        };
+        sessions.set(id, session);
+        return save(session);
+      }
+      if (path.startsWith('/v1/checkout/sessions/')) {
+        const session = sessions.get(path.split('/')[4]);
+        if (!session) return json(res, { error: { message: 'No fake session' } }, 404);
+        if (path.endsWith('/expire')) {
+          if (session.status !== 'open') {
+            return json(res, { error: { message: 'Checkout Session is no longer open', type: 'invalid_request_error' } }, 400);
+          }
+          session.status = 'expired';
+          session.url = null;
+        }
+        return save(session);
+      }
+      if (path === '/v1/refunds' && req.method === 'GET') {
+        const paymentIntent = searchParams.get('payment_intent');
+        const createdSince = Number(searchParams.get('created[gte]'));
+        const limit = Number(searchParams.get('limit') ?? 10);
+        const matching = [...refunds.values()].reverse().filter(refund =>
+          refund.created >= createdSince && (!paymentIntent || refund.payment_intent === paymentIntent));
+        const cursor = searchParams.get('starting_after');
+        const remaining = matching.slice(matching.findIndex(refund => refund.id === cursor) + 1);
+        return json(res, { object: 'list', has_more: remaining.length > limit, url: path, data: remaining.slice(0, limit) });
+      }
+      if (path === '/v1/refunds') {
+        const form = new URLSearchParams(await body(req));
+        const refundId = form.get('metadata[parking_refund_id]');
+        const refund = {
+          id: `re_${randomUUID()}`, object: 'refund', status: 'succeeded', currency: 'usd',
+          created: Math.floor(Date.now() / 1_000), amount: Number(form.get('amount')),
+          payment_intent: form.get('payment_intent'),
+          metadata: refundId === null ? {} : { parking_refund_id: refundId },
+        };
+        refunds.set(refund.id, refund);
+        return save(refund);
+      }
+      if (path.startsWith('/v1/refunds/')) return json(res, refunds.get(path.split('/').at(-1)!));
+      if (path.startsWith('/checkout/')) {
+        const session = sessions.get(path.split('/')[2]); if (!session) return json(res, { error: 'Missing fake checkout' }, 404);
+        if (req.method === 'POST') {
+          const action = new URLSearchParams(await body(req)).get('action');
+          if (action === 'pay' && session.status === 'open') {
+            session.status = 'complete';
+            session.payment_status = 'paid';
+            session.payment_intent = `pi_${randomUUID()}`;
+            session.url = null;
+            const { payload, signature } = buildFakeStripeWebhook(session, webhookSecret);
+            const response = await fetch(webhookUrl, {
+              method: 'POST', body: payload,
+              headers: { 'content-type': 'application/json', 'stripe-signature': signature },
+            });
+            await onWebhookResponse?.(response);
+            if (!response.ok) return json(res, { error: 'Application rejected signed fake webhook' }, 502);
+            res.writeHead(303, { Location: String(session.success_url).replace('{CHECKOUT_SESSION_ID}', String(session.id)) }); return res.end();
+          }
+          if (action === 'cancel') { res.writeHead(303, { Location: String(session.cancel_url) }); return res.end(); }
+          if (action === 'decline') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<h1>Fake Stripe: card declined</h1><a href="'+origin+path+'">Try again</a>'); }
+          return json(res, { error: 'Fake checkout is not payable' }, 400);
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(`<h1>Fake Stripe hosted checkout</h1><p>Test double. No real money.</p><p>$${(Number(session.amount_total)/100).toFixed(2)}</p><form method="post"><button name="action" value="pay">Pay</button><button name="action" value="decline">Decline</button><button name="action" value="cancel">Cancel</button></form>`);
+      }
+      json(res, { error: 'Unknown fake Stripe endpoint' }, 404);
+    } catch (error) { json(res, { error: String(error) }, 500); }
+  });
+}
+
 async function runLocalStack() {
   await assertPortsAvailable(Object.values(ports));
   const site = urls.app;
@@ -103,50 +209,8 @@ async function runLocalStack() {
   await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseUrl, site }));
   const emails: unknown[] = [];
   await writeFile('artifacts/emails.json', '[]');
-  const sessions = new Map<string, Record<string, unknown>>();
-  const idempotency = new Map<string, unknown>();
-  const refunds = new Map<string, unknown>();
-  const stripe = createServer(async (req, res) => {
-    try {
-      const path = new URL(req.url!, urls.stripe).pathname;
-      const key = String(req.headers['idempotency-key'] ?? '');
-      if (req.method === 'POST' && key && idempotency.has(key)) return json(res, idempotency.get(key));
-      const save = (value: unknown) => { if (key) idempotency.set(key, value); json(res, value); };
-      if (path === '/v1/checkout/sessions' && req.method === 'POST') {
-        const form = new URLSearchParams(await body(req)); const id = `cs_test_${randomUUID()}`;
-        const session = { id, object: 'checkout.session', status: 'open', payment_status: 'unpaid', payment_intent: null, amount_total: Number(form.get('line_items[0][price_data][unit_amount]')), currency: 'usd', metadata: { order_id: form.get('metadata[order_id]') }, client_reference_id: form.get('client_reference_id'), success_url: form.get('success_url'), cancel_url: form.get('cancel_url'), url: `${urls.stripe}/checkout/${id}` };
-        sessions.set(id, session); return save(session);
-      }
-      if (path.startsWith('/v1/checkout/sessions/')) {
-        const session = sessions.get(path.split('/')[4]); if (!session) return json(res, { error: { message: 'No fake session' } }, 404);
-        if (path.endsWith('/expire')) { if (session.status === 'complete') return json(res, { error: { message: 'Already paid' } }, 400); session.status = 'expired'; }
-        return save(session);
-      }
-      if (path === '/v1/refunds' && req.method === 'GET') return json(res, { object: 'list', has_more: false, url: path, data: [...refunds.values()] });
-      if (path === '/v1/refunds') { const form = new URLSearchParams(await body(req)); const refund = { id: `re_${randomUUID()}`, status: 'succeeded', amount: Number(form.get('amount')), payment_intent: form.get('payment_intent'), metadata: { parking_refund_id: form.get('metadata[parking_refund_id]') } }; refunds.set(refund.id, refund); return save(refund); }
-      if (path.startsWith('/v1/refunds/')) return json(res, refunds.get(path.split('/').at(-1)!));
-      if (path.startsWith('/checkout/')) {
-        const session = sessions.get(path.split('/')[2]); if (!session) return json(res, { error: 'Missing fake checkout' }, 404);
-        if (req.method === 'POST') {
-          const action = new URLSearchParams(await body(req)).get('action');
-          if (action === 'pay' && session.status === 'open') {
-            session.status = 'complete'; session.payment_status = 'paid'; session.payment_intent = `pi_${randomUUID()}`;
-            const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: 'event', type: 'checkout.session.completed', data: { object: session } });
-            const timestamp = Math.floor(Date.now()/1000);
-            const signature = createHmac('sha256', webhookSecret).update(`${timestamp}.${payload}`).digest('hex');
-            const response = await fetch(site+'/api/stripe/webhook', { method: 'POST', body: payload, headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${signature}` } });
-            await writeFile('artifacts/last-webhook.json', JSON.stringify({ status: response.status, body: await response.text() }));
-            if (!response.ok) return json(res, { error: 'Application rejected signed fake webhook' }, 502);
-            res.writeHead(303, { Location: String(session.success_url).replace('{CHECKOUT_SESSION_ID}', String(session.id)) }); return res.end();
-          }
-          if (action === 'cancel') { res.writeHead(303, { Location: String(session.cancel_url) }); return res.end(); }
-          if (action === 'decline') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<h1>Fake Stripe: card declined</h1><a href="'+session.url+'">Try again</a>'); }
-          return json(res, { error: 'Fake checkout is not payable' }, 400);
-        }
-        res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(`<h1>Fake Stripe hosted checkout</h1><p>Test double. No real money.</p><p>$${(Number(session.amount_total)/100).toFixed(2)}</p><form method="post"><button name="action" value="pay">Pay</button><button name="action" value="decline">Decline</button><button name="action" value="cancel">Cancel</button></form>`);
-      }
-      json(res, { error: 'Unknown fake Stripe endpoint' }, 404);
-    } catch (error) { json(res, { error: String(error) }, 500); }
+  const stripe = createFakeStripeServer(site + '/api/stripe/webhook', webhookSecret, async response => {
+    await writeFile('artifacts/last-webhook.json', JSON.stringify({ status: response.status, body: await response.text() }));
   });
   const smtp = new SMTPServer({
     secure: false,
