@@ -75,6 +75,14 @@ export default defineConfig([
   { plugins: { local: { rules: { "staff-loading": staffLoading, "plain-words": plainWords, "app-alerts": appAlerts } } } },
   { files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"], ignores: ["**/*.test.*"], rules: { "local/plain-words": "error" } },
   { files: ["tests/e2e/**/*.{ts,tsx}"], rules: { "local/app-alerts": "error" } },
+  {
+    files: ["{app,components,lib,scripts}/**/*.{ts,tsx}", "proxy.ts"],
+    ignores: ["lib/database-tls.ts", "**/*.test.*"],
+    rules: { "no-restricted-properties": ["error", {
+      property: "DATABASE_CA_CERT",
+      message: "Use databaseConnectionOptions from lib/database-tls.ts to select the database CA.",
+    }] },
+  },
   { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noNoReferrer] } },
   { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], ignores: ["tests/e2e/local-stack.ts"], rules: { "no-restricted-syntax": ["error", ...noFakeMailCopy] } },
   { files: ["app/**/*.test.{ts,tsx}"], rules: { "no-restricted-syntax": ["error", ...noRefresh, ...noFakeMailCopy] } },
