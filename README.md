@@ -32,7 +32,7 @@ flowchart LR
   Staff["Staff browser<br/>/staff"] -->|Supabase Auth sign-in| App
 ```
 
-1. The guest scans the QR sign (rendered at `/staff/signage`) and registers at `/` with plate, email, phone, make and duration. `app/(guest)/actions.ts` validates the form.
+1. The guest scans the QR sign (rendered at `/staff/signage`) and registers at `/` with plate, vehicle make, email and duration. `app/(guest)/actions.ts` validates the form.
 2. `lib/server/checkout.ts` holds a space and sends the guest to Stripe's hosted Checkout, which is asked for card payments. Checkout expires after about 31 minutes and the hold lasts five minutes longer.
 3. Stripe's hosted Checkout can show Apple Pay on supported devices, and Google Pay when enabled in Stripe, with no extra app code ([Apple Pay](https://docs.stripe.com/apple-pay?platform=web), [Google Pay](https://docs.stripe.com/google-pay?platform=web)). This has not been tested on a real iPhone here.
 4. Three paths can settle a paid order: the Stripe webhook (`/api/stripe/webhook`), the guest's return to `/p/[token]`, and the cron job. The SQL function `settle_order` applies a payment once. A late payment that can no longer be applied is refunded automatically (`lib/server/refunds.ts`).

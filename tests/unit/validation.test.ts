@@ -4,17 +4,12 @@ import {
   settingsSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema,
 } from "../../lib/validation";
 
-it.each([undefined, "", "call me", "12345"])("rejects an invalid guest phone number (%s)", (phone) => {
-  const result = registrationSchema.safeParse({ ...registration, phone });
-  expect(result.error?.flatten().fieldErrors.phone).toEqual([expect.stringMatching(/phone number/i)]);
-});
-
 // Brevo SMTP keys are long. The exact text does not matter here.
 const longKey = "k".repeat(100);
 const registrationFields = {
   room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
-const registration = { ...registrationFields, make: "Toyota", phone: "+1 (202) 555-0123" };
+const registration = { plate: " ab-123 ", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 120 };
 const settings = {
   propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1, 2], overnightDurations: [1, 2],
@@ -40,7 +35,7 @@ const schemaCases = [
 
 describe("plain-English validation feedback", () => {
   it.each(schemaCases)("covers empty and garbage input for %s", (_name, schema, valid) => {
-    const fields = { ...valid, ...("plate" in valid ? { make: "Ford", color: "Blue" } : {}) };
+    const fields = { ...valid, ...("plate" in valid ? { make: "Ford", ...(_name === "registration" ? {} : { color: "Blue" }) } : {}) };
     expect(schema.safeParse(fields).success).toBe(true);
     for (const field of Object.keys(fields)) {
       for (const value of [undefined, null, "", " ", "!".repeat(1100), {}, [], [0, NaN, "bad"], true, NaN, Infinity, -1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
@@ -110,16 +105,16 @@ describe("registration and staff validation", () => {
     expect(registrationSchema.parse(registration).plate).toBe("AB123");
     expect(vehicleUpdateSchema.parse({ plate: "ab-123" }).plate).toBe("AB123");
   });
-  it("requires guest plate and make and accepts omitted or blank room and color", () => {
-    const required = { plate: "ABC1234", make: "Toyota", email: "guest@example.com", phone: "2025550123", mode: "hourly", quantity: 60 };
-    expect(registrationSchema.safeParse(required).success).toBe(true);
-    expect(registrationSchema.safeParse({ ...required, room: " ", color: " " }).success).toBe(true);
-    expect(registrationSchema.safeParse({ ...required, make: undefined }).success).toBe(false);
-    expect(registrationSchema.safeParse({ ...required, plate: undefined }).success).toBe(false);
+  it("asks guests for plate, make and email only, and ignores anything else they send", () => {
+    const required = { plate: "ABC1234", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 60 };
+    expect(registrationSchema.parse({ ...required, phone: "call me", room: "101", color: "Red" })).toEqual(required);
+    for (const field of ["plate", "make", "email"]) {
+      expect(registrationSchema.safeParse({ ...required, [field]: undefined }).success).toBe(false);
+    }
   });
   it.each([[" a- ", false], [" a-1 ", true], [" abcd-1234 ", true], [" abcd-12345 ", false]])(
     "validates normalized plate length for %s across guest and staff writes", (plate, accepted) => {
-      const input = { ...registration, plate };
+      const input = { ...registration, room: "101", plate };
       expect(registrationSchema.safeParse(input).success).toBe(accepted);
       expect(staffCreateSchema.safeParse({ ...input, source: "manual", amountCents: 0 }).success).toBe(accepted);
       expect(vehicleUpdateSchema.safeParse({ plate }).success).toBe(accepted);
@@ -140,9 +135,9 @@ describe("registration and staff validation", () => {
     for (const quantity of [60, 75]) expect(extensionSchema.safeParse({ mode: "hourly", quantity }).success).toBe(true);
   });
   it("requires zero cents for complimentary permits", () => {
-    expect(staffCreateSchema.safeParse({ ...registration, source: "complimentary", amountCents: 0 }).success).toBe(true);
-    expect(staffCreateSchema.safeParse({ ...registration, source: "complimentary", amountCents: 100 }).success).toBe(false);
-    expect(staffCreateSchema.safeParse({ ...registration, source: "manual", amountCents: 100 }).success).toBe(true);
+    expect(staffCreateSchema.safeParse({ ...registrationFields, make: "Toyota", source: "complimentary", amountCents: 0 }).success).toBe(true);
+    expect(staffCreateSchema.safeParse({ ...registrationFields, make: "Toyota", source: "complimentary", amountCents: 100 }).success).toBe(false);
+    expect(staffCreateSchema.safeParse({ ...registrationFields, make: "Toyota", source: "manual", amountCents: 100 }).success).toBe(true);
   });
   it("requires an extension to move the end forward", () => {
     const input = { expectedEndsAt: "2027-03-14T15:00:00Z", newEndsAt: "2027-03-15T15:00:00Z", amountCents: 0, note: "Courtesy" };

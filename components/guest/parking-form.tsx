@@ -28,7 +28,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const serverNow = Date.parse(initialNow);
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
-  const [fields, setFields] = useState({ room: "", plate: "", make: "", color: "", email: "", phone: "" });
+  const [fields, setFields] = useState({ plate: "", make: "", email: "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
   useEffect(() => {
     const readNow = isExtension ? startServerClock(serverNow) : Date.now;
@@ -89,12 +89,9 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
           {([
             { name: "plate", label: "License plate", type: "text", autoComplete: "off", placeholder: "ABC1234", required: true, maxLength: 20 },
             { name: "make", label: "Vehicle make", type: "text", autoComplete: "off", placeholder: "Toyota", required: true, maxLength: 80 },
-            { name: "color", label: "Vehicle color", type: "text", autoComplete: "off", placeholder: "White", required: false, maxLength: 80 },
-            { name: "room", label: "Room number", type: "text", autoComplete: "off", placeholder: "204", required: false, maxLength: 30 },
             { name: "email", label: "Email address", type: "email", autoComplete: "email", required: true, maxLength: 254 },
-            { name: "phone", label: "Phone number", type: "tel", autoComplete: "tel", required: true, maxLength: 40 },
           ] as const).map(({ name, label, ...input }) => (
-            <div key={name} className={name === "email" || name === "phone" ? "col-span-2" : ""}>
+            <div key={name} className={name === "email" ? "col-span-2" : ""}>
               <label htmlFor={name} className="mb-2 block text-sm font-medium">
                 {label}{input.required && <span aria-hidden="true" className="ml-1 text-muted-foreground">*</span>}
               </label>

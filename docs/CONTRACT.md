@@ -41,11 +41,11 @@
 - `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here. The row survives Auth user deletion to preserve permit and refund history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
   staff creates and corrections require 2–8 letters or numbers after uppercasing and removing
-  whitespace and hyphens; legacy values remain readable), make, color, email, phone (required for new guest registrations, nullable for existing and staff-created permits), mode `hourly|overnight`, status `pending|active|cancelled|void`,
+  whitespace and hyphens; legacy values remain readable), make, color, email, phone (no longer collected; older permits keep theirs), mode `hourly|overnight`, status `pending|active|cancelled|void`,
   source `online|manual|complimentary`, starts_at, ends_at, created_by uuid, created_at,
   cancelled_at, cancel_reason. "Expired" is derived: active and ends_at <= now(). Never stored.
-  New guest registrations require vehicle make. Room and vehicle color are optional and stored as
-  null when omitted. Staff creation and legacy permits retain their existing field rules.
+  New guest registrations ask for plate, vehicle make and email only; room, color and phone are
+  stored as null. Staff creation and legacy permits retain their existing field rules.
 - `orders` (checkout intents and payment history): id, permit_id, kind `initial|extension`,
   method `stripe|offline`, quantity (minutes for hourly, nights for overnight), mode, unit_rate_cents, amount_cents, previous_ends_at,
   new_ends_at, status `pending|paid|void|refund_due`, hold_expires_at, stripe_session_id unique,
@@ -78,7 +78,8 @@ No over-capacity override. Lowering capacity below current use is allowed (avail
   link, or ask the front desk. Expired, cancelled and void permits do not block booking;
   staff creation and extensions do not use this restriction. Raises `capacity_full`.
 - `reserve_guest_permit(..., phone)` validates the required guest fields and calls the shared reservation
-  function. It stores the phone number in the same transaction. Staff can see it in permit details.
+  function. Guests are not asked for a phone number, so the app passes null. A number that is passed
+  must still be valid and is stored in the same transaction.
 - `reserve_extension(permit_id, quantity, mode, unit_rate, amount, previous_ends_at, new_ends_at,
   hold_until)` -> order_id, replaced_session_ids[]. Only for active, unexpired permits
   (`not_extendable`); `previous_ends_at` must equal current (`stale_quote`).

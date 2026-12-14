@@ -74,12 +74,8 @@ const registrationFields = z.object({
   quantity,
 }, { error: "Complete the registration form" });
 
-export const registrationSchema = registrationFields.extend({
-  room: optionalText("the room number", 30),
+export const registrationSchema = registrationFields.omit({ room: true, color: true }).extend({
   make: text("a vehicle make", 80),
-  phone: text("a phone number", 40)
-    .transform((value) => value.replace(/[\s().-]/g, ""))
-    .pipe(z.string().regex(/^\+?\d{7,15}$/, "Enter a valid phone number")),
 }).refine(validDuration, durationIssue);
 
 export const extensionSchema = z.object({ quantity, mode }, { error: "Choose parking and duration" })

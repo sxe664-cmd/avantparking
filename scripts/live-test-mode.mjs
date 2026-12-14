@@ -114,7 +114,6 @@ try {
   await page.getByLabel(/^License plate/).fill(plate);
   await page.getByLabel(/^Vehicle make/).fill("Test");
   await page.getByLabel(/^Email address/).fill("parking-live-test@example.com");
-  await page.getByLabel(/^Phone number/).fill("5555550100");
   await page.getByRole("radio", { name: "Hourly", exact: true }).check();
   // The hourly form starts at 60 minutes; Home also resets an adjustable dial to its minimum.
   const dial = page.getByRole("slider", { name: "Parking duration" });

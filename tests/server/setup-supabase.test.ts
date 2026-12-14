@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
@@ -22,7 +22,8 @@ test('setup runs twice without replaying migrations or replacing settings, and p
   try {
     await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
-    await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !/000[678]_.*\.sql$/.test(file) });
+    // An older install has only the migrations that existed then, never a later one.
+    await cp('supabase/migrations', previous, { recursive: true, filter: (file) => !file.endsWith('.sql') || basename(file) < '0006' });
     await applyMigrations(client, previous);
     const legacy = (await client.query(`
       WITH permits_to_seed AS (
@@ -41,8 +42,9 @@ test('setup runs twice without replaying migrations or replacing settings, and p
     expect((await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows).toEqual(first);
     expect(first.map(row => row.filename)).toContain('0006_hourly_minutes.sql');
     expect(first.map(row => row.filename)).toContain('0013_brevo_sender.sql');
+    // Later migrations may add columns. The old values must be unchanged.
     expect((await client.query('SELECT * FROM orders ORDER BY mode')).rows)
-      .toEqual(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
+      .toMatchObject(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
         order.mode === 'hourly' ? { ...order, quantity: 120 } : order));
     expect(first.length).toBeGreaterThanOrEqual(2);
     expect((await client.query('SELECT property_name FROM settings')).rows[0].property_name).toBe('Keep this property');

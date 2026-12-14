@@ -135,7 +135,7 @@ async function quiet() {
 async function act(a: Action) {
   fault = a.fault;
   const s = sessions.length ? sessions[a.target % sessions.length] : undefined;
-  const registration = { plate: `CAR${a.target % 3}`, make: 'Toyota', phone: '+12025550123',
+  const registration = { plate: `CAR${a.target % 3}`, make: 'Toyota',
     email: a.caps ? `GUEST${a.target % 3}@EXAMPLE.COM` : `guest${a.target % 3}@example.com`, mode: 'hourly' as const, quantity: 60 };
   switch (a.kind) {
     case 'book': reachable.add((await startCheckout(registration)).url); break;

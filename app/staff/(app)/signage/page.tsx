@@ -38,7 +38,7 @@ export default async function SignagePage() {
           />
           <ol role="list" className={styles.steps}>
             <li>Scan the QR code</li>
-            <li>Enter your room and vehicle details</li>
+            <li>Enter your vehicle details and email</li>
             <li>Choose your parking and pay</li>
           </ol>
         </article>

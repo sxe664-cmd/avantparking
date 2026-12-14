@@ -30,12 +30,9 @@ export interface MailAccount {
 }
 
 export interface RegistrationInput {
-  room?: string;
   plate: string;
   make: string;
-  color?: string;
   email: string;
-  phone: string;
   mode: ParkingMode;
   quantity: number;
 }
@@ -150,9 +147,10 @@ export interface PaymentRecord extends Order {
 }
 
 export interface ExtensionInput { quantity: number; mode: ParkingMode }
-export interface StaffCreateInput extends Omit<RegistrationInput, "phone" | "room" | "make"> {
+export interface StaffCreateInput extends Omit<RegistrationInput, "make"> {
   room: string;
   make?: string;
+  color?: string;
   source: "manual" | "complimentary";
   amountCents: number;
 }

@@ -17,7 +17,7 @@ import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
 const signer = new Stripe("sk_test_synthetic_checkout");
-const registration = { plate: "TEST-1", make: "Toyota", email: "guest@example.com", phone: "+1 (202) 555-0123", mode: "hourly", quantity: 60 } as const;
+const registration = { plate: "TEST-1", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 60 } as const;
 type SyntheticSession = {
   id: string;
   url: string;
@@ -176,13 +176,11 @@ it("refuses repeat guest payment with guidance to extend the existing permit", a
   await expect(startExtension(token, 60, "hourly")).resolves.toHaveProperty("url");
 });
 
-it("stores the normalized phone on the permit without exposing it on the guest permit link", async () => {
+it("books a guest without a phone number, room or vehicle color", async () => {
   const { token } = await open();
   const permit = await getPermitByToken(token);
-  expect(permit).not.toBeNull();
-  expect(permit).not.toHaveProperty("phone");
-  const { rows } = await db.pool.query("SELECT phone FROM permits WHERE id=$1", [permit!.id]);
-  expect(rows).toEqual([{ phone: "+12025550123" }]);
+  const { rows } = await db.pool.query("SELECT phone,room,color FROM permits WHERE id=$1", [permit!.id]);
+  expect(rows).toEqual([{ phone: null, room: null, color: null }]);
 });
 
 it("settles a replaced paid checkout before refusing a second payment in a one-space lot", async () => {

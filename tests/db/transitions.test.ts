@@ -66,6 +66,13 @@ test('guest reservations require plate and make and accept missing room and colo
   const { rows: [withDetails] } = await db.pool.query("SELECT room, color FROM permits WHERE plate='ABC1235'");
   expect(withDetails).toEqual({ room: '204', color: 'White' });
 });
+test('a guest reservation needs no phone number, and one that is given must still be valid', async () => {
+  const reserveGuest = (phone: string | null) => db.pool.query(`SELECT * FROM reserve_guest_permit(NULL,'ABC1234','Toyota',NULL,'guest@example.com','hourly',
+    60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',$1)`, [phone]);
+  await expect(reserveGuest('call me')).rejects.toThrow('invalid_phone');
+  const { rows: [{ permit_id }] } = await reserveGuest(null);
+  expect((await db.pool.query('SELECT phone FROM permits WHERE id=$1', [permit_id])).rows).toEqual([{ phone: null }]);
+});
 test('active parking rejects the same plate and email without another order or occupied space', async () => {
   const original = await reserve();
   await session(original.order_id);
