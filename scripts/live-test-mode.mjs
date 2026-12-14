@@ -157,7 +157,7 @@ try {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Parking dashboard" })).toBeVisible({ timeout: 60000 });
   step = "find paid permit";
-  await page.getByLabel("Search by plate, room, email or code").fill(plate);
+  await page.getByLabel("Search by plate, email or code").fill(plate);
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByRole("link", { name: new RegExp(`Open permit .*${plate}`, "i") }).click();
   const detail = page.getByRole("dialog");

@@ -22,10 +22,7 @@ export function VehicleFields({ vehicle }: { vehicle?: VehicleUpdateInput }) {
           aria-describedby={`${plateId}-hint`} />
         <p id={`${plateId}-hint`} className="text-sm text-muted-foreground">{PLATE_MIN} to {PLATE_MAX} letters and numbers</p>
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        <Label className="grid gap-1.5">Make (optional)<Input name="make" maxLength={80} defaultValue={vehicle?.make} /></Label>
-        <Label className="grid gap-1.5">Color (optional)<Input name="color" maxLength={80} defaultValue={vehicle?.color} /></Label>
-      </div>
+      <Label className="grid gap-1.5">Make (optional)<Input name="make" maxLength={80} defaultValue={vehicle?.make} /></Label>
     </>
   );
 }

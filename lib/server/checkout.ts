@@ -2,6 +2,7 @@ import "server-only";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import { refundLatePayment } from "./refunds";
+import { PERMIT_COLUMNS } from "./permit-columns";
 import { formatDateTime } from "../format";
 import { quote } from "../pricing";
 import { createPermitToken, verifyPermitToken } from "../token";
@@ -164,8 +165,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
 async function findPermit(token: string): Promise<Permit | null> {
   const id = verifyPermitToken(token);
   if (!id) return null;
-  const [permit] = await query<Permit>(`SELECT id,code,room,plate,make,color,email,mode,status,source,
-    starts_at,ends_at,created_by,created_at,cancelled_at,cancel_reason FROM permits WHERE id=$1`, [id]);
+  const [permit] = await query<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits WHERE id=$1`, [id]);
   return permit ?? null;
 }
 

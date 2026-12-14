@@ -45,7 +45,6 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   const link = `${site.replace(/\/$/, "")}/p/${createPermitToken(permit.id)}`;
   const title = titles[kind];
   const lines = [settings.propertyName, `Plate: ${permit.plate}`,
-    ...(permit.room ? [`Room: ${permit.room}`] : []),
     `Valid until: ${formatDateTime(permit.endsAt, settings.timezone)}`, `Amount: ${formatMoney(amountCents)}`];
   const messageId = `<${createHash("sha256").update(dedupeKey).digest("hex")}@avantparking>`;
   await sendAccountEmail({ to: permit.email, subject: title, messageId,

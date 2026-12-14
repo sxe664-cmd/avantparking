@@ -12,7 +12,7 @@ export function guestPermitStatus(permit: GuestPermit, now: number, reminderMinu
     : refundOrders.every((order) => order.refundedCents >= order.amountCents) ? "complete"
     : "attention";
   const paid = permit.orders.filter((order) => order.status === "paid").reduce((sum, order) => sum + order.amountCents, 0);
-  const vehicleDetails = [permit.room && `Room ${permit.room}`, permit.make, permit.color].filter(Boolean).join(" · ");
+  const vehicleDetails = permit.make ?? "";
   const version = createHash("sha256").update(JSON.stringify([
     state, pendingOrder, refundNotice, paid, permit.code, permit.plate, vehicleDetails, permit.startsAt, permit.endsAt,
     pendingOrder && permit.status === "active",

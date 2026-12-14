@@ -5,7 +5,7 @@ import type { GuestPermit } from "@/lib/types";
 
 const now = Date.parse("2026-12-08T10:00:00Z");
 const permit: GuestPermit = {
-  id: "private-id", code: "CODE", room: null, plate: "PARK1", make: null, color: null,
+  id: "private-id", code: "CODE", plate: "PARK1", make: null,
   email: "private@example.com", mode: "hourly", status: "active", source: "manual",
   startsAt: new Date(now).toISOString(), endsAt: new Date(now + 60 * 60_000).toISOString(),
   createdAt: new Date(now).toISOString(), createdBy: null, cancelledAt: null, cancelReason: null,

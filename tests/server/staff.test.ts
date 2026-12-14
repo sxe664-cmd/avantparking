@@ -16,8 +16,20 @@ beforeEach(async () => {
   await database.pool.query('UPDATE settings SET capacity=20');
 });
 async function create(plate='ABC123',amountCents=1000) {
-  return createStaffPermit({plate,room:'101',email:'guest@example.com',mode:'hourly',quantity:60,source:'manual',amountCents},staff);
+  return createStaffPermit({plate,email:'guest@example.com',mode:'hourly',quantity:60,source:'manual',amountCents},staff);
 }
+
+test('staff screens never receive the room, color or phone stored on an older permit', async () => {
+  const permit = await create('OLDCAR');
+  await database.pool.query("UPDATE permits SET room='418',color='Crimson',phone='+12025550188' WHERE id=$1",[permit.id]);
+  await database.pool.query(`INSERT INTO audit_events(permit_id,actor,action,details) VALUES($1,'old','vehicle_update',
+    '{"before":{"plate":"OLD1","make":"Ford","color":"Crimson"},"after":{"plate":"OLDCAR","make":"Ford","color":"Teal"}}')`,[permit.id]);
+  const detail = (await getPermitDetail(permit.id))!;
+  const sent = JSON.stringify([await listPermits(), detail]);
+  expect(sent).not.toMatch(/418|Crimson|Teal|2025550188/);
+  expect(detail.audit.map(entry => entry.details)).toContainEqual({ before: { plate: 'OLD1', make: 'Ford' }, after: { plate: 'OLDCAR', make: 'Ford' } });
+  expect((await listPermits({ q: '418' }))).toEqual([]);
+});
 
 test('parked now filters recent active permits, suppresses replaced overstays and orders by end time', async () => {
   const rows = [];
@@ -155,7 +167,7 @@ test('refund bound prevents overspending and vehicle correction has before/after
   const p = await create(); const detail = await getPermitDetail(p.id);
   await refundOrder(detail!.orders[0].id,800,'Partial',staff);
   await expect(refundOrder(detail!.orders[0].id,201,'Too much',staff)).rejects.toMatchObject({code:'over_refund'});
-  await updateVehicle(p.id,{plate:'new-123',make:'Ford',color:'Blue'},staff);
+  await updateVehicle(p.id,{plate:'new-123',make:'Ford'},staff);
   const updated = await getPermitDetail(p.id);
   expect(updated!.plate).toBe('NEW123');
   expect(updated!.audit.find(a=>a.action==='vehicle_update')!.details).toMatchObject({before:{plate:'ABC123'},after:{plate:'NEW123'}});

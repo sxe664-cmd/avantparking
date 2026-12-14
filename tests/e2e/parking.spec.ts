@@ -301,21 +301,23 @@ test('staff set a password before scripts load, change it in Settings, and canno
 
 test('staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue',async({page})=>{
   page.on('dialog',dialog=>dialog.accept()); await login(page); await expect(page.getByRole('heading',{name:'Parking dashboard'})).toBeVisible(); await capture(page,'dashboard');
-  await page.getByLabel('Search by plate, room, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
+  await page.getByLabel('Search by plate, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
   const detail = page.getByRole('dialog');
   await expect(detail.getByText('Paid', { exact:true })).toHaveCount(2);
   await expect(detail.getByText('Sent', { exact:true })).toHaveCount(2);
   await expect(detail.getByText(/· 1 attempt$/)).toHaveCount(2);
-  await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await page.getByLabel('License plate',{exact:true}).fill('E2EFIXED'); await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByText('Vehicle updated.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByLabel(/room|color/i)).toHaveCount(0); await page.getByLabel('License plate',{exact:true}).fill('E2EFIXED'); await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByText('Vehicle updated.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Extend permit',exact:true}).click(); const settings=(await pool.query('select timezone from settings')).rows[0]; await page.getByLabel(/New end time/).fill(formatInTimeZone(new Date(Date.now()+86400000*3),settings.timezone,"yyyy-MM-dd'T'HH:mm")); await page.getByLabel('Amount collected (USD)').fill('3.00'); await page.getByLabel('Note',{exact:true}).fill('E2E desk extension'); await page.getByRole('button',{name:'Extend permit',exact:true}).click(); await expect(page.getByText('Permit extended.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Refund',exact:true}).first().click(); await page.getByLabel('Refund amount (USD)').fill('1.00'); await page.getByLabel('Reason',{exact:true}).fill('E2E refund'); await page.getByRole('button',{name:'Refund payment',exact:true}).click(); await expect(page.getByText('Refund request recorded.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await page.getByLabel('Reason',{exact:true}).fill('E2E cancellation'); await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await expect(page.getByText('Permit cancelled.',{exact:true})).toBeVisible();
   const confirmation=(await emails()).find(e=>e.text.includes('E2EHOUR'))!; const link=confirmation.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; const guest=await page.context().newPage(); await guest.goto(link); await expect(guest.getByText('Cancelled',{exact:true})).toBeVisible(); await capture(guest,'cancelled'); await guest.close();
-  for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await dialog.getByLabel('Room',{exact:true}).fill('202'); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
+  for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await expect(dialog.getByLabel(/room|color/i)).toHaveCount(0); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
   // Hand calculation: hourly initial + hourly extension + overnight + the early-tap permit + desk extension $3 + manual $7 - refund $1.
   const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT','E2EEARLY') and o.method='stripe' and o.status='paid'")).rows;
   const expected=orders.reduce((sum,row)=>sum+row.amount_cents,0)+300+700-100;
   await page.goto('/staff'); await expect(page.getByLabel('Parking metrics')).toContainText(`$${(expected/100).toFixed(2)}`);
+  await expect(page.getByRole('columnheader', { name: 'Vehicle', exact: true })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Room', exact: true })).toHaveCount(0);
   const statusFilter = page.getByLabel('Permit status');
   await statusFilter.selectOption({ label:'Not paid' });
   await page.getByRole('button', { name:'Apply filters' }).click();
@@ -438,7 +440,7 @@ test('the open dashboard shows new cars and time left by itself and keeps what s
   await page.clock.install();
   await login(page);
   await waitForHydration(page);
-  const search = page.getByLabel('Search by plate, room, email or code');
+  const search = page.getByLabel('Search by plate, email or code');
   await search.fill('half typed');
   const guest = await (await browser.newContext({ baseURL: urls.app })).newPage();
   await purchase(guest, 'E2ELIVE');
@@ -486,7 +488,7 @@ base('the open dashboard comes back by itself after a database outage', async ({
   await page.clock.install();
   await login(page);
   await waitForHydration(page);
-  const search = page.getByLabel('Search by plate, room, email or code');
+  const search = page.getByLabel('Search by plate, email or code');
   const stale = page.getByText(/Not updating/);
   const down = () => pool.query('ALTER TABLE staff RENAME TO staff_down');
   const up = () => pool.query('ALTER TABLE staff_down RENAME TO staff');

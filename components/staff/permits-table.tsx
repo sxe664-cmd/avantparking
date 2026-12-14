@@ -26,7 +26,7 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
   return (
     <Table className="table-fixed sm:table-auto">
       <TableHeader><TableRow>
-        <TableHead>Vehicle</TableHead><TableHead className="hidden sm:table-cell">Room</TableHead>
+        <TableHead>Vehicle</TableHead>
         <TableHead className="hidden lg:table-cell">Email</TableHead>
         <TableHead>Status / Time left</TableHead><TableHead className="hidden sm:table-cell">Valid until</TableHead>
       </TableRow></TableHeader>
@@ -38,9 +38,8 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
                 <Link href={permitHref(permit.id)} prefetch={false} scroll={false} id={`permit-${permit.id}`}
                   aria-label={`Open permit ${permit.code} for ${permit.plate}`}
                   className="font-semibold break-words hover:underline">{permit.plate}</Link>
-                <p className="text-xs text-muted-foreground">{permit.code}{permit.room && <span className="sm:hidden"> · Room {permit.room}</span>}</p>
+                <p className="text-xs text-muted-foreground">{permit.code}</p>
               </TableCell>
-              <TableCell className="hidden sm:table-cell">{permit.room || "—"}</TableCell>
               <TableCell className="hidden whitespace-normal break-all lg:table-cell">{permit.email}</TableCell>
               <TableCell className="whitespace-normal">
                 <StaffStatus status={permit.status === "active" && Date.parse(permit.endsAt) <= now ? "expired" : permit.status} />
@@ -51,7 +50,7 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
             </TableRow>
           );
         })}
-        {!permits.length && <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">No permits match these filters.</TableCell></TableRow>}
+        {!permits.length && <TableRow><TableCell colSpan={4} className="h-24 text-center text-muted-foreground">No permits match these filters.</TableCell></TableRow>}
       </TableBody>
     </Table>
   );

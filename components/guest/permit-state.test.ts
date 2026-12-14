@@ -4,7 +4,7 @@ import { permitState } from "./permit-state";
 
 const now = Date.parse("2026-12-04T12:00:00Z");
 const permit: GuestPermit = {
-  id: "permit", code: "AV123", room: "101", plate: "ABC123", make: null, color: null,
+  id: "permit", code: "AV123", plate: "ABC123", make: null,
   email: "guest@example.com", mode: "hourly", status: "active", source: "online",
   startsAt: "2026-12-04T11:00:00Z", endsAt: "2026-12-04T13:00:00Z",
   createdBy: null, createdAt: "2026-12-04T11:00:00Z", cancelledAt: null, cancelReason: null, orders: [],

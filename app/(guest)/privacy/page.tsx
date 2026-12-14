@@ -7,7 +7,7 @@ export default function PrivacyPage() {
   return <GuestLegalPage title="Privacy Policy">
     <section>
       <h2>Information we collect</h2>
-      <p>When you register, {parkingOperator} collects your license plate, vehicle make, email address and selected parking duration and type. When staff create a permit for you at the front desk, they also record your room number and can record your vehicle color. We keep records of permits, payments, refunds and parking emails.</p>
+      <p>When you register, {parkingOperator} collects your license plate, vehicle make, email address and selected parking duration and type. We keep records of permits, payments, refunds and parking emails.</p>
     </section>
     <section>
       <h2>How we use your information</h2>

@@ -277,7 +277,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     const replies = await Promise.all([deliver(session), deliver(session)]);
     expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
     expect(await getPermitByToken(token)).toMatchObject({
-      status: "active", plate: "TEST1", make: "Toyota", room: null, color: null,
+      status: "active", plate: "TEST1", make: "Toyota",
       orders: [{ status: "paid", stripeSessionId: session.id, amountCents: 300 }],
     });
     const key = "confirmation:" + session.metadata.order_id;

@@ -135,12 +135,12 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
         }}>
         <SheetHeader className="border-b px-5 py-5 sm:px-6">
           <SheetTitle className="pr-6 text-xl">{permit.plate} <span className="text-muted-foreground">· {permit.code}</span></SheetTitle>
-          <SheetDescription>{permit.room && <>Room {permit.room} · </>}{permit.email}{permit.phone && <> · <a className="underline" href={`tel:${permit.phone}`}>{permit.phone}</a></>}</SheetDescription>
+          <SheetDescription>{permit.email}</SheetDescription>
         </SheetHeader>
         <div className="grid gap-5 px-5 py-5 sm:px-6">
           <dl className="grid gap-3 text-sm sm:grid-cols-2 [&_dt]:text-xs [&_dt]:text-muted-foreground">
             <div><dt>Status</dt><dd className="mt-1"><StaffStatus status={status} /></dd></div>
-            <div><dt>Vehicle</dt><dd>{[permit.color, permit.make].filter(Boolean).join(" ") || "No make or color recorded"}</dd></div>
+            <div><dt>Vehicle</dt><dd>{permit.make || "No make recorded"}</dd></div>
             <div><dt>Valid from</dt><dd>{date(permit.startsAt)}</dd></div>
             <div><dt>Valid until</dt><dd>{date(permit.endsAt)}</dd></div>
             <div><dt>Type</dt><dd className="capitalize">{permit.mode} · {permit.source}</dd></div>
@@ -158,7 +158,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
             <form key={refundOrder?.id ?? operationTitle} method="post" aria-labelledby={headingId} onSubmit={submit} className="rounded-md border bg-card p-3">
               <fieldset className="grid min-w-0 gap-3" disabled={pending}>
                 <legend id={headingId} ref={formHeading} tabIndex={-1} className="mb-2 text-sm font-semibold">{operationTitle}</legend>
-                {operation === "vehicle" && <VehicleFields vehicle={{ plate: permit.plate, make: permit.make ?? "", color: permit.color ?? "" }} />}
+                {operation === "vehicle" && <VehicleFields vehicle={{ plate: permit.plate, make: permit.make ?? "" }} />}
                 {operation === "extend" && (
                   <>
                     <Label className="grid gap-1.5">New end time ({timezone})

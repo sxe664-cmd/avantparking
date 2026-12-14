@@ -7,7 +7,7 @@ import {
 // Brevo SMTP keys are long. The exact text does not matter here.
 const longKey = "k".repeat(100);
 const registrationFields = {
-  room: "101", plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
+  plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
 const registration = { plate: " ab-123 ", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 120 };
 const settings = {
@@ -21,7 +21,7 @@ const schemaCases = [
   ["registration", registrationSchema, registration],
   ["extension", extensionSchema, { mode: "hourly", quantity: 120 }],
   ["staff create", staffCreateSchema, { ...registrationFields, source: "manual", amountCents: 100 }],
-  ["vehicle update", vehicleUpdateSchema, { plate: "AB123", make: "Ford", color: "Blue" }],
+  ["vehicle update", vehicleUpdateSchema, { plate: "AB123", make: "Ford" }],
   ["staff extend", staffExtendSchema, {
     expectedEndsAt: "2027-03-14T15:00:00Z", newEndsAt: "2027-03-15T15:00:00Z", amountCents: 0, note: "Courtesy",
   }],
@@ -35,7 +35,7 @@ const schemaCases = [
 
 describe("plain-English validation feedback", () => {
   it.each(schemaCases)("covers empty and garbage input for %s", (_name, schema, valid) => {
-    const fields = { ...valid, ...("plate" in valid ? { make: "Ford", ...(_name === "registration" ? {} : { color: "Blue" }) } : {}) };
+    const fields = { ...valid, ...("plate" in valid ? { make: "Ford" } : {}) };
     expect(schema.safeParse(fields).success).toBe(true);
     for (const field of Object.keys(fields)) {
       for (const value of [undefined, null, "", " ", "!".repeat(1100), {}, [], [0, NaN, "bad"], true, NaN, Infinity, -1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
@@ -114,7 +114,7 @@ describe("registration and staff validation", () => {
   });
   it.each([[" a- ", false], [" a-1 ", true], [" abcd-1234 ", true], [" abcd-12345 ", false]])(
     "validates normalized plate length for %s across guest and staff writes", (plate, accepted) => {
-      const input = { ...registration, room: "101", plate };
+      const input = { ...registration, plate };
       expect(registrationSchema.safeParse(input).success).toBe(accepted);
       expect(staffCreateSchema.safeParse({ ...input, source: "manual", amountCents: 0 }).success).toBe(accepted);
       expect(vehicleUpdateSchema.safeParse({ plate }).success).toBe(accepted);

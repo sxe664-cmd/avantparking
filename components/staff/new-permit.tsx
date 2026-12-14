@@ -98,10 +98,7 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
                 <option value="manual">Manual (paid at desk)</option><option value="complimentary">Complimentary</option>
               </select>
             </Label>
-            <div className="grid grid-cols-[1fr_2fr] gap-2">
-              <Label className="grid gap-1.5">Room<Input name="room" required maxLength={30} /></Label>
-              <Label className="grid gap-1.5">Guest email<Input name="email" type="email" required maxLength={254} /></Label>
-            </div>
+            <Label className="grid gap-1.5">Guest email<Input name="email" type="email" required maxLength={254} /></Label>
             <VehicleFields />
             <div className={mode === "overnight" ? "grid grid-cols-2 gap-2" : undefined}>
               <Label className="grid gap-1.5">Parking type

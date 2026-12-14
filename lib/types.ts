@@ -45,10 +45,8 @@ export interface Staff {
 export interface Permit {
   id: string;
   code: string;
-  room: string | null;
   plate: string;
   make: string | null;
-  color: string | null;
   email: string;
   mode: ParkingMode;
   status: PermitStatus;
@@ -132,7 +130,6 @@ export interface Dashboard {
 
 export type PermitListItem = Permit;
 export interface PermitDetail extends Permit {
-  phone: string | null;
   orders: Order[];
   refunds: Refund[];
   audit: AuditEvent[];
@@ -141,20 +138,17 @@ export interface PermitDetail extends Permit {
 
 export interface PaymentRecord extends Order {
   permitCode: string;
-  room: string | null;
   plate: string;
   refundedCents: number;
 }
 
 export interface ExtensionInput { quantity: number; mode: ParkingMode }
 export interface StaffCreateInput extends Omit<RegistrationInput, "make"> {
-  room: string;
   make?: string;
-  color?: string;
   source: "manual" | "complimentary";
   amountCents: number;
 }
-export interface VehicleUpdateInput { plate: string; make?: string; color?: string }
+export interface VehicleUpdateInput { plate: string; make?: string }
 export interface StaffExtendInput {
   newEndsAt: string;
   expectedEndsAt: string;

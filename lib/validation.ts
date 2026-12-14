@@ -65,16 +65,14 @@ const durations = (label: string) => z.array(z.unknown(), { error: `Choose ${lab
   }).pipe(z.array(quantity));
 
 const registrationFields = z.object({
-  room: text("a room number", 30),
   plate,
   make: optionalText("the vehicle make"),
-  color: optionalText("the vehicle color"),
   email: text("an email address", 254).pipe(z.string().email({ error: "Enter a valid email address", abort: true })),
   mode,
   quantity,
 }, { error: "Complete the registration form" });
 
-export const registrationSchema = registrationFields.omit({ room: true, color: true }).extend({
+export const registrationSchema = registrationFields.extend({
   make: text("a vehicle make", 80),
 }).refine(validDuration, durationIssue);
 
@@ -86,7 +84,7 @@ export const staffCreateSchema = registrationFields.extend({
 }).refine(validDuration, durationIssue).refine((value) => value.source !== "complimentary" || value.amountCents === 0, {
   message: "Complimentary permits must have a zero amount", path: ["amountCents"],
 });
-export const vehicleUpdateSchema = z.object({ plate, make: optionalText("the vehicle make"), color: optionalText("the vehicle color") }, { error: "Enter the vehicle details" });
+export const vehicleUpdateSchema = z.object({ plate, make: optionalText("the vehicle make") }, { error: "Enter the vehicle details" });
 export const staffExtendSchema = z.object({
   newEndsAt: dateTime("the new end time"),
   expectedEndsAt: dateTime("the current end time"),

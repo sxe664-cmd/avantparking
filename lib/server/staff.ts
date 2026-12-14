@@ -4,6 +4,7 @@ import { quote } from "../pricing";
 import type { AuditEvent, Dashboard, Notification, Order, PaymentRecord, Permit, PermitDetail, PermitListFilters, PermitListItem, Refund, StaffCreateInput, StaffExtendInput, VehicleUpdateInput } from "../types";
 import { cancelSchema, normalizePlate, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "../validation";
 import { AppError } from "./errors";
+import { PERMIT_COLUMNS } from "./permit-columns";
 import { submitStripeRefund } from "./refunds";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
@@ -37,20 +38,22 @@ export async function getDashboard(): Promise<Dashboard> {
 export async function listPermits(filters: PermitListFilters = {}): Promise<PermitListItem[]> {
   const escape = (value: string) => value.replace(/[\\%_]/g, "\\$&");
   const q = filters.q?.trim() ?? "";
-  return db<Permit>(`SELECT p.* FROM permits p WHERE
-    ($1='' OR ($2<>'%%' AND plate ILIKE $2 ESCAPE '\\') OR room ILIKE $3 ESCAPE '\\' OR email ILIKE $3 ESCAPE '\\' OR code ILIKE $3 ESCAPE '\\')
+  return db<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits p WHERE
+    ($1='' OR ($2<>'%%' AND plate ILIKE $2 ESCAPE '\\') OR email ILIKE $3 ESCAPE '\\' OR code ILIKE $3 ESCAPE '\\')
     AND ($4='all' OR ($4='now' AND status='active' AND ends_at>now()-interval '24 hours'
       AND (ends_at>now() OR NOT EXISTS (SELECT 1 FROM permits current WHERE current.plate=p.plate AND current.status='active' AND current.ends_at>now()))) OR ($4='expired' AND status='active' AND ends_at<=now()) OR ($4='active' AND status='active' AND ends_at>now()) OR ($4 NOT IN ('expired','active','now') AND status=$4))
     ORDER BY CASE WHEN $4 IN ('now','active') THEN ends_at END ASC,
       CASE WHEN $4 NOT IN ('now','active') THEN created_at END DESC,id`, [q, `%${escape(normalizePlate(q))}%`, `%${escape(q)}%`, filters.status ?? (q ? "all" : "now")]);
 }
 export async function getPermitDetail(id: string): Promise<PermitDetail | null> {
-  const [permit] = await db<Permit & { phone: string | null }>("SELECT * FROM permits WHERE id=$1", [id]);
+  const [permit] = await db<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits WHERE id=$1`, [id]);
   if (!permit) return null;
   const [orders, refunds, audit, notifications] = await Promise.all([
     db<Order>("SELECT * FROM orders WHERE permit_id=$1 ORDER BY created_at DESC,id", [id]),
     db<Refund>("SELECT r.* FROM refunds r JOIN orders o ON o.id=r.order_id WHERE o.permit_id=$1 ORDER BY r.created_at DESC,r.id", [id]),
-    db<AuditEvent>("SELECT * FROM audit_events WHERE permit_id=$1 ORDER BY created_at DESC,id", [id]),
+    // Vehicle corrections recorded before color was dropped still hold it.
+    db<AuditEvent>(`SELECT id,permit_id,actor,action,created_at,details #- '{before,color}' #- '{after,color}' AS details
+      FROM audit_events WHERE permit_id=$1 ORDER BY created_at DESC,id`, [id]),
     db<Notification>("SELECT * FROM notifications WHERE permit_id=$1 ORDER BY created_at DESC,id", [id]),
   ]);
   return { ...permit, orders, refunds, audit, notifications };
@@ -60,19 +63,19 @@ export async function createStaffPermit(input: StaffCreateInput, staffId: string
   let priced;
   try { priced = quote(await getSettings(), v.mode, v.quantity, new Date()); }
   catch (e) { if (e instanceof RangeError) throw new AppError("invalid_input", e.message); throw e; }
-  const [created] = await db<{ id: string }>("SELECT create_staff_permit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) AS id",
-    [v.room,v.plate,v.make ?? "",v.color ?? "",v.email,v.mode,v.source,v.quantity,priced.unitRateCents,priced.startsAt,priced.endsAt,v.amountCents,staffId]);
-  const [permit] = await db<Permit>("SELECT * FROM permits WHERE id=$1", [created.id]);
+  const [created] = await db<{ id: string }>("SELECT create_staff_permit(NULL,$1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS id",
+    [v.plate,v.make ?? "",v.email,v.mode,v.source,v.quantity,priced.unitRateCents,priced.startsAt,priced.endsAt,v.amountCents,staffId]);
+  const [permit] = await db<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits WHERE id=$1`, [created.id]);
   return permit;
 }
 export async function updateVehicle(id: string, input: VehicleUpdateInput, staffId: string): Promise<void> {
   const v = vehicleUpdateSchema.parse(input);
   const rows = await db<{ id: string }>(`WITH before AS MATERIALIZED (SELECT * FROM permits WHERE id=$1 FOR UPDATE),
-    changed AS (UPDATE permits p SET plate=$2,make=$3,color=$4 FROM before b WHERE p.id=b.id RETURNING p.*),
+    changed AS (UPDATE permits p SET plate=$2,make=$3 FROM before b WHERE p.id=b.id RETURNING p.*),
     audit AS (INSERT INTO audit_events(permit_id,actor,action,details)
-      SELECT c.id,$5,'vehicle_update',jsonb_build_object('before',jsonb_build_object('plate',b.plate,'make',b.make,'color',b.color),
-      'after',jsonb_build_object('plate',c.plate,'make',c.make,'color',c.color)) FROM changed c JOIN before b ON b.id=c.id RETURNING id)
-    SELECT id FROM changed`, [id,v.plate,v.make ?? "",v.color ?? "",staffId]);
+      SELECT c.id,$4,'vehicle_update',jsonb_build_object('before',jsonb_build_object('plate',b.plate,'make',b.make),
+      'after',jsonb_build_object('plate',c.plate,'make',c.make)) FROM changed c JOIN before b ON b.id=c.id RETURNING id)
+    SELECT id FROM changed`, [id,v.plate,v.make ?? "",staffId]);
   if (!rows.length) throw new AppError("not_found", "Permit not found.");
 }
 export async function staffExtend(id: string, input: StaffExtendInput, staffId: string): Promise<void> {
@@ -115,7 +118,7 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   return refund;
 }
 export async function listPayments(): Promise<PaymentRecord[]> {
-  return db<PaymentRecord>(`SELECT o.*,p.code AS permit_code,p.room,p.plate,
+  return db<PaymentRecord>(`SELECT o.*,p.code AS permit_code,p.plate,
     (SELECT coalesce(sum(r.amount_cents),0)::int FROM refunds r WHERE r.order_id=o.id AND r.status='succeeded') AS refunded_cents
     FROM orders o JOIN permits p ON p.id=o.permit_id ORDER BY o.created_at DESC,o.id`);
 }
