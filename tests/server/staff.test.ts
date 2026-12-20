@@ -21,14 +21,14 @@ async function create(plate='ABC123',amountCents=1000) {
 
 test('staff screens never receive the room, color or phone stored on an older permit', async () => {
   const permit = await create('OLDCAR');
-  await database.pool.query("UPDATE permits SET room='418',color='Crimson',phone='+12025550188' WHERE id=$1",[permit.id]);
+  await database.pool.query("UPDATE permits SET room='QX418',color='Crimson',phone='+12025550188' WHERE id=$1",[permit.id]);
   await database.pool.query(`INSERT INTO audit_events(permit_id,actor,action,details) VALUES($1,'old','vehicle_update',
     '{"before":{"plate":"OLD1","make":"Ford","color":"Crimson"},"after":{"plate":"OLDCAR","make":"Ford","color":"Teal"}}')`,[permit.id]);
   const detail = (await getPermitDetail(permit.id))!;
   const sent = JSON.stringify([await listPermits(), detail]);
-  expect(sent).not.toMatch(/418|Crimson|Teal|2025550188/);
+  expect(sent).not.toMatch(/QX418|Crimson|Teal|2025550188/);
   expect(detail.audit.map(entry => entry.details)).toContainEqual({ before: { plate: 'OLD1', make: 'Ford' }, after: { plate: 'OLDCAR', make: 'Ford' } });
-  expect((await listPermits({ q: '418' }))).toEqual([]);
+  expect((await listPermits({ q: 'QX418' }))).toEqual([]);
 });
 
 test('parked now filters recent active permits, suppresses replaced overstays and orders by end time', async () => {
