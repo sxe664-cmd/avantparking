@@ -39,6 +39,7 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
  * Runs one migration file inside the caller's transaction. Files wrap themselves in BEGIN and COMMIT, which are
  * removed; the rest runs through PL/pgSQL EXECUTE, where Postgres itself refuses any other transaction control,
  * so no file can commit part of itself. Call it inside a transaction.
+ * EXECUTE also refuses SELECT ... INTO a table; write CREATE TABLE ... AS instead.
  */
 export async function runMigration(client: ClientBase, sql: string) {
   const body = sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');

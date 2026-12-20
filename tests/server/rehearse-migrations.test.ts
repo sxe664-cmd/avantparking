@@ -141,3 +141,19 @@ test('a real property whose slug could match the probe does not break the rehear
   const checks = await rehearseWith("BEGIN;\nINSERT INTO public.properties(slug, name, timezone) VALUES ('rehearsal-probe', 'Real', 'UTC');\nCOMMIT;\n");
   expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: true });
 });
+
+test('a migration that points the app at another property fails the separation check', async () => {
+  const checks = await rehearseWith(`BEGIN;
+CREATE OR REPLACE FUNCTION public.current_property_id() RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER
+  AS $$ SELECT last_value::integer FROM public.properties_id_seq $$; -- the newest property, which is the probe
+COMMIT;
+`);
+  expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: false });
+});
+
+test('SELECT INTO a table is refused cleanly, and CREATE TABLE AS is the form that works', async () => {
+  const refused = await rehearseWith('BEGIN;\nSELECT 1 AS n INTO TEMP TABLE migration_scratch;\nCOMMIT;\n');
+  expect(refused.at(-1)).toMatchObject({ name: 'applies 0999_extra.sql', ok: false, detail: 'database error 0A000' });
+  const works = await rehearseWith('BEGIN;\nCREATE TEMP TABLE migration_scratch AS SELECT 1 AS n;\nCOMMIT;\n');
+  expect(works.filter(check => !check.ok)).toEqual([]);
+});

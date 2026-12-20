@@ -53,7 +53,9 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
     const changed = Object.keys(before).filter(table => !CACHE_TABLES.has(table) && after[table] !== before[table]);
     checks.push({ name: 'keeps every row', ok: !changed.length, detail: changed.join(', ') || undefined });
     if ((await client.query("SELECT to_regprocedure('public.require_property_scope()') IS NOT NULL AS present")).rows[0].present) {
-      await client.query("SELECT set_config('app.property_id', (SELECT min(id)::text FROM public.properties), true)");
+      // Fixed here, outside anything a migration can redefine, so every check below compares against it.
+      const expected: number = (await client.query('SELECT min(id) AS id FROM public.properties')).rows[0].id;
+      await client.query("SELECT set_config('app.property_id', $1::text, true)", [expected]);
       await client.query('SAVEPOINT probe');
       try {
         await client.query('SELECT public.void_order(NULL)');
@@ -73,12 +75,12 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
         await client.query('SET LOCAL ROLE parking_app');
         // Every other property counts, not just the probe, and the app must still see its own property.
         const app = (await client.query(`SELECT public.require_property_scope() AS property,
-          (SELECT count(*)::int FROM public.permits WHERE property_id <> public.current_property_id()) AS other_permits,
-          (SELECT count(*)::int FROM public.properties WHERE id <> public.current_property_id()) AS other_properties,
-          (SELECT count(*)::int FROM public.properties WHERE id = public.current_property_id()) AS own`)).rows[0];
-        const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id <> public.current_property_id()')).rowCount;
+          (SELECT count(*)::int FROM public.permits WHERE property_id <> $1) AS other_permits,
+          (SELECT count(*)::int FROM public.properties WHERE id <> $1) AS other_properties,
+          (SELECT count(*)::int FROM public.properties WHERE id = $1) AS own`, [expected])).rows[0];
+        const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id <> $1', [expected])).rowCount;
         checks.push({ name: 'the app role sees only its property',
-          ok: app.other_permits === 0 && app.other_properties === 0 && changedElsewhere === 0 && app.own === 1,
+          ok: app.property === expected && app.other_permits === 0 && app.other_properties === 0 && changedElsewhere === 0 && app.own === 1,
           detail: `property ${app.property}` });
       } catch (error) {
         // A policy that lets the app write another property's rows can also make the probe itself fail.
