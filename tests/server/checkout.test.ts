@@ -14,7 +14,7 @@ import { saveMailAccount } from "@/lib/server/mail-account";
 import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
 import { getSettings, updateSettings } from "@/lib/server/settings";
 import { cancelPermit, refundOrder } from "@/lib/server/staff";
-import { startDatabase } from "../db/harness";
+import { seedOtherProperties, startDatabase } from "../db/harness";
 import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 
 const webhookSecret = "whsec_synthetic_checkout";
@@ -174,6 +174,7 @@ beforeEach(async () => {
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
+  await seedOtherProperties(db.ownerPool);
   await db.pool.query("UPDATE properties SET name='Avant Parking'");
   await db.pool.query("UPDATE settings SET capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
 });

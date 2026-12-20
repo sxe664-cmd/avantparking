@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { startDatabase } from '../db/harness';
+import { seedOtherProperties, startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
 vi.mock('../../lib/db', async (original) => ({ ...await original<typeof import('../../lib/db')>(), query: async (text: string, params: unknown[]) => {
   const { rows } = await database.pool.query(text, params);
@@ -12,6 +12,7 @@ afterAll(async () => { if (database) await database.stop(); },30000);
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
+  await seedOtherProperties(database.ownerPool);
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
   await database.pool.query('UPDATE settings SET capacity=20');
 });
@@ -104,12 +105,12 @@ test('failed offline refund completion leaves no reservation and the full amount
   const permit = await create();
   const detail = (await getPermitDetail(permit.id))!;
   const orderId = detail.orders[0].id;
-  await database.pool.query("ALTER TABLE refunds ADD CONSTRAINT test_refund_finish CHECK (status <> 'succeeded') NOT VALID");
+  await database.ownerPool.query("ALTER TABLE refunds ADD CONSTRAINT test_refund_finish CHECK (status <> 'succeeded') NOT VALID");
   try {
     await expect(refundOrder(orderId,1000,'Return payment',staff)).rejects.toMatchObject({code:'invalid_input'});
     expect((await getPermitDetail(permit.id))!.refunds).toEqual([]);
   } finally {
-    await database.pool.query('ALTER TABLE refunds DROP CONSTRAINT test_refund_finish');
+    await database.ownerPool.query('ALTER TABLE refunds DROP CONSTRAINT test_refund_finish');
   }
   expect(await refundOrder(orderId,1000,'Return payment',staff)).toMatchObject({amountCents:1000,status:'succeeded'});
 });

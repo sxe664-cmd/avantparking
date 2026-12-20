@@ -58,7 +58,7 @@ test("shared database limit admits only one concurrent alert and opens after thi
   await Promise.all([reportIncident(incident), reportIncident(incident)]);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1); expect(log).toHaveBeenCalledTimes(2);
-  await database.pool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+  await database.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
   vi.setSystemTime(Date.now() + 31 * 60_000);
   reportIncident(incident); await flushIncidents(); expect(slack.messages).toHaveLength(2);
 });
@@ -89,8 +89,8 @@ test("real pg SQLSTATE class is safe structured context", async () => {
 });
 
 test("staff_mutation_failed from a real database refusal", async () => {
-  await database.pool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
-  await database.pool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON permits FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
+  await database.ownerPool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
+  await database.ownerPool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON permits FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
   try {
     const {rows:[permit]} = await database.pool.query("INSERT INTO permits(make,plate,email,mode,status,source,starts_at,ends_at) VALUES('Toyota','PRIVATEPLATE','distinctive-guest@example.test','hourly','active','online',now(),now()+interval '1 hour') RETURNING id");
     await correctVehicle(permit.id,{plate:"ABC123",make:"Toyota"});
@@ -101,12 +101,12 @@ test("staff_mutation_failed from a real database refusal", async () => {
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
   } finally {
-    await database.pool.query("DROP TRIGGER incident_refuse ON permits; DROP FUNCTION incident_refuse()");
+    await database.ownerPool.query("DROP TRIGGER incident_refuse ON permits; DROP FUNCTION incident_refuse()");
   }
 });
 test("settings_save_failed from a real database refusal", async () => {
-  await database.pool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
-  await database.pool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
+  await database.ownerPool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
+  await database.ownerPool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
   try {
     const form = new FormData();
     for (const [key,value] of Object.entries({propertyName:"Incident Test Hotel",capacity:"20",timezone:"America/New_York",checkoutTime:"11:00",hourlyRateCents:"3",nightlyRateCents:"20",hourlyEnabled:"on",overnightEnabled:"on",hourlyDurations:"1,2",overnightDurations:"1,2",reminderMinutes:"15"})) form.set(key,value);
@@ -116,11 +116,11 @@ test("settings_save_failed from a real database refusal", async () => {
     expect(slack.messages[0].text).toContain("settings_save_failed");
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
-  } finally { await database.pool.query("DROP TRIGGER incident_refuse ON settings; DROP FUNCTION incident_refuse()"); }
+  } finally { await database.ownerPool.query("DROP TRIGGER incident_refuse ON settings; DROP FUNCTION incident_refuse()"); }
 });
 test("database_connection_failed from a terminated real idle pool client", async () => {
   const [client] = await query<{pid:number}>("SELECT pg_backend_pid() AS pid");
-  await database.pool.query("SELECT pg_terminate_backend($1)",[client.pid]);
+  await database.ownerPool.query("SELECT pg_terminate_backend($1)",[client.pid]);
   await vi.waitFor(() => expect(slack.messages).toHaveLength(1));
   await flushIncidents();
   expect(slack.messages[0].text).toContain("database_connection_failed");

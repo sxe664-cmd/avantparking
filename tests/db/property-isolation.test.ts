@@ -11,11 +11,11 @@ const staffAtTwo = '00000000-0000-4000-8000-000000000002';
 beforeAll(async () => {
   db = await startDatabase();
   vi.stubEnv('DATABASE_URL', `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
-  await db.pool.query(`INSERT INTO properties(slug,name,timezone) VALUES ('second','Second','America/New_York');
+  await db.ownerPool.query(`INSERT INTO properties(slug,name,timezone) VALUES ('second','Second','America/New_York');
     INSERT INTO settings SELECT (jsonb_populate_record(s, '{"id":2,"property_id":2,"capacity":1}')).* FROM settings s WHERE property_id=1;
     UPDATE settings SET capacity=1 WHERE property_id=1`);
-  await db.pool.query(`INSERT INTO auth.users VALUES ($1,'two@example.com')`, [staffAtTwo]);
-  await db.pool.query(`INSERT INTO staff(user_id,email,property_id) VALUES ($1,'two@example.com',2)`, [staffAtTwo]);
+  await db.ownerPool.query(`INSERT INTO auth.users VALUES ($1,'two@example.com')`, [staffAtTwo]);
+  await db.ownerPool.query(`INSERT INTO staff(user_id,email,property_id) VALUES ($1,'two@example.com',2)`, [staffAtTwo]);
   [{ id: permitAtOne }] = await withProperty(1, () => query<{ id: string }>(`SELECT permit_id AS id FROM reserve_guest_permit(NULL,'SAME1','Ford',NULL,
     'guest@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL)`));
 });
@@ -34,7 +34,7 @@ test('a property sees, changes and counts only its own rows', async () => {
     expect(held.id).toEqual(expect.any(String));
   });
   expect(await withProperty(1, () => query('SELECT plate FROM permits'))).toEqual([{ plate: 'SAME1' }]);
-  expect(await unscopedQuery('SELECT property_id, count(*)::int AS n FROM permits GROUP BY 1 ORDER BY 1'))
+  expect(await unscopedQuery('SELECT property_id, count(*)::int AS n FROM permits WHERE property_id IN (1,2) GROUP BY 1 ORDER BY 1'))
     .toEqual([{ propertyId: 1, n: 1 }, { propertyId: 2, n: 1 }]);
 });
 
@@ -62,6 +62,32 @@ test('a query with no property fails, and a failed query leaves no role or prope
   for (let i = 0; i < 5; i++) {
     expect(await unscopedQuery(`SELECT current_user AS role, coalesce(current_setting('app.property_id', true), '') AS property`))
       .toEqual([{ role: 'postgres', property: '' }]);
+  }
+});
+
+test('functions run by the table owner, as from the SQL editor, act only on the current property', async () => {
+  // The owner bypasses row level security, so only the functions' own property filters protect other properties.
+  // Properties 101 to 103 each hold an active ABC123 permit for guest@example.com and an email due now.
+  const client = await db.ownerPool.connect();
+  const others = `SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id::text) FROM (SELECT id, status, ends_at FROM permits WHERE property_id<>1
+    UNION ALL SELECT id, status, null FROM orders WHERE property_id<>1 UNION ALL SELECT id, status, null FROM notifications WHERE property_id<>1) t`;
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.property_id','1',true); UPDATE settings SET capacity=5 WHERE property_id=1");
+    const before = (await client.query(others)).rows[0].jsonb_agg;
+    const own = (await client.query('SELECT count(*)::int AS n FROM permits p WHERE property_id=1 AND permit_occupies(p.id)')).rows[0].n;
+    expect((await client.query('SELECT occupied_count() AS n')).rows[0].n).toBe(own);
+    await client.query('SELECT enqueue_due_notifications()');
+    expect((await client.query('SELECT property_id FROM claim_notifications(50)')).rows.filter(r => r.property_id !== 1)).toEqual([]);
+    const { order_id } = (await client.query(`SELECT * FROM reserve_guest_permit(NULL,'ABC123','Ford',NULL,'guest@example.com',
+      'hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL)`)).rows[0];
+    await client.query("UPDATE orders SET stripe_session_id='cs_owner_call' WHERE id=$1", [order_id]);
+    expect((await client.query("SELECT settle_order($1,'cs_owner_call','pi_owner_call',300) AS outcome", [order_id])).rows[0].outcome)
+      .not.toBe('refund_due');
+    expect((await client.query(others)).rows[0].jsonb_agg).toEqual(before);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
   }
 });
 

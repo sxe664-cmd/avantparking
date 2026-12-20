@@ -9,7 +9,7 @@ import * as email from "../../lib/server/email";
 import { getMailAccount, saveMailAccount, sendTestEmail, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
 import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
-import { startDatabase } from "../db/harness";
+import { seedOtherProperties, startDatabase } from "../db/harness";
 import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
@@ -47,6 +47,7 @@ beforeEach(async () => {
   smtp.authAttempts.length = 0;
   smtp.state.deliveryError = "";
   await database.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits,staff,mail_account CASCADE");
+  await seedOtherProperties(database.ownerPool);
   await database.pool.query("UPDATE settings SET notify_expiring=false,notify_expired=false");
 });
 
