@@ -139,7 +139,7 @@ beforeAll(async () => {
   const address = fake.address();
   if (!address || typeof address === "string") throw new Error("Synthetic HTTP server did not open a TCP port.");
   const base = "http://127.0.0.1:" + address.port;
-  vi.stubEnv("DATABASE_URL", "postgres://postgres:test-only@127.0.0.1:" + port + "/postgres");
+  vi.stubEnv("DATABASE_URL", "postgres://postgres:test-only@127.0.0.1:" + port + "/postgres"); database.useTestProperty(1);
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
   vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_synthetic_checkout");
@@ -750,7 +750,7 @@ it("incident checkout_expiry_failed comes from real Stripe SDK rejection without
   await startCheckout(registration);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-  expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
+  expect(slack.messages[0].text).toContain("Sense28 \u00b7 Stripe checkout could not be expired (warning)");
   expect(slack.messages[0].text).toContain("checkout_expiry_failed");
   expect(slack.messages[0].text).toContain(session.id);
   const latest = [...sessions.values()].at(-1)!;
@@ -767,7 +767,7 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
   await runCheckoutJob(performance.now()+120000);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-  expect(slack.messages[0].text).toContain("Avant Parking");
+  expect(slack.messages[0].text).toContain("Sense28");
   expect(slack.messages[0].text).toContain("checkout_missing");
   expect(slack.messages[0].text).toContain(session.metadata.order_id);
   expect(slack.messages[0].text).toContain("code=resource_missing");

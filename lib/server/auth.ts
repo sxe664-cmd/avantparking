@@ -1,13 +1,14 @@
 import "server-only";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { query } from "@/lib/db";
+import { unscopedQuery, withProperty } from "@/lib/db";
 import { createAuthClient } from "@/lib/supabase/server";
 import type { Staff } from "../types";
 
+// The staff row says which property a signed-in person works for; nothing from the browser does.
 export async function findStaff(userId: string): Promise<Staff | undefined> {
-  const [staff] = await query<Staff>(
-    'select user_id as "userId", email from staff where user_id = $1',
+  const [staff] = await unscopedQuery<Staff>(
+    'select user_id as "userId", email, property_id as "propertyId" from staff where user_id = $1',
     [userId],
   );
   return staff;
@@ -30,3 +31,9 @@ export const requireStaff = cache(async (): Promise<Staff> => {
   if (!staff) redirect("/staff/login?reason=unauthorized");
   return staff;
 });
+
+/** Signs in the staff member and runs fn with every query limited to their property. */
+export async function withStaff<T>(fn: (staff: Staff) => Promise<T>): Promise<T> {
+  const staff = await requireStaff();
+  return withProperty(staff.propertyId, () => fn(staff));
+}

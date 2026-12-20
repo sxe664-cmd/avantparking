@@ -4,9 +4,10 @@ import { GET } from "@/app/staff/dashboard-data/route";
 const { listPermits, listPayments, requireStaff } = vi.hoisted(() => ({
   listPermits: vi.fn().mockResolvedValue([]),
   listPayments: vi.fn().mockResolvedValue([]),
-  requireStaff: vi.fn(),
+  requireStaff: vi.fn().mockResolvedValue({ userId: "staff", email: "staff@example.test", propertyId: 1 }),
 }));
-vi.mock("@/lib/server/auth", () => ({ requireStaff }));
+vi.mock("@/lib/server/auth", () => ({ requireStaff, withStaff: async (fn: (staff: unknown) => Promise<unknown>) => fn(await requireStaff()) }));
+vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ timezone: "UTC" }) }));
 vi.mock("@/lib/server/staff", () => ({
   listPermits, getDashboard: async () => ({ capacity: 1, activeCount: 0, held: 0, available: 1, expiringSoon: 0, revenueTodayCents: 0 }),

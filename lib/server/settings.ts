@@ -5,7 +5,7 @@ import { settingsSchema } from "../validation";
 import { AppError } from "./errors";
 
 export async function getSettings(): Promise<Settings> {
-  const [settings] = await query<Settings>("SELECT * FROM settings WHERE id=1");
+  const [settings] = await query<Settings>("SELECT * FROM settings WHERE property_id=current_property_id()");
   if (!settings) throw new AppError("configuration_error", "Parking settings are missing.");
   return settings;
 }
@@ -24,7 +24,7 @@ export async function updateSettings(input: SettingsInput, _staffId: string): Pr
     UPDATE settings SET property_name=$1, capacity=$2, hourly_rate_cents=$3, nightly_rate_cents=$4,
       hourly_enabled=$5, overnight_enabled=$6, hourly_durations=$7, overnight_durations=$8,
       checkout_time=$9, timezone=$10, reminder_minutes=$11, notify_expiring=$12, notify_expired=$13
-    WHERE id=1 RETURNING *
+    WHERE property_id=current_property_id() RETURNING *
   `, [s.propertyName, s.capacity, s.hourlyRateCents, s.nightlyRateCents, s.hourlyEnabled,
     s.overnightEnabled, s.hourlyDurations, s.overnightDurations, s.checkoutTime, s.timezone,
     s.reminderMinutes, s.notifyExpiring, s.notifyExpired]);

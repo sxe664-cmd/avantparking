@@ -6,7 +6,7 @@ const { getUser, query } = vi.hoisted(() => ({ getUser: vi.fn(), query: vi.fn() 
 vi.mock("@/lib/supabase/server", () => ({
   createAuthClient: async () => ({ auth: { getUser } }),
 }));
-vi.mock("@/lib/db", () => ({ query }));
+vi.mock("@/lib/db", () => ({ query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 vi.mock("next/navigation", () => ({
   redirect: (path: string) => { throw new Error(path); },
 }));

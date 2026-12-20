@@ -1,9 +1,13 @@
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({userId:"00000000-0000-4000-8000-000000000001",email:"staff@example.test"}) }));
+vi.mock("../../lib/server/auth", async () => {
+  const { withProperty } = await import("../../lib/db");
+  const staff = {userId:"00000000-0000-4000-8000-000000000001",email:"staff@example.test",propertyId:1};
+  return { requireStaff: async () => staff, withStaff: (fn: (s: typeof staff) => Promise<unknown>) => withProperty(1, () => fn(staff)) };
+});
 import { correctVehicle } from "../../app/staff/actions";
 import { saveSettings } from "../../app/staff/(app)/settings/actions";
-import { query } from "../../lib/db";
+import { query, useTestProperty } from "../../lib/db";
 import { beforeAll, afterAll, beforeEach, expect, test, vi } from "vitest";
 import { startDatabase } from "./harness";
 import { startFakeSlack } from "../e2e/local-stack";
@@ -15,9 +19,9 @@ const id = "00000000-0000-4000-8000-000000000001";
 beforeAll(async () => {
   database = await startDatabase();
   slack = await startFakeSlack();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
+  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`); useTestProperty(1);
   vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
-  await database.pool.query("UPDATE settings SET property_name='Incident Test Hotel'");
+  await database.pool.query("UPDATE properties SET name='Incident Test Hotel'");
 });
 beforeEach(async () => {
   await flushIncidents();

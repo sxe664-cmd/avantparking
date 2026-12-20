@@ -7,6 +7,7 @@ import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
 import { SettingsForm } from "@/components/staff/settings/settings-form";
 import { Button } from "@/components/ui/button";
+import { withProperty } from "@/lib/db";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
 import { AppError } from "@/lib/server/errors";
@@ -17,7 +18,7 @@ export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, { mailAccount, mailLoadError }] = await Promise.all([
+  const [settings, qr, { mailAccount, mailLoadError }] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
     getMailAccount().then(
@@ -29,7 +30,7 @@ export default async function SettingsPage() {
           : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.",
       }),
     ),
-  ]);
+  ]));
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
   return (

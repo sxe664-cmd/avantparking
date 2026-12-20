@@ -2,7 +2,7 @@
 import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
-import { passwordUpdateError, requireStaff } from "@/lib/server/auth";
+import { passwordUpdateError, requireStaff, withStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
 import { updateSettings } from "@/lib/server/settings";
 import type { ActionResult } from "@/lib/types";
@@ -36,21 +36,22 @@ export async function changePassword(_previous: ActionResult | null, form: FormD
 }
 
 export async function saveSettings(form: FormData): Promise<ActionResult> {
-  const { userId } = await requireStaff();
-  const parsed = parseSettingsForm(form);
-  if (!parsed.success) {
-    return { ok: false, error: "Check the highlighted fields and try again.", fieldErrors: parsed.fieldErrors };
-  }
+  return withStaff(async ({ userId }): Promise<ActionResult> => {
+    const parsed = parseSettingsForm(form);
+    if (!parsed.success) {
+      return { ok: false, error: "Check the highlighted fields and try again.", fieldErrors: parsed.fieldErrors };
+    }
 
-  try {
-    await updateSettings(parsed.data, userId);
-  } catch (error) {
-    if (error instanceof AppError) return { ok: false, error: error.message };
-    reportIncident({ kind: "settings_save_failed", error });
-    return { ok: false, error: "Settings could not be saved. Try again." };
-  }
+    try {
+      await updateSettings(parsed.data, userId);
+    } catch (error) {
+      if (error instanceof AppError) return { ok: false, error: error.message };
+      reportIncident({ kind: "settings_save_failed", error });
+      return { ok: false, error: "Settings could not be saved. Try again." };
+    }
 
-  revalidatePath("/staff", "layout");
-  revalidatePath("/");
-  return { ok: true };
+    revalidatePath("/staff", "layout");
+    revalidatePath("/");
+    return { ok: true };
+  });
 }

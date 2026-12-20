@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { reportIncident } from "@/lib/server/incidents";
 import { Pool, types } from "pg";
 import { databaseConnectionOptions } from "./database-tls";
@@ -9,8 +10,57 @@ const queryTimeoutMillis = 4_000;
 export const DB_QUERY_BUDGET_MS = connectionTimeoutMillis + queryTimeoutMillis;
 
 let pool: Pool | undefined;
+const propertyScope = new AsyncLocalStorage<number>();
 
+/** Runs fn with every query() inside it limited to one property's rows. */
+export function withProperty<T>(propertyId: number, fn: () => Promise<T>): Promise<T> {
+  if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
+    throw new AppError("configuration_error", "A property ID must be a positive integer.");
+  }
+  return propertyScope.run(propertyId, fn);
+}
+
+export function currentPropertyId(): number | undefined {
+  return propertyScope.getStore() ?? testProperty;
+}
+
+let testProperty: number | undefined;
+/** Tests that call services directly, outside a request, opt in to one property here. Never called by the app. */
+export function useTestProperty(propertyId: number | undefined): void {
+  testProperty = propertyId;
+}
+
+/** Runs as parking_app with the request's property, so row level security filters every statement. */
 export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
+  const propertyId = currentPropertyId();
+  if (propertyId === undefined) throw new AppError("configuration_error", "No property is set for this request.");
+  const client = await getPool().then(p => p.connect());
+  let broken = false;
+  try {
+    // propertyId was checked to be a positive integer in withProperty, so it is safe to inline.
+    await client.query(`BEGIN; SET LOCAL ROLE parking_app; SELECT set_config('app.property_id', '${propertyId}', true)`);
+    const { rows } = await client.query<Record<string, unknown>>(text, params);
+    await client.query("COMMIT");
+    return camelRows<T>(rows);
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch { broken = true; }
+    throw error;
+  } finally {
+    // A connection that could not roll back may still hold the role and property; destroy it.
+    client.release(broken);
+  }
+}
+
+/**
+ * Runs as the connecting owner, across all properties. Only for finding which property a trusted
+ * record belongs to, listing properties, and the alert repeat limits. Lint limits who may import it.
+ */
+export async function unscopedQuery<T>(text: string, params?: unknown[]): Promise<T[]> {
+  const { rows } = await (await getPool()).query<Record<string, unknown>>(text, params);
+  return camelRows<T>(rows);
+}
+
+async function getPool(): Promise<Pool> {
   if (!pool) {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new AppError("configuration_error", "DATABASE_URL is required.");
@@ -43,8 +93,10 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
     });
     pool.on("error", (error) => void reportIncident({ kind: "database_connection_failed", error }));
   }
+  return pool;
+}
 
-  const { rows } = await pool.query<Record<string, unknown>>(text, params);
+function camelRows<T>(rows: Record<string, unknown>[]): T[] {
   return rows.map((row) =>
     Object.fromEntries(
       Object.entries(row).map(([key, value]) => [

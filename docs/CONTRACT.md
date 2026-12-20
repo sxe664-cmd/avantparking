@@ -36,11 +36,16 @@
   Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
   `settings.property_name` still drives the app's display name until merge 2 makes `properties.name` the only one.
 - Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
-  and `notifications` has a non-null integer `property_id` referencing `properties(id)`.
-  The settings and mail account property IDs are unique. Existing rows and legacy inserts belong
-  to property 1 through a temporary `DEFAULT 1`, which merge 2 will remove. The settings and mail
-  account still use id=1, and the capacity lock still uses settings id=1.
-- `settings` (single row id=1): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
+  and `notifications` has a non-null integer `property_id` referencing `properties(id)`, defaulting to
+  `current_property_id()`. The settings and mail account property IDs are unique, and their `id` equals `property_id`.
+- Property scope (`0018_property_scoping.sql`): `current_property_id()` reads `app.property_id` and raises when it
+  is unset. `query()` in `lib/db.ts` runs each statement in a transaction as role `parking_app` with that setting,
+  so the `property_scope` row level security policy limits every table, and every function, to one property.
+  Requests get the property only from trusted records, in `lib/server/auth.ts` (`withStaff`: the staff row) and
+  `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, the booking page's slug, the cron
+  property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
+  `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
+- `settings` (one row per property): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
   notify_expired bool. Seeded with sensible defaults.

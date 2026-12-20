@@ -62,7 +62,7 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
           expect((await client.query(`SELECT DISTINCT property_id FROM ${table}`)).rows, table).toEqual([{ property_id: 1 }]);
           expect((await client.query(`SELECT is_nullable, column_default FROM information_schema.columns
             WHERE table_schema='public' AND table_name=$1 AND column_name='property_id'`, [table])).rows, table)
-            .toEqual([{ is_nullable: 'NO', column_default: '1' }]);
+            .toEqual([{ is_nullable: 'NO', column_default: 'current_property_id()' }]);
           expect((await client.query(`SELECT 1 FROM pg_constraint c JOIN pg_attribute a
               ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
             WHERE c.contype='f' AND c.conrelid=$1::regclass AND c.confrelid='public.properties'::regclass

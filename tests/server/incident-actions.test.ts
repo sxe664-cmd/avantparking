@@ -2,8 +2,12 @@
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("../../app/(guest)/remember-permit", () => ({ rememberPermit: vi.fn() }));
-vi.mock("../../lib/db", () => ({ query: vi.fn(async () => []) }));
-vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({ userId: "staff" }) }));
+vi.mock("../../lib/db", () => ({ query: vi.fn(async () => []), unscopedQuery: vi.fn(async () => []), currentPropertyId: () => 1 }));
+vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({ userId: "staff", propertyId: 1 }),
+  withStaff: (fn: (staff: unknown) => Promise<unknown>) => fn({ userId: "staff", email: "staff@example.test", propertyId: 1 }) }));
+vi.mock("../../lib/server/property-scope", () => ({
+  withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn(),
+}));
 vi.mock("../../lib/server/mail-account", () => ({ saveMailAccount: vi.fn(), getMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
 vi.mock("../../lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("../../lib/server/checkout", () => ({

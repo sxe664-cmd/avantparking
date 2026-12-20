@@ -1,12 +1,16 @@
 ﻿import { beforeEach, afterEach, expect, test, vi } from "vitest";
 const state = vi.hoisted(() => ({ down: false, slow: false, claim: true }));
-vi.mock("../../lib/db", () => ({ query: vi.fn(async (sql: string) => {
-  if (state.slow) await new Promise(resolve => setTimeout(resolve, 1500));
-  if (state.down) throw new Error("DB down");
-  if (sql.includes("SELECT property_name")) return [{ propertyName: "Test Hotel" }];
-  if (sql.startsWith("UPDATE")) return [];
-  return state.claim ? [{}] : [];
-}) }));
+vi.mock("../../lib/db", () => {
+  const query = vi.fn(async (sql: string) => {
+    if (state.slow) await new Promise(resolve => setTimeout(resolve, 1500));
+    if (state.down) throw new Error("DB down");
+    if (sql.includes("FROM properties")) return [{ name: "Test Hotel" }];
+    if (sql.startsWith("UPDATE")) return [];
+    return state.claim ? [{}] : [];
+  });
+  // One mock serves both, so call counts cover the alert limit queries wherever they run.
+  return { query, unscopedQuery: query, currentPropertyId: () => 1 };
+});
 import { reportIncident, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { query } from "../../lib/db";
 import { getMailAccount } from "../../lib/server/mail-account";

@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import PermitPage from "@/app/(guest)/p/[token]/page";
 import { getPermitByToken, settleCheckoutSession } from "@/lib/server/checkout";
 
+vi.mock("@/lib/server/property-scope", () => ({ withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/lib/server/checkout", () => ({ getPermitByToken: vi.fn(), settleCheckoutSession: vi.fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => null }));
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("not found"); } }));

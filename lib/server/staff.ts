@@ -33,7 +33,7 @@ export async function getDashboard(): Promise<Dashboard> {
     greatest(0,s.capacity-(SELECT count(*)::int FROM occupancy WHERE active OR held)) AS available,
     (SELECT count(*)::int FROM permits WHERE status='active' AND ends_at>now() AND ends_at<=now()+interval '60 minutes') AS expiring_soon,
     ((SELECT coalesce(sum(amount_cents),0) FROM orders WHERE status='paid' AND (paid_at AT TIME ZONE s.timezone)::date=(now() AT TIME ZONE s.timezone)::date)
-    -(SELECT coalesce(sum(r.amount_cents),0) FROM refunds r JOIN orders o ON o.id=r.order_id WHERE r.status='succeeded' AND o.status='paid' AND (r.created_at AT TIME ZONE s.timezone)::date=(now() AT TIME ZONE s.timezone)::date))::int AS revenue_today_cents FROM settings s WHERE s.id=1`);
+    -(SELECT coalesce(sum(r.amount_cents),0) FROM refunds r JOIN orders o ON o.id=r.order_id WHERE r.status='succeeded' AND o.status='paid' AND (r.created_at AT TIME ZONE s.timezone)::date=(now() AT TIME ZONE s.timezone)::date))::int AS revenue_today_cents FROM settings s WHERE s.property_id=current_property_id()`);
   return row;
 }
 export async function listPermits(filters: PermitListFilters = {}): Promise<PermitListItem[]> {

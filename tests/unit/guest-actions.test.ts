@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: vi.fn() }));
+vi.mock("@/lib/server/property-scope", () => ({ withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("@/lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),

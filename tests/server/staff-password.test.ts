@@ -1,4 +1,4 @@
-﻿import { getURLFromRedirectError } from "next/dist/client/components/redirect";
+import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +18,7 @@ const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
 });
 
 vi.mock("next/headers", () => ({ cookies: async () => cookieStore }));
-vi.mock("@/lib/db", () => ({ query }));
+vi.mock("@/lib/db", () => ({ query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 
 let changePassword: typeof import("@/app/staff/(app)/settings/actions").changePassword;
 let setPassword: typeof import("@/app/staff/set-password/actions").setPassword;

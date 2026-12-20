@@ -2,14 +2,18 @@ import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents"
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
 const injected = vi.hoisted(() => ({ fail: false, outage: false, slow: false }));
-vi.mock("../../lib/db", () => ({ DB_QUERY_BUDGET_MS: 6000, query: vi.fn(async (sql: string) => {
+vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
   if (injected.slow) await new Promise(resolve => setTimeout(resolve, 1500));
   if (injected.outage) throw new Error("database unavailable");
-  if (sql.includes("SELECT property_name")) return [{propertyName:"Fault Hotel"}];
-  if (sql.includes("incident_alert_limits")) return [{property:"Fault Hotel"}];
+  if (sql.includes("SELECT id FROM properties")) return [{id:1}];
+  if (sql.includes("SELECT name FROM properties")) return [{name:"Fault Hotel"}];
+  if (sql.includes("incident_alert_limits")) return [{kind:"claimed"}];
   if (injected.fail) throw new Error("unique-guest@example.test SECRETPLATE");
   return [];
-}) }));
+});
+return { DB_QUERY_BUDGET_MS: 6000, query, unscopedQuery: query, currentPropertyId: () => 1,
+  withProperty: (_id: number, fn: () => Promise<unknown>) => fn() };
+});
 vi.mock("next/server", () => ({ after: () => { throw new Error("No request context"); } }));
 vi.mock("../../lib/server/stripe", () => ({ STRIPE_REQUEST_TIMEOUT_MS: 1000, getStripe: () => { throw new Error("unique-guest@example.test SECRETPLATE"); } }));
 import { reportIncident } from "../../lib/server/incidents";

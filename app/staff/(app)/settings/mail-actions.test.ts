@@ -3,7 +3,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("@/lib/server/auth", () => ({ requireStaff: vi.fn() }));
+vi.mock("@/lib/server/auth", () => {
+  const requireStaff = vi.fn();
+  return { requireStaff, withStaff: async (fn: (staff: unknown) => unknown) => fn(await requireStaff()) };
+});
 vi.mock("@/lib/server/mail-account", () => ({ getMailAccount: vi.fn(), saveMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
 
 import { requireStaff } from "@/lib/server/auth";
@@ -26,7 +29,7 @@ function form(password: string = fakeMail.key) {
 describe("email settings actions", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(requireStaff).mockResolvedValue({ userId: "staff-id", email: "staff@hotel.com" });
+    vi.mocked(requireStaff).mockResolvedValue({ userId: "staff-id", email: "staff@hotel.com", propertyId: 1 });
     vi.mocked(getMailAccount).mockResolvedValue(account);
     vi.mocked(saveMailAccount).mockResolvedValue(account);
   });

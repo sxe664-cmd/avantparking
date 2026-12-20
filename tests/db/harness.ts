@@ -26,7 +26,9 @@ export async function startDatabase(beforeMigration?: string) {
   const exec = promisify(execFile);
   let database: EmbeddedPostgres | undefined;
   let windowsStarted = false;
-  const pool = new Pool({ host: '127.0.0.1', port, user: 'postgres', password: 'test-only', database: 'postgres', max: 40 });
+  // Tests that call SQL directly work on property 1, as the app does for Sense28.
+  const pool = new Pool({ host: '127.0.0.1', port, user: 'postgres', password: 'test-only', database: 'postgres', max: 40,
+    options: '-c app.property_id=1' });
   // The pool emits 'error' when Postgres closes a connection it is still holding. With no listener, Node throws
   // it as an uncaught exception, which failed CI after every test had passed. That is expected while stopping and a bug at any other time.
   let stopping = false;

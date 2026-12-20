@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
 import nodemailer from "nodemailer";
 import { maxDuration, POST } from "../../app/api/cron/route";
-import { DB_QUERY_BUDGET_MS } from "../../lib/db";
+import { DB_QUERY_BUDGET_MS, useTestProperty } from "../../lib/db";
 import * as email from "../../lib/server/email";
 import { getMailAccount, saveMailAccount, sendTestEmail, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
 import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
@@ -25,7 +25,7 @@ beforeAll(async () => {
   slack = await startFakeSlack();
   vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
   database = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
+  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`); useTestProperty(1);
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
   vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
   smtp = await startFakeSmtp();
@@ -329,7 +329,7 @@ test("cron rejects absent secret, missing bearer, and wrong bearer", async () =>
 function incidentMessage(kind: string) {
   const messages = slack.messages.filter(message => message.text.includes(`*Kind:* ${kind}\n`));
   expect(messages).toHaveLength(1);
-  expect(messages[0].text).toContain("Avant Parking");
+  expect(messages[0].text).toContain("Sense28");
   expect(JSON.stringify(messages)).not.toMatch(/distinctive-guest|PRIVATEPLATE|guest@example.com|ABC123/);
   return messages[0].text;
 }

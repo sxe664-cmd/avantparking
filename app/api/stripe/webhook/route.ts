@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
 import { reconcileStripeRefund } from "@/lib/server/refunds";
+import { withStripePayment } from "@/lib/server/property-scope";
 import { getStripe } from "@/lib/server/stripe";
 export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
@@ -20,14 +21,21 @@ export async function POST(request: Request): Promise<Response> {
     try { event = stripe.webhooks.constructEvent(body, signature, secret); }
     catch { return new Response("Invalid Stripe signature", { status: 400 }); }
     if (event.type === "checkout.session.completed") {
-      if (event.data.object.metadata?.order_id) await settleCheckoutSession(event.data.object.id);
+      const session = event.data.object;
+      if (session.metadata?.order_id) await withStripePayment({ sessionId: session.id }, () => settleCheckoutSession(session.id));
     } else if (event.type === "checkout.session.expired") {
-      if (event.data.object.metadata?.order_id) {
-        await query("SELECT void_order(id) FROM orders WHERE stripe_session_id=$1", [event.data.object.id]);
-        await query("UPDATE orders SET stripe_session_closed_at=now() WHERE stripe_session_id=$1", [event.data.object.id]);
+      const session = event.data.object;
+      if (session.metadata?.order_id) {
+        await withStripePayment({ sessionId: session.id }, async () => {
+          await query("SELECT void_order(id) FROM orders WHERE stripe_session_id=$1", [session.id]);
+          await query("UPDATE orders SET stripe_session_closed_at=now() WHERE stripe_session_id=$1", [session.id]);
+        });
       }
     } else if (event.type === "refund.created" || event.type === "refund.updated" || event.type === "refund.failed" || event.type === "charge.refund.updated") {
-      await reconcileStripeRefund(event.data.object);
+      const refund = event.data.object;
+      const paymentIntentId = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
+      await withStripePayment({ paymentIntentId, refundId: refund.id, localRefundId: refund.metadata?.parking_refund_id },
+        () => reconcileStripeRefund(refund));
     }
     return new Response(null, { status: 200 });
   } catch (error) {

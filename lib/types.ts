@@ -40,6 +40,7 @@ export interface RegistrationInput {
 export interface Staff {
   userId: string;
   email: string;
+  propertyId: number;
 }
 
 export interface Permit {
