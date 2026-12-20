@@ -1,4 +1,5 @@
 "use server";
+import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -14,6 +15,7 @@ async function mutate<T, Data>(
   schema: z.ZodType<T>,
   input: unknown,
   save: (value: T) => Promise<Data>,
+  permitId?: string,
 ): Promise<ActionResult<Data>> {
   const parsed = schema.safeParse(input);
   if (!parsed.success) {
@@ -31,7 +33,7 @@ async function mutate<T, Data>(
   } catch (error) {
     revalidatePath("/staff");
     if (error instanceof AppError) return { ok: false, error: error.message };
-    console.error("Staff mutation failed", error);
+    await reportIncident({ kind: "staff_mutation_failed", error, permitId });
     return { ok: false, error: "The change could not be completed. Refresh before trying again." };
   }
   revalidatePath("/staff");
@@ -50,7 +52,7 @@ export async function correctVehicle(id: unknown, input: unknown): Promise<Actio
   const { userId } = await requireStaff();
   const permit = uuid.safeParse(id);
   if (!permit.success) return { ok: false, error: "Invalid permit." };
-  return mutate(vehicleUpdateSchema, input, (value) => updateVehicle(permit.data, value, userId));
+  return mutate(vehicleUpdateSchema, input, (value) => updateVehicle(permit.data, value, userId), permit.data);
 }
 
 export async function extendPermit(id: unknown, input: unknown): Promise<ActionResult<void>> {

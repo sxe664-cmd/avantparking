@@ -1,3 +1,4 @@
+import { reportIncident } from "@/lib/server/incidents";
 import { runCheckoutJob } from "@/lib/server/checkout";
 import { timingSafeEqual } from "node:crypto";
 import { runNotificationJob } from "@/lib/server/notifications";
@@ -17,7 +18,7 @@ export async function POST(request: Request): Promise<Response> {
   const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
   const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (errors.length) {
-    console.error("Parking cron failed", errors);
+    await reportIncident({ kind: "scheduled_job_failed", error: errors[0] });
     return Response.json({ error: "Parking cron failed" }, { status: 500 });
   }
   return Response.json({ ok: true });

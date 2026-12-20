@@ -1,3 +1,4 @@
+import { startFakeSlack } from "../e2e/local-stack";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import Stripe from "stripe";
@@ -5,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
 import * as database from "@/lib/db";
-import { getPermitByToken, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
+import { getPermitByToken, runCheckoutJob, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { AppError } from "@/lib/server/errors";
 import { saveMailAccount } from "@/lib/server/mail-account";
 import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
@@ -32,6 +33,7 @@ const sessions = new Map<string, SyntheticSession>();
 const refundCalls: { key?: string; amount: number; paymentIntent: string | null; localId: string | null }[] = [];
 type SyntheticRefund = { id: string; status: string; amount: number; payment_intent: string | null; metadata: { parking_refund_id: string | null }; created?: number };
 const refundsByKey = new Map<string, SyntheticRefund>();
+let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 let declineCreation = false;
 let declineExpiry = false;
 let declineRefundListing = false;
@@ -69,7 +71,7 @@ const fake = createServer(async (request, response) => {
     const session = sessions.get(match[1]);
     if (!session) return send(404, { error: { type: "invalid_request_error", code: "resource_missing", message: "Unknown synthetic session" } });
     if (match[2]) {
-      if (declineExpiry || session.status !== "open") return send(400, { error: { type: "invalid_request_error", message: "Session is not open" } });
+      if (declineExpiry || session.status !== "open") return send(400, { error: { type: "invalid_request_error", message: "distinctive-guest@example.test PRIVATEPLATE", code: "session_not_open", decline_code: "test_decline" } });
       session.status = "expired";
     }
     return send(200, session);
@@ -108,6 +110,8 @@ const fake = createServer(async (request, response) => {
 });
 
 beforeAll(async () => {
+  slack = await startFakeSlack();
+  vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
   db = await startDatabase();
   const { port } = db.pool.options;
   fake.listen(0, "127.0.0.1");
@@ -129,12 +133,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (fake.listening) await new Promise<void>((resolve) => fake.close(() => resolve()));
+  await slack?.stop();
   await smtp?.stop();
   if (db) await db.stop();
   vi.unstubAllEnvs();
 }, 30_000);
 
 beforeEach(async () => {
+  slack.messages.length = 0;
+  await db.pool.query("TRUNCATE incident_alert_limits");
   sessions.clear();
   refundCalls.length = 0;
   refundsByKey.clear();
@@ -679,6 +686,8 @@ it("defers unidentified legacy submissions instead of recording a duplicate Dash
 
 it("stops asking about checkouts Stripe no longer knows, such as test ones after going live", async () => {
   await startCheckout(registration);
+  slack.messages.length = 0;
+  await db.pool.query("TRUNCATE incident_alert_limits");
   sessions.clear();
   const age = (interval: string) => db.pool.query(
     "UPDATE orders SET created_at=now()-$1::interval, last_stripe_check_at=NULL", [interval]);
@@ -711,4 +720,32 @@ it("dates a Stripe refund by when Stripe made it, not when the app noticed", asy
   expect((await deliver(refund, { type: "refund.created" })).status).toBe(200);
   const { rows: [row] } = await db.pool.query("SELECT extract(epoch FROM created_at)::int AS created FROM refunds");
   expect(row.created).toBe(refund.created);
+});
+
+it("incident checkout_expiry_failed comes from real Stripe SDK rejection without guest data", async () => {
+  const { session } = await open();
+  declineExpiry = true;
+  await startCheckout(registration);
+  expect(slack.messages).toHaveLength(1);
+  expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
+  expect(slack.messages[0].text).toContain("checkout_expiry_failed");
+  expect(slack.messages[0].text).toContain(session.id);
+  const latest = [...sessions.values()].at(-1)!;
+  expect(slack.messages[0].text).toContain(latest.metadata.order_id);
+  expect(slack.messages[0].text).toContain("StripeInvalidRequestError");
+  expect(slack.messages[0].text).toContain("statusCode=400");
+  expect(slack.messages[0].text).toContain("lib/server/checkout.ts:");
+  expect(JSON.stringify(slack.messages)).not.toMatch(/distinctive-guest|PRIVATEPLATE|guest@example.com|TEST-1/);
+});
+it("incident checkout_missing comes from real Stripe resource_missing response", async () => {
+  const { session } = await open();
+  sessions.clear();
+  await db.pool.query("UPDATE orders SET created_at=now()-interval '5 minutes'");
+  await runCheckoutJob(performance.now()+120000);
+  expect(slack.messages).toHaveLength(1);
+  expect(slack.messages[0].text).toContain("Avant Parking");
+  expect(slack.messages[0].text).toContain("checkout_missing");
+  expect(slack.messages[0].text).toContain(session.metadata.order_id);
+  expect(slack.messages[0].text).toContain("code=resource_missing");
+  expect(JSON.stringify(slack.messages)).not.toMatch(/guest@example.com|TEST-1/);
 });

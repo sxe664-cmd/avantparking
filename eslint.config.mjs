@@ -55,6 +55,13 @@ const appAlerts = {
   },
 };
 
+const incidentReporting = {
+  create(context) {
+    return { "MemberExpression[object.name='console']:matches([property.name='error'],[property.value='error'])"(node) {
+      context.report({ node, message: "Use reportIncident from lib/server/incidents.ts so failures reach Slack without guest data." });
+    } };
+  },
+};
 const staffRoot = join(import.meta.dirname, "app", "staff");
 const staffLoading = {
   create(context) {
@@ -72,7 +79,8 @@ const staffLoading = {
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
-  { plugins: { local: { rules: { "staff-loading": staffLoading, "plain-words": plainWords, "app-alerts": appAlerts } } } },
+  { plugins: { local: { rules: { "incident-reporting": incidentReporting, "staff-loading": staffLoading, "plain-words": plainWords, "app-alerts": appAlerts } } } },
+  { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], ignores: ["lib/server/incidents.ts", "**/*.test.*"], rules: { "local/incident-reporting": "error" } },
   { files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"], ignores: ["**/*.test.*"], rules: { "local/plain-words": "error" } },
   { files: ["tests/e2e/**/*.{ts,tsx}"], rules: { "local/app-alerts": "error" } },
   {

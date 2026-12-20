@@ -1,3 +1,4 @@
+import { reportIncident } from "@/lib/server/incidents";
 ﻿import type Stripe from "stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
@@ -35,7 +36,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     return new Response(null, { status: 200 });
   } catch (error) {
-    console.error("Stripe webhook processing failed", error);
+    await reportIncident({ kind: "stripe_webhook_failed", error });
     return new Response("Stripe webhook processing failed", { status: 500 });
   }
 }

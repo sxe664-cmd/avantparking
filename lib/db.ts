@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "@/lib/server/incidents";
 import { Pool, types } from "pg";
 import { databaseConnectionOptions } from "./database-tls";
 import { AppError } from "./server/errors";
@@ -40,7 +41,7 @@ export async function query<T>(text: string, params?: unknown[]): Promise<T[]> {
         },
       },
     });
-    pool.on("error", (error) => console.error("Idle database connection failed", error.message));
+    pool.on("error", (error) => void reportIncident({ kind: "database_connection_failed", error }));
   }
 
   const { rows } = await pool.query<Record<string, unknown>>(text, params);

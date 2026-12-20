@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "@/lib/server/incidents";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import { refundLatePayment } from "./refunds";
@@ -85,7 +86,7 @@ async function openCheckout(
       try {
         await stripe.checkout.sessions.expire(id);
       } catch (error) {
-        console.error("Could not expire replaced Stripe Checkout", error);
+        await reportIncident({ kind: "checkout_expiry_failed", error, stripeSessionId: id, orderId });
         replaced = await stripe.checkout.sessions.retrieve(id);
       }
       if (replaced?.status === "complete" && replaced.payment_status === "paid") {
@@ -136,7 +137,7 @@ async function openCheckout(
   } catch (error) {
     if (session) {
       await stripe.checkout.sessions.expire(session.id)
-        .catch((failure) => console.error("Could not expire unused Stripe Checkout", failure));
+        .catch((failure) => reportIncident({ kind: "checkout_expiry_failed", error: failure, stripeSessionId: session!.id, orderId }));
     }
     await query("SELECT void_order($1)", [orderId]);
     throw error;
@@ -300,7 +301,7 @@ export async function runCheckoutJob(deadline: number): Promise<void> {
     } catch (error) {
       // This Stripe key cannot see it, as with test checkouts after going live. Ask for a few days, then stop.
       if ((error as { code?: string }).code !== "resource_missing") throw error;
-      console.error("Stripe does not know checkout", order.stripeSessionId);
+      await reportIncident({ kind: "checkout_missing", error, orderId: order.id, stripeSessionId: order.stripeSessionId });
       await query("UPDATE orders SET stripe_session_closed_at=now() WHERE id=$1 AND created_at<now()-interval '3 days'", [order.id]);
       return;
     }
