@@ -126,6 +126,11 @@ test('creates a missing staff login, allow-lists it, and prints a fresh set-pass
       .toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL, property_id: 1 }]);
     await expect(provision(client, { ...staffEnv, STAFF_PROPERTY: 'no-such-hotel' }, () => {}))
       .rejects.toThrow('No property has the address name "no-such-hotel"');
+    await client.query("INSERT INTO properties(id,slug,name,timezone) VALUES (7,'second','Second','America/Chicago')");
+    await expect(provision(client, { ...staffEnv, STAFF_PROPERTY: 'second' }, () => {}))
+      .rejects.toThrow('already works at another property');
+    expect((await client.query('SELECT property_id FROM staff')).rows).toEqual([{ property_id: 1 }]);
+    await client.query('DELETE FROM properties WHERE id=7');
     const output = messages.join('\n');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F1');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F2');

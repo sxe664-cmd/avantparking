@@ -17,11 +17,14 @@ export async function withProperty<T>(propertyId: number, fn: () => Promise<T>):
   if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
     throw new AppError("configuration_error", "A property ID must be a positive integer.");
   }
-  return propertyScope.run(propertyId, fn).catch((error: unknown) => {
+  try {
+    return await propertyScope.run(propertyId, fn);
+  } catch (error) {
     // Callers often report a failure after its scope has ended; remember where it happened.
+    // The innermost scope records first. Errors are created per throw here, so none is reused across properties.
     if (typeof error === "object" && error !== null && !errorProperties.has(error)) errorProperties.set(error, propertyId);
     throw error;
-  });
+  }
 }
 
 const errorProperties = new WeakMap<object, number>();

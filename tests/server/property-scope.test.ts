@@ -12,6 +12,9 @@ test("a failure reported after its property's scope ends still names that proper
   // The innermost scope wins when an error passes through two.
   const nested = await withProperty(3, () => withProperty(4, async () => { throw new Error("inner"); })).catch((error: unknown) => error);
   expect(currentPropertyId(nested)).toBe(4);
+  // A function that throws before returning a promise is still attributed.
+  const early = await withProperty(5, (() => { throw new Error("sync"); }) as () => Promise<never>).catch((error: unknown) => error);
+  expect(currentPropertyId(early)).toBe(5);
 });
 
 test("a forged permit link is answered without touching the database", async () => {

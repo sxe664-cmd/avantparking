@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { query, unscopedQuery, withProperty } from '../../lib/db';
+import { getSettings, updateSettings } from '../../lib/server/settings';
 import { startDatabase } from './harness';
 
 // Runs the app's own query() path (parking_app with row level security) against two properties.
@@ -62,4 +63,11 @@ test('a query with no property fails, and a failed query leaves no role or prope
     expect(await unscopedQuery(`SELECT current_user AS role, coalesce(current_setting('app.property_id', true), '') AS property`))
       .toEqual([{ role: 'postgres', property: '' }]);
   }
+});
+
+test('a failed settings save changes neither the property name nor the lot', async () => {
+  const settings = await withProperty(2, getSettings);
+  await unscopedQuery("INSERT INTO properties(id,slug,name,timezone) VALUES (9,'no-lot','Before','America/Chicago')");
+  await expect(withProperty(9, () => updateSettings({ ...settings, propertyName: 'After' }, 'staff'))).rejects.toThrow('Parking settings are missing.');
+  expect(await unscopedQuery('SELECT name FROM properties WHERE id=9')).toEqual([{ name: 'Before' }]);
 });

@@ -68,10 +68,13 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
       z.object({ id: z.uuid(), email: z.email() }), 'create staff login');
     // shortcut: setup adds staff to one property by its address name; the account-setup branch replaces this with sign-up.
     const slug = env.STAFF_PROPERTY?.trim() || 'sense28';
-    const staffed = await client.query(`INSERT INTO public.staff(user_id,email,property_id)
-      SELECT $1,$2,id FROM public.properties WHERE slug=$3
-      ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.id, user.email, slug]);
-    if (!staffed.rowCount) throw new StaffSetupError(`No property has the address name "${slug}". Set STAFF_PROPERTY to an existing property's address name.`);
+    const [property] = (await client.query('SELECT id FROM public.properties WHERE slug=$1', [slug])).rows;
+    if (!property) throw new StaffSetupError(`No property has the address name "${slug}". Set STAFF_PROPERTY to an existing property's address name.`);
+    // An account belongs to one property; setup never moves it silently to another.
+    const staffed = await client.query(`INSERT INTO public.staff(user_id,email,property_id) VALUES ($1,$2,$3)
+      ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email WHERE staff.property_id=EXCLUDED.property_id`,
+    [user.id, user.email, property.id]);
+    if (!staffed.rowCount) throw new StaffSetupError(`${env.STAFF_EMAIL} already works at another property. Use a different email for "${slug}".`);
     log('Staff allow-list updated.');
     const link = await admin('generate_link', { type: 'recovery', email: env.STAFF_EMAIL },
       z.object({ hashed_token: z.string().min(1) }), 'make set-password link');

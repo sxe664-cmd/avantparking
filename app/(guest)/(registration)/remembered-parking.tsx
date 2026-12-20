@@ -3,18 +3,26 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { getPermitByToken } from "@/lib/server/checkout";
 import { withPermitToken } from "@/lib/server/property-scope";
+import { getSettings } from "@/lib/server/settings";
 import type { GuestPermit } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 import { permitState } from "@/components/guest/permit-state";
 import { guestPermitCookie, readPermitTokens } from "@/components/guest/remembered-permits";
 
-export async function RememberedParking({ timezone, reminderMinutes }: { timezone: string; reminderMinutes: number }) {
+// Each remembered permit shows in its own property's timezone and reminder window.
+export async function RememberedParking() {
   let tokens: string[];
   try { tokens = readPermitTokens((await cookies()).get(guestPermitCookie)?.value); } catch { return null; }
   const permits = await Promise.all(tokens.map(async token => {
-    let permit: GuestPermit | null;
-    try { permit = await withPermitToken(token, () => getPermitByToken(token)); } catch { return null; }
-    if (!permit) return null;
+    let found: { permit: GuestPermit; timezone: string; reminderMinutes: number } | null;
+    try {
+      found = await withPermitToken(token, async () => {
+        const permit = await getPermitByToken(token);
+        return permit && { permit, ...await getSettings() };
+      });
+    } catch { return null; }
+    if (!found) return null;
+    const { permit, timezone, reminderMinutes } = found;
     const now = new Date().getTime();
     const state = permitState(permit, now, reminderMinutes);
     const running = state === "active" || state === "expiring";

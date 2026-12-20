@@ -25,7 +25,8 @@ export async function updateSettings(input: SettingsInput, _staffId: string): Pr
   // One statement, so the name and the lot settings change together or not at all.
   const [settings] = await query<Settings>(`
     WITH property AS (
-      UPDATE properties SET name=$1, timezone=$10 WHERE id=current_property_id() RETURNING name
+      UPDATE properties SET name=$1, timezone=$10 WHERE id=current_property_id()
+        AND EXISTS (SELECT 1 FROM settings WHERE property_id=current_property_id()) RETURNING name
     ), lot AS (
       UPDATE settings SET capacity=$2, hourly_rate_cents=$3, nightly_rate_cents=$4,
         hourly_enabled=$5, overnight_enabled=$6, hourly_durations=$7, overnight_durations=$8,
