@@ -65,30 +65,26 @@ test('a query with no property fails, and a failed query leaves no role or prope
   }
 });
 
-test('functions run by the table owner, as from the SQL editor, act only on the current property', async () => {
-  // The owner bypasses row level security, so only the functions' own property filters protect other properties.
-  // Properties 101 to 103 each hold an active ABC123 permit for guest@example.com and an email due now.
+test('every parking function that changes data refuses a role that bypasses row level security', async () => {
+  // Supabase's postgres role, used by the SQL editor and admin scripts, bypasses row level security.
+  const functions = (await db.ownerPool.query(`SELECT proname, pronargs FROM pg_proc WHERE pronamespace='public'::regnamespace
+    AND provolatile='v' AND proname NOT IN ('current_property_id','require_property_scope') ORDER BY proname`)).rows;
+  expect(functions.length).toBeGreaterThan(10);
   const client = await db.ownerPool.connect();
-  const others = `SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id::text) FROM (SELECT id, status, ends_at FROM permits WHERE property_id<>1
-    UNION ALL SELECT id, status, null FROM orders WHERE property_id<>1 UNION ALL SELECT id, status, null FROM notifications WHERE property_id<>1) t`;
+  const refused: string[] = [];
   try {
-    await client.query('BEGIN');
-    await client.query("SELECT set_config('app.property_id','1',true); UPDATE settings SET capacity=5 WHERE property_id=1");
-    const before = (await client.query(others)).rows[0].jsonb_agg;
-    const own = (await client.query('SELECT count(*)::int AS n FROM permits p WHERE property_id=1 AND permit_occupies(p.id)')).rows[0].n;
-    expect((await client.query('SELECT occupied_count() AS n')).rows[0].n).toBe(own);
-    await client.query('SELECT enqueue_due_notifications()');
-    expect((await client.query('SELECT property_id FROM claim_notifications(50)')).rows.filter(r => r.property_id !== 1)).toEqual([]);
-    const { order_id } = (await client.query(`SELECT * FROM reserve_guest_permit(NULL,'ABC123','Ford',NULL,'guest@example.com',
-      'hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL)`)).rows[0];
-    await client.query("UPDATE orders SET stripe_session_id='cs_owner_call' WHERE id=$1", [order_id]);
-    expect((await client.query("SELECT settle_order($1,'cs_owner_call','pi_owner_call',300) AS outcome", [order_id])).rows[0].outcome)
-      .not.toBe('refund_due');
-    expect((await client.query(others)).rows[0].jsonb_agg).toEqual(before);
-  } finally {
-    await client.query('ROLLBACK');
-    client.release();
-  }
+    await client.query("BEGIN; SELECT set_config('app.property_id','1',true)");
+    for (const { proname, pronargs } of functions) {
+      await client.query('SAVEPOINT call');
+      try { await client.query(`SELECT public.${proname}(${Array(pronargs).fill('NULL').join(',')})`); }
+      catch (error) { if (/run only through the app/.test(String(error))) refused.push(proname); }
+      await client.query('ROLLBACK TO SAVEPOINT call');
+    }
+  } finally { await client.query('ROLLBACK'); client.release(); }
+  expect(refused).toEqual(functions.map(f => f.proname));
+  // The app's role and the test pool, which run under row level security, pass the check.
+  expect((await db.pool.query('SELECT require_property_scope() AS id')).rows).toEqual([{ id: 1 }]);
+  expect(await withProperty(2, () => query('SELECT require_property_scope() AS id'))).toEqual([{ id: 2 }]);
 });
 
 test('a failed settings save changes neither the property name nor the lot', async () => {

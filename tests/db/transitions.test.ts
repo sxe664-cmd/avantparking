@@ -376,7 +376,7 @@ test('all tables have RLS, only the property scope policy, and transition functi
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(18);
+  expect(functions).toHaveLength(19);
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 

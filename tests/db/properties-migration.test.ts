@@ -69,7 +69,10 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
               AND a.attname='property_id'`, [`public.${table}`])).rows, table).toHaveLength(1);
         }
 
+        // After migration, parking functions run only as the app's role, like the app itself.
+        await client.query('SET ROLE parking_app');
         const booking = await reserve('NEW123');
+        await client.query('RESET ROLE');
         expect((await client.query('SELECT property_id,status FROM permits WHERE id=$1', [booking.permit_id])).rows)
           .toEqual([{ property_id: 1, status: 'pending' }]);
         expect((await client.query('SELECT property_id,status FROM orders WHERE id=$1', [booking.order_id])).rows)

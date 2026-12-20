@@ -41,9 +41,9 @@
 - Property scope (`0018_property_scoping.sql`): `current_property_id()` reads `app.property_id` and raises when it
   is unset. `query()` in `lib/db.ts` runs each statement in a transaction as role `parking_app` with that setting,
   so the `property_scope` row level security policy limits every table, and every function, to one property.
-  Links between property rows include `property_id` (`0020_property_links.sql`). SQL functions that read or change
-  a set of rows also filter by `current_property_id()` themselves (`0021_function_property_filters.sql`), because
-  Supabase's `postgres` role bypasses row level security.
+  Links between property rows include `property_id` (`0020_property_links.sql`). Supabase's `postgres` role bypasses
+  row level security, so every SQL function that changes data starts with `require_property_scope()`, which refuses a
+  superuser or a role that bypasses row level security (`0021_function_property_guard.sql`). Run them through the app.
   Requests get the property only from trusted records, in `lib/server/auth.ts` (`withStaff`: the staff row) and
   `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, the booking page's slug, the cron
   property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
