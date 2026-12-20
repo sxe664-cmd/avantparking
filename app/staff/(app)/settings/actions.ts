@@ -46,7 +46,7 @@ export async function saveSettings(form: FormData): Promise<ActionResult> {
     await updateSettings(parsed.data, userId);
   } catch (error) {
     if (error instanceof AppError) return { ok: false, error: error.message };
-    await reportIncident({ kind: "settings_save_failed", error });
+    reportIncident({ kind: "settings_save_failed", error });
     return { ok: false, error: "Settings could not be saved. Try again." };
   }
 

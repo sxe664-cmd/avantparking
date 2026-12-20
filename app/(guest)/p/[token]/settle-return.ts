@@ -1,3 +1,4 @@
+import { reportIncident } from "@/lib/server/incidents";
 import { settleCheckoutSession } from "@/lib/server/checkout";
 import type { GuestPermit } from "@/lib/types";
 
@@ -13,7 +14,8 @@ export async function settleReturn(permit: GuestPermit, sessionId: unknown): Pro
   try {
     await settleCheckoutSession(sessionId);
     return "settled";
-  } catch {
+  } catch (error) {
+    reportIncident({ kind: "payment_settlement_failed", error });
     return "failed";
   }
 }

@@ -31,6 +31,7 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
     if (!job) break;
     let error: string | null = null;
     let ok = false;
+    let lastFailure: unknown;
     try {
       const [permit] = await query<Permit & { currentDedupeKey: string }>(
         "SELECT p.*, $2::text || ':' || p.id || ':' || extract(epoch FROM p.ends_at)::text AS current_dedupe_key FROM permits p WHERE p.id=$1", [job.permitId, job.kind]);
@@ -49,8 +50,8 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
         }
         ok = true;
       }
-    } catch (failure) { error = failure instanceof Error ? failure.message : "Notification failed"; }
-    if (!ok && job.attempts >= 5) await reportIncident({ kind: "notification_gave_up", permitId: job.permitId, notificationId: job.id });
+    } catch (failure) { lastFailure = failure instanceof Error && failure.cause ? failure.cause : failure; error = failure instanceof Error ? failure.message : "Notification failed"; }
+    if (!ok && job.attempts >= 5) reportIncident({ kind: "notification_gave_up", error: lastFailure, permitId: job.permitId, notificationId: job.id });
     await query("SELECT finish_notification($1,$2,$3)", [job.id,ok,error]);
   }
 }

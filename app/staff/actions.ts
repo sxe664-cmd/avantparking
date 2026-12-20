@@ -33,7 +33,7 @@ async function mutate<T, Data>(
   } catch (error) {
     revalidatePath("/staff");
     if (error instanceof AppError) return { ok: false, error: error.message };
-    await reportIncident({ kind: "staff_mutation_failed", error, permitId });
+    reportIncident({ kind: "staff_mutation_failed", error, permitId });
     return { ok: false, error: "The change could not be completed. Refresh before trying again." };
   }
   revalidatePath("/staff");

@@ -18,7 +18,7 @@ export async function POST(request: Request): Promise<Response> {
   const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
   const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (errors.length) {
-    await reportIncident({ kind: "scheduled_job_failed", error: errors[0] });
+    for (const error of errors) reportIncident({ kind: "scheduled_job_failed", error });
     return Response.json({ error: "Parking cron failed" }, { status: 500 });
   }
   return Response.json({ ok: true });

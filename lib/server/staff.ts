@@ -95,7 +95,7 @@ export async function cancelPermit(id: string, reason: string, staffId: string):
       .catch(error => reportIncident({ kind: "checkout_expiry_failed", error, stripeSessionId: order.stripeSessionId!, permitId: id }))));
   } catch (error) {
     // Cancellation stays committed; late payments still go through automatic refunds.
-    await reportIncident({ kind: "checkout_expiry_failed", error });
+    reportIncident({ kind: "checkout_expiry_failed", error });
   }
 }
 export async function refundOrder(orderId: string, amountCents: number, reason: string, staffId: string): Promise<Refund> {

@@ -1,0 +1,69 @@
+﻿import { beforeEach, afterEach, expect, test, vi } from "vitest";
+const state = vi.hoisted(() => ({ down: false, slow: false, claim: true }));
+vi.mock("../../lib/db", () => ({ query: vi.fn(async (sql: string) => {
+  if (state.slow) await new Promise(resolve => setTimeout(resolve, 1500));
+  if (state.down) throw new Error("DB down");
+  if (sql.includes("SELECT property_name")) return [{ propertyName: "Test Hotel" }];
+  if (sql.startsWith("UPDATE")) return [];
+  return state.claim ? [{}] : [];
+}) }));
+import { reportIncident, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { query } from "../../lib/db";
+const log = vi.spyOn(console, "error").mockImplementation(() => {});
+let post = vi.fn<typeof fetch>();
+beforeEach(() => {
+  resetIncidentLimits(); state.down = false; state.slow = false; state.claim = true;
+  log.mockClear(); vi.mocked(query).mockClear();
+  post = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", post); vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", "https://example.test/hook");
+});
+afterEach(async () => { await flushIncidents(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+test("hostile stack and getters never throw, even when console throws", async () => {
+  expect(() => reportIncident({ kind: "checkout_expiry_failed", error: Object.assign(new Error(), { stack: 123 }) })).not.toThrow();
+  expect(() => reportIncident({ kind: "checkout_expiry_failed", get error() { throw new Error(); } })).not.toThrow();
+  log.mockImplementationOnce(() => { throw new Error(); });
+  expect(() => reportIncident({ kind: "checkout_expiry_failed" })).not.toThrow();
+  await flushIncidents();
+});
+test("exact review privacy counterexamples never enter console or Slack", async () => {
+  class Toyota extends Error {}
+  const message = "guest@example.test PRIVATEPLATE\n    at injected (" + process.cwd() + "/lib/server/checkout.ts:8:1)";
+  const error = Object.assign(new Toyota(message), { code: "ABC123", type: "Toyota", decline_code: "ABC123", statusCode: 4242424242424242 });
+  error.stack = `${error.name}: ${message}\n    at PRIVATEPLATE (${process.cwd()}/app/guest@example.test/4242424242424242.ts:8:1)`;
+  reportIncident({ kind: "guest_checkout_failed", error, stripeSessionId: "cs_test_ABC123" });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  for (const value of ["Toyota", "ABC123", "4242424242424242", "PRIVATEPLATE", "guest@example.test", "injected", "checkout.ts"]) expect(all).not.toContain(value);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test.each([false, true])("process suppression survives a database availability switch (down=%s)", async down => {
+  state.down = down;
+  reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
+  state.down = !down;
+  reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test.each([false, true])("failed Slack delivery releases DB claim and lets the next occurrence post (timeout=%s)", async timeout => {
+  if (timeout) post.mockImplementationOnce(() => new Promise(() => {}));
+  else post.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(query).toHaveBeenCalledWith(expect.stringContaining("to_timestamp(0)"), expect.any(Array));
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+test("synchronous log and caller complete before slow DB and hanging Slack", async () => {
+  state.slow = true; post.mockImplementation(() => new Promise(() => {}));
+  const start = performance.now();
+  reportIncident({ kind: "guest_checkout_failed" });
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(performance.now() - start).toBeLessThan(100);
+  state.slow = false;
+  await flushIncidents();
+}, 10000);
+test("exhausted notification causes fingerprint separately", async () => {
+  for (const responseCode of [450, 535]) {
+    reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { responseCode, command: "AUTH PLAIN" }) }); await flushIncidents();
+  }
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(post.mock.calls)).toContain("responseCode=535");
+});

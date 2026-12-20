@@ -1,3 +1,4 @@
+import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { startFakeSlack } from "../e2e/local-stack";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
@@ -38,6 +39,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  await flushIncidents();
+  resetIncidentLimits();
   slack.messages.length = 0;
   await database.pool.query("TRUNCATE incident_alert_limits");
   smtp.messages.length = 0;
@@ -221,7 +224,7 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
 test("confirmation email never shows a room or color stored on an older permit", async () => {
   await saveMailAccount(smtpAccount, staffId);
   const permit = {
-    id: staffId, plate: "ABC123", make: "Toyota", room: "418", color: "Crimson",
+    id: staffId, plate: "ABC123", make: "Toyota", room: "QX418", color: "Crimson",
     email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
   } as unknown as Permit;
   const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
@@ -233,7 +236,7 @@ test("confirmation email never shows a room or color stored on an older permit",
   expect(message.html).toMatch(/>Plate<[^]*>ABC123</);
   for (const body of [message.text, message.html]) {
     expect(body).toContain("$12.34");
-    expect(body).not.toMatch(/Room|418|Color:|Crimson|null/);
+    expect(body).not.toMatch(/Room|QX418|Color:|Crimson|null/);
   }
 });
 
@@ -336,7 +339,8 @@ test("incident mail_delivery_failed contains real SMTP codes without guest data"
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     await expect(sendTestEmail("distinctive-guest@example.test")).rejects.toMatchObject({code:"mail_send_failed"});
-    const text = incidentMessage("mail_delivery_failed");
+    await flushIncidents();
+  const text = incidentMessage("mail_delivery_failed");
     expect(text).toContain("responseCode=450");
     expect(text).toContain("command=DATA");
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
@@ -353,10 +357,13 @@ test("incident notification_gave_up follows five real SMTP attempts", async () =
   expect(job.attempts).toBe(5);
   const text = incidentMessage("notification_gave_up");
   expect(text).toContain(job.id); expect(text).toContain(job.permit_id);
+  expect(text).toContain("responseCode=450");
+  expect(text).toContain("command=DATA");
 });
 test("incident mail_account_unreadable follows corrupt saved key", async () => {
   await saveMailAccount(smtpAccount, staffId);
   await database.pool.query("UPDATE mail_account SET password_ciphertext='corrupt'");
   await expect(sendTestEmail("distinctive-guest@example.test")).rejects.toThrow();
+  await flushIncidents();
   incidentMessage("mail_account_unreadable");
 });

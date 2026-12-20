@@ -1,5 +1,6 @@
 "use server";
 
+import { reportIncident } from "@/lib/server/incidents";
 import { revalidatePath } from "next/cache";
 import { requireStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
@@ -23,6 +24,7 @@ export async function saveEmailAccount(form: FormData): Promise<ActionResult<Mai
     revalidatePath("/staff/settings");
     return { ok: true, data: { login: account.login, address: account.address, senderName: account.senderName, hasPassword: account.hasPassword } };
   } catch (error) {
+    reportIncident({ kind: "settings_save_failed", error });
     return { ok: false, error: error instanceof AppError ? error.message : "Email settings could not be saved. Try again." };
   }
 }
