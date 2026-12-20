@@ -24,8 +24,7 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
       const applied = await client.query('SELECT 1 FROM public.parking_schema_migrations WHERE filename=$1', [file]);
       if (!applied.rowCount) {
         const sql = await readFile(join(directory, file), 'utf8');
-        // Existing migrations wrap themselves; tracking must share their transaction.
-        await client.query(sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, ''));
+        await client.query(unwrapMigration(sql));
         await client.query('INSERT INTO public.parking_schema_migrations(filename) VALUES ($1)', [file]);
       }
       await client.query('COMMIT');
@@ -34,6 +33,11 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
       throw error;
     }
   }
+}
+
+/** Existing migrations wrap themselves in BEGIN and COMMIT; tracking and rehearsals must share their transaction. */
+export function unwrapMigration(sql: string) {
+  return sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
 }
 
 export class StaffSetupError extends Error {}

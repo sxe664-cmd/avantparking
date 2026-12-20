@@ -199,7 +199,7 @@ Then:
 
 ## Day to day
 
-- To deploy an update, run `git pull`, `npm ci` and `npm run setup`.
+- To deploy an update, run `git pull` and `npm ci`, then `npm run db:rehearse`. It applies the new migrations to your database inside a transaction, checks that every row is kept and that properties stay separate, then undoes everything. If every line says PASS, run `npm run setup`.
 - To add a staff member, set `STAFF_EMAIL` to their email and run `npm run db:setup`. Send them the printed link to choose a password and sign in.
 - To remove a staff member, delete their user in Supabase.
 - Staff can change their password in **Settings**. If they forget it, set `STAFF_EMAIL` to their email and rerun `npm run db:setup` for a new one-time link.
@@ -217,7 +217,7 @@ This runs the type check, the lint rules and the tests. GitHub runs the same com
 
 Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
 
-Vitest runs unit and server tests alongside a separate database project. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
+Vitest runs unit and server tests alongside a separate database project; a test file joins it by importing `tests/db/harness`. `npm run check:all` runs `npm run check` and the browser tests, as CI does. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
 
 The custom lint rules in `eslint.config.mjs` protect the conventions listed in `AGENTS.md`, such as updating open screens without refreshing, using the server clock in components, one wording home for guest errors, and one Supabase client.
 

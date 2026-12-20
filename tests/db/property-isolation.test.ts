@@ -82,6 +82,13 @@ test('every parking function that changes data refuses a role that bypasses row 
     }
   } finally { await client.query('ROLLBACK'); client.release(); }
   expect(refused).toEqual(functions.map(f => f.proname));
+  // Row level security also skips a table's owner, so an ordinary role holding the owner's rights is refused too.
+  const ownerMember = await db.ownerPool.connect();
+  try {
+    await ownerMember.query(`BEGIN; CREATE ROLE owner_member NOSUPERUSER NOBYPASSRLS;
+      GRANT postgres TO owner_member; SET LOCAL ROLE owner_member; SELECT set_config('app.property_id','1',true)`);
+    await expect(ownerMember.query('SELECT void_order(NULL)')).rejects.toThrow(/run only through the app/);
+  } finally { await ownerMember.query('ROLLBACK'); ownerMember.release(); }
   // The app's role and the test pool, which run under row level security, pass the check.
   expect((await db.pool.query('SELECT require_property_scope() AS id')).rows).toEqual([{ id: 1 }]);
   expect(await withProperty(2, () => query('SELECT require_property_scope() AS id'))).toEqual([{ id: 2 }]);

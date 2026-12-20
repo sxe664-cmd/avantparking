@@ -82,6 +82,8 @@ export default defineConfig([
   { plugins: { local: { rules: { "incident-reporting": incidentReporting, "staff-loading": staffLoading, "plain-words": plainWords, "app-alerts": appAlerts } } } },
   { files: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"], ignores: ["lib/server/incidents.ts", "**/*.test.*"], rules: { "local/incident-reporting": "error" } },
   { files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"], ignores: ["**/*.test.*"], rules: { "local/plain-words": "error" } },
+  // A thrown string or number cannot carry the property it failed at, so its alert says "Unknown property".
+  { files: ["{app,components,lib,scripts}/**/*.{ts,tsx}"], ignores: ["**/*.test.*"], rules: { "no-throw-literal": "error", "prefer-promise-reject-errors": "error" } },
   { files: ["tests/e2e/**/*.{ts,tsx}"], rules: { "local/app-alerts": "error" } },
   {
     files: ["{app,components,lib,scripts}/**/*.{ts,tsx}", "proxy.ts"],

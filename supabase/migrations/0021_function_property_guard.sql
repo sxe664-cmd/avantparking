@@ -7,7 +7,10 @@ CREATE FUNCTION public.require_property_scope() RETURNS integer
   LANGUAGE plpgsql STABLE SET search_path TO 'public'
 AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)) THEN
+  -- Row level security also skips a table's owner, so a member of any owner role is refused too.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls))
+    OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+      AND pg_has_role(current_user, relowner, 'MEMBER')) THEN
     RAISE EXCEPTION 'Parking functions run only through the app, which limits them to one property.'
       USING ERRCODE = '42501';
   END IF;
