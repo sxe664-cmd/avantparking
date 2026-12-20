@@ -21,26 +21,31 @@ export async function withGuestProperty<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * A guest holding a permit link. An unknown or forged token runs under the booking page's property,
- * where the permit lookup finds nothing, so the caller shows its usual not-found result.
+ * A guest holding a permit link. A forged token never reaches the database: fn runs unscoped and
+ * its own token check finds nothing. A valid token for a missing permit runs under the booking
+ * page's property, where the lookup finds nothing, so the caller shows its usual not-found result.
  */
 export async function withPermitToken<T>(token: string, fn: () => Promise<T>): Promise<T> {
   const permitId = verifyPermitToken(token);
-  const [permit] = permitId
-    ? await unscopedQuery<{ propertyId: number }>("SELECT property_id FROM permits WHERE id=$1", [permitId])
-    : [];
+  if (!permitId) return fn();
+  const [permit] = await unscopedQuery<{ propertyId: number }>("SELECT property_id FROM permits WHERE id=$1", [permitId]);
   return permit ? withProperty(permit.propertyId, fn) : withGuestProperty(fn);
 }
 
-/** A Stripe event about a checkout session, payment or refund this app created. Unknown ones are ignored. */
+/**
+ * A Stripe event about a checkout, payment or refund this app created, found by any ID Stripe sends
+ * back, including the order ID in checkout metadata when the session ID was never saved.
+ * Returns undefined when no property recognizes the event.
+ */
 export async function withStripePayment<T>(
-  ids: { sessionId?: string; paymentIntentId?: string; refundId?: string; localRefundId?: string },
+  ids: { orderId?: string; sessionId?: string; paymentIntentId?: string; refundId?: string; localRefundId?: string },
   fn: () => Promise<T>,
 ): Promise<T | undefined> {
   const [match] = await unscopedQuery<{ propertyId: number }>(`
-    SELECT property_id FROM orders WHERE stripe_session_id=$1 OR stripe_payment_intent_id=$2
+    SELECT property_id FROM orders WHERE id::text=$5 OR stripe_session_id=$1 OR stripe_payment_intent_id=$2
     UNION ALL SELECT property_id FROM refunds WHERE stripe_refund_id=$3 OR id::text=$4
-    LIMIT 1`, [ids.sessionId ?? null, ids.paymentIntentId ?? null, ids.refundId ?? null, ids.localRefundId ?? null]);
+    LIMIT 1`, [ids.sessionId ?? null, ids.paymentIntentId ?? null, ids.refundId ?? null, ids.localRefundId ?? null,
+    ids.orderId ?? null]);
   return match ? withProperty(match.propertyId, fn) : undefined;
 }
 

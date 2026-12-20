@@ -34,7 +34,7 @@
 - `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
   with optional separating hyphens), name text, timezone text, logo_path text nullable, created_at timestamptz.
   Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
-  `settings.property_name` still drives the app's display name until merge 2 makes `properties.name` the only one.
+  `properties.name` is the only property name (`0019_property_name.sql`); the settings form saves it there.
 - Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
   and `notifications` has a non-null integer `property_id` referencing `properties(id)`, defaulting to
   `current_property_id()`. The settings and mail account property IDs are unique, and their `id` equals `property_id`.
@@ -45,7 +45,7 @@
   `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, the booking page's slug, the cron
   property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
   `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
-- `settings` (one row per property): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
+- `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
   notify_expired bool. Seeded with sensible defaults.

@@ -66,8 +66,12 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
     const users = await client.query('SELECT id, email FROM auth.users WHERE lower(email)=lower($1)', [env.STAFF_EMAIL]);
     const user = users.rows[0] ?? await admin('users', { email: env.STAFF_EMAIL, email_confirm: true },
       z.object({ id: z.uuid(), email: z.email() }), 'create staff login');
-    await client.query(`INSERT INTO public.staff(user_id,email) VALUES ($1,$2)
-      ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.id, user.email]);
+    // shortcut: setup adds staff to one property by its address name; the account-setup branch replaces this with sign-up.
+    const slug = env.STAFF_PROPERTY?.trim() || 'sense28';
+    const staffed = await client.query(`INSERT INTO public.staff(user_id,email,property_id)
+      SELECT $1,$2,id FROM public.properties WHERE slug=$3
+      ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email`, [user.id, user.email, slug]);
+    if (!staffed.rowCount) throw new StaffSetupError(`No property has the address name "${slug}". Set STAFF_PROPERTY to an existing property's address name.`);
     log('Staff allow-list updated.');
     const link = await admin('generate_link', { type: 'recovery', email: env.STAFF_EMAIL },
       z.object({ hashed_token: z.string().min(1) }), 'make set-password link');

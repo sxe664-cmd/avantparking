@@ -22,7 +22,12 @@ export async function POST(request: Request): Promise<Response> {
     catch { return new Response("Invalid Stripe signature", { status: 400 }); }
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
-      if (session.metadata?.order_id) await withStripePayment({ sessionId: session.id }, () => settleCheckoutSession(session.id));
+      const orderId = session.metadata?.order_id;
+      if (orderId) {
+        const outcome = await withStripePayment({ orderId, sessionId: session.id }, () => settleCheckoutSession(session.id));
+        // A paid checkout nobody recognizes must not be acknowledged, so Stripe retries it.
+        if (outcome === undefined) throw new Error("No property has this paid checkout.");
+      }
     } else if (event.type === "checkout.session.expired") {
       const session = event.data.object;
       if (session.metadata?.order_id) {

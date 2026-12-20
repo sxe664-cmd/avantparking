@@ -35,16 +35,26 @@ test('every property table takes property_id from the request scope', async () =
   expect(wrong).toEqual([]);
 });
 
-test('every table the app can reach has a policy on the current property', async () => {
-  const tables = await rows(`SELECT c.relname,
-      bool_or(p.polcmd='*' AND pg_get_expr(p.polqual, p.polrelid) ~ 'current_property_id\\(\\)'
-        AND pg_get_expr(p.polwithcheck, p.polrelid) ~ 'current_property_id\\(\\)') AS scoped
+test('every table the app can reach has exactly the property policy', async () => {
+  const tables = await rows(`SELECT c.relname, array_agg(p.polcmd::text || ' ' || pg_get_expr(p.polqual, p.polrelid)
+      || ' ' || pg_get_expr(p.polwithcheck, p.polrelid)) FILTER (WHERE p.oid IS NOT NULL) AS policies
     FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
     WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' GROUP BY 1 ORDER BY 1`);
-  expect(tables.filter(t => !(t.relname in UNSCOPED_TABLES) && !t.scoped).map(t => t.relname)).toEqual([]);
+  const exact = (column: string) => `* (${column} = ( SELECT current_property_id() AS current_property_id)) (${column} = ( SELECT current_property_id() AS current_property_id))`;
+  expect(tables.filter(t => !(t.relname in UNSCOPED_TABLES)
+    && JSON.stringify(t.policies) !== JSON.stringify([exact(t.relname === 'properties' ? 'id' : 'property_id')]))).toEqual([]);
   const reachable = await rows(`SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r'
     AND has_table_privilege('${APP_ROLE}', oid, 'SELECT,INSERT,UPDATE,DELETE')`);
   expect(reachable.map(t => t.relname).filter(name => name in UNSCOPED_TABLES)).toEqual([]);
+});
+
+test('every link between property rows includes property_id', async () => {
+  // A foreign key check skips row level security, so the link itself must keep both rows in one property.
+  const links = await rows(`SELECT c.conname FROM pg_constraint c
+    WHERE c.contype='f' AND c.connamespace='public'::regnamespace AND c.confrelid<>'public.properties'::regclass
+      AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id')
+      AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id' AND a.attnum=ANY(c.conkey))`);
+  expect(links).toEqual([]);
 });
 
 test('no function runs with its owner rights or reads a fixed settings row', async () => {

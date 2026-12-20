@@ -95,8 +95,9 @@ export function reportIncident(incident: Incident): void {
       if (typeof value === "string" && (UUID.test(value) || STRIPE_ID.test(value))) ids[key] = value;
     }
     const [severity, message] = definitions[kind];
-    const detail = errorContext(incident.error);
-    const propertyId = currentPropertyId();
+    const error = incident.error;
+    const detail = errorContext(error);
+    const propertyId = currentPropertyId(error);
     const property = propertyId === undefined ? "Unknown property" : propertyNames.get(propertyId)?.name ?? `Property ${propertyId}`;
     const record = { property, ...(propertyId !== undefined && { propertyId }), kind, severity, ...(job && { job }), errorClass: detail.errorClass, ...detail.codes,
       environment: process.env.NODE_ENV ?? "development", release: process.env.APP_RELEASE, ...ids, message };

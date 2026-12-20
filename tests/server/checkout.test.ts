@@ -174,7 +174,8 @@ beforeEach(async () => {
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
-  await db.pool.query("UPDATE settings SET property_name='Avant Parking',capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
+  await db.pool.query("UPDATE properties SET name='Avant Parking'");
+  await db.pool.query("UPDATE settings SET capacity=20,hourly_rate_cents=300,overnight_enabled=true,overnight_durations=ARRAY[1,2,3,4,5,7],notify_expiring=false,notify_expired=false");
 });
 
 async function open(plate: string = registration.plate) {
@@ -189,6 +190,12 @@ function markPaid(session: SyntheticSession) {
   session.status = "complete";
   session.payment_status = "paid";
 }
+
+it("does not acknowledge a paid checkout that no property recognizes, so Stripe retries", async () => {
+  const unknown = { id: "cs_test_unknown_property_checkout", status: "complete", payment_status: "paid",
+    metadata: { order_id: "00000000-0000-4000-8000-00000000abcd" } };
+  expect((await deliver(unknown)).status).toBe(500);
+});
 
 it("refuses repeat guest payment with guidance to extend the existing permit", async () => {
   const { session, token } = await open();
@@ -318,7 +325,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     ["Avant pArKiNg", "Avant pArKiNg"],
     ["Avant Hotel", "Avant Hotel parking"],
   ])("names the Checkout line item for %s", async (propertyName, expectedName) => {
-    await db.pool.query("UPDATE settings SET property_name=$1", [propertyName]);
+    await db.pool.query("UPDATE properties SET name=$1", [propertyName]);
     const { session } = await open();
     expect(session.form.get("line_items[0][price_data][product_data][name]")).toBe(expectedName);
   });
@@ -750,7 +757,7 @@ it("incident checkout_expiry_failed comes from real Stripe SDK rejection without
   await startCheckout(registration);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-  expect(slack.messages[0].text).toContain("Sense28 \u00b7 Stripe checkout could not be expired (warning)");
+  expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
   expect(slack.messages[0].text).toContain("checkout_expiry_failed");
   expect(slack.messages[0].text).toContain(session.id);
   const latest = [...sessions.values()].at(-1)!;
@@ -767,7 +774,7 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
   await runCheckoutJob(performance.now()+120000);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-  expect(slack.messages[0].text).toContain("Sense28");
+  expect(slack.messages[0].text).toContain("Avant Parking");
   expect(slack.messages[0].text).toContain("checkout_missing");
   expect(slack.messages[0].text).toContain(session.metadata.order_id);
   expect(slack.messages[0].text).toContain("code=resource_missing");

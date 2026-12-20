@@ -13,15 +13,24 @@ let pool: Pool | undefined;
 const propertyScope = new AsyncLocalStorage<number>();
 
 /** Runs fn with every query() inside it limited to one property's rows. */
-export function withProperty<T>(propertyId: number, fn: () => Promise<T>): Promise<T> {
+export async function withProperty<T>(propertyId: number, fn: () => Promise<T>): Promise<T> {
   if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
     throw new AppError("configuration_error", "A property ID must be a positive integer.");
   }
-  return propertyScope.run(propertyId, fn);
+  return propertyScope.run(propertyId, fn).catch((error: unknown) => {
+    // Callers often report a failure after its scope has ended; remember where it happened.
+    if (typeof error === "object" && error !== null && !errorProperties.has(error)) errorProperties.set(error, propertyId);
+    throw error;
+  });
 }
 
-export function currentPropertyId(): number | undefined {
-  return propertyScope.getStore() ?? testProperty;
+const errorProperties = new WeakMap<object, number>();
+
+/** The property of the current request, or of the scope an error was thrown in. */
+export function currentPropertyId(error?: unknown): number | undefined {
+  return propertyScope.getStore()
+    ?? (typeof error === "object" && error !== null ? errorProperties.get(error) : undefined)
+    ?? testProperty;
 }
 
 let testProperty: number | undefined;

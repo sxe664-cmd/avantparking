@@ -36,7 +36,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
       SELECT id,'initial','stripe',2,mode,300,600,ends_at,'paid',now() FROM permits_to_seed
       RETURNING *`)).rows;
     await applyMigrations(client);
-    await client.query("UPDATE settings SET property_name='Keep this property'");
+    await client.query("UPDATE properties SET name='Keep this property'");
     const first = (await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows;
     await applyMigrations(client);
     expect((await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows).toEqual(first);
@@ -47,7 +47,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
       .toMatchObject(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
         order.mode === 'hourly' ? { ...order, quantity: 120 } : order));
     expect(first.length).toBeGreaterThanOrEqual(2);
-    expect((await client.query('SELECT property_name FROM settings')).rows[0].property_name).toBe('Keep this property');
+    expect((await client.query('SELECT name FROM properties')).rows[0].name).toBe('Keep this property');
     expect((await client.query("SELECT relrowsecurity FROM pg_class WHERE oid='parking_schema_migrations'::regclass")).rows[0].relrowsecurity).toBe(true);
     for (const role of ['anon', 'authenticated']) {
       expect((await client.query("SELECT has_table_privilege($1,'parking_schema_migrations','SELECT,INSERT,UPDATE,DELETE') AS allowed", [role])).rows[0].allowed).toBe(false);
@@ -117,10 +117,15 @@ test('creates a missing staff login, allow-lists it, and prints a fresh set-pass
     return Response.json({ id: staffId, email: staffEnv.STAFF_EMAIL, hashed_token: `hash+/=?${++links}` });
   });
   try {
+    // The real setup connection has no property set, unlike the test harness default.
+    await client.query("SELECT set_config('app.property_id', '', false)");
     await provision(client, staffEnv, message => messages.push(message));
     await provision(client, staffEnv, message => messages.push(message));
     expect(calls).toEqual(['/auth/v1/admin/users', '/auth/v1/admin/generate_link', '/auth/v1/admin/generate_link']);
-    expect((await client.query('SELECT user_id,email FROM staff')).rows).toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL }]);
+    expect((await client.query('SELECT user_id,email,property_id FROM staff')).rows)
+      .toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL, property_id: 1 }]);
+    await expect(provision(client, { ...staffEnv, STAFF_PROPERTY: 'no-such-hotel' }, () => {}))
+      .rejects.toThrow('No property has the address name "no-such-hotel"');
     const output = messages.join('\n');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F1');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F2');
@@ -128,7 +133,7 @@ test('creates a missing staff login, allow-lists it, and prints a fresh set-pass
     expect(output.split('\n').some(line => /link/i.test(line) && /npm run db:setup/.test(line))).toBe(true);
     expect(output).not.toContain(staffEnv.SUPABASE_SECRET_KEY);
     await expect(provision(client, {}, () => {})).resolves.toBeUndefined();
-  } finally { client.release(); }
+  } finally { await client.query('RESET app.property_id'); client.release(); }
 });
 
 test.each([
