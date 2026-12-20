@@ -50,6 +50,12 @@ test("a guest refusal code is read once, so the guest sees the base wording", as
   expect(reads).toBe(1);
   expect(log).not.toHaveBeenCalled();
 });
+test("an AppError whose code reads as undefined keeps the base wording", async () => {
+  const error = new AppError("capacity_full", "Full");
+  Object.defineProperty(error, "code", { get: () => undefined });
+  vi.mocked(checkout.resumeCheckout).mockRejectedValue(error);
+  expect(await resumeAction("token")).toEqual({ok:false,error:"We couldn’t complete that request. Please try again or contact the front desk."});
+});
 test("return settlement retains failed result and reports", async () => {
   vi.mocked(checkout.settleCheckoutSession).mockRejectedValue(new Error());
   const permit = {orders:[{stripeSessionId:"cs_test_owned",status:"pending",stripeSessionClosedAt:null}]} as GuestPermit;

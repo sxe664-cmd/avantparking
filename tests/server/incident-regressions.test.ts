@@ -102,7 +102,7 @@ test("every literal AppError code in app/ and lib/ is on the alert list", async 
   for (const root of ["app", "lib"]) {
     for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
       if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
-      for (const [, code] of readFileSync(`${root}/${file}`, "utf8").matchAll(/new AppError\(\s*["'`]([a-z_]+)["'`]/g)) found.add(code);
+      for (const [, code] of readFileSync(`${root}/${file}`, "utf8").matchAll(/new AppError\(\s*["'`]([^"'`]+)["'`]/g)) found.add(code);
     }
   }
   expect([...found].filter(code => !APP_ERROR_CODES.has(code))).toEqual([]);
