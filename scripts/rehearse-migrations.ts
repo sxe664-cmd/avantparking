@@ -6,7 +6,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
-import { connectionOptions, unwrapMigration } from './setup-supabase';
+import { connectionOptions, runMigration } from './setup-supabase';
 
 type Check = { name: string; ok: boolean; detail?: string };
 
@@ -16,7 +16,7 @@ const CACHE_TABLES = new Set(['parking_schema_migrations', 'incident_alert_limit
 /** A database error's code only: its message can quote stored values, such as an encrypted credential. */
 function safeReason(error: unknown) {
   if (error instanceof Error && 'severity' in error) return `database error ${(error as { code?: string }).code}`;
-  return error instanceof Error ? error.message : 'unknown error';
+  return 'unknown error';
 }
 
 async function rowCounts(client: ClientBase) {
@@ -41,7 +41,7 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
     for (const file of pending) {
       await client.query(`SAVEPOINT migration`);
       try {
-        await client.query(unwrapMigration(await readFile(join(directory, file), 'utf8')));
+        await runMigration(client, await readFile(join(directory, file), 'utf8'));
         checks.push({ name: `applies ${file}`, ok: true });
       } catch (error) {
         checks.push({ name: `applies ${file}`, ok: false, detail: safeReason(error) });
@@ -62,19 +62,29 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
         checks.push({ name: 'refuses parking functions for the owner', ok: /run only through the app/.test((error as Error).message) });
       }
       await client.query('ROLLBACK TO SAVEPOINT probe');
-      // A second property with a car on it, so the check means something on a database with one property.
-      const { id: probe } = (await client.query(`INSERT INTO public.properties(slug, name, timezone)
-        VALUES ('rehearsal-probe', 'Rehearsal probe', 'UTC') RETURNING id`)).rows[0];
-      await client.query(`INSERT INTO public.permits(property_id, room, plate, make, color, email, mode, status, source, starts_at, ends_at)
-        VALUES ($1, '', 'PROBE1', 'Probe', '', 'probe@example.com', 'hourly', 'active', 'manual', now(), now() + interval '1 hour')`, [probe]);
-      await client.query('SET LOCAL ROLE parking_app');
-      const app = (await client.query(`SELECT public.require_property_scope() AS property,
-        (SELECT count(*)::int FROM public.permits WHERE property_id = $1) AS seen,
-        (SELECT count(*)::int FROM public.properties WHERE id = $1) AS property_seen`, [probe])).rows[0];
-      const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id = $1', [probe])).rowCount;
-      checks.push({ name: 'the app role sees only its property', ok: app.seen === 0 && app.property_seen === 0 && changedElsewhere === 0,
-        detail: `property ${app.property}` });
-      await client.query('RESET ROLE');
+      await client.query('SAVEPOINT separation');
+      try {
+        // Another property with a car on it, so the check means something on a database with one property.
+        // The slug is random so it cannot collide with a real property's.
+        const { id: probe } = (await client.query(`INSERT INTO public.properties(slug, name, timezone)
+          VALUES ('rehearsal-' || md5(random()::text), 'Rehearsal probe', 'UTC') RETURNING id`)).rows[0];
+        await client.query(`INSERT INTO public.permits(property_id, room, plate, make, color, email, mode, status, source, starts_at, ends_at)
+          VALUES ($1, '', 'PROBE1', 'Probe', '', 'probe@example.com', 'hourly', 'active', 'manual', now(), now() + interval '1 hour')`, [probe]);
+        await client.query('SET LOCAL ROLE parking_app');
+        // Every other property counts, not just the probe, and the app must still see its own property.
+        const app = (await client.query(`SELECT public.require_property_scope() AS property,
+          (SELECT count(*)::int FROM public.permits WHERE property_id <> public.current_property_id()) AS other_permits,
+          (SELECT count(*)::int FROM public.properties WHERE id <> public.current_property_id()) AS other_properties,
+          (SELECT count(*)::int FROM public.properties WHERE id = public.current_property_id()) AS own`)).rows[0];
+        const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id <> public.current_property_id()')).rowCount;
+        checks.push({ name: 'the app role sees only its property',
+          ok: app.other_permits === 0 && app.other_properties === 0 && changedElsewhere === 0 && app.own === 1,
+          detail: `property ${app.property}` });
+      } catch (error) {
+        // A policy that lets the app write another property's rows can also make the probe itself fail.
+        checks.push({ name: 'the app role sees only its property', ok: false, detail: safeReason(error) });
+      }
+      await client.query('ROLLBACK TO SAVEPOINT separation');
     }
   } finally {
     await client.query('ROLLBACK');

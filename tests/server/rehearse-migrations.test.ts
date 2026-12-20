@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { cp, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startDatabase } from '../db/harness';
-import { applyMigrations, unwrapMigration } from '../../scripts/setup-supabase';
+import { applyMigrations, runMigration } from '../../scripts/setup-supabase';
 import { rehearse } from '../../scripts/rehearse-migrations';
 
 // A database at 0015, the level production was at before the property work, with real rows in it.
@@ -71,18 +70,26 @@ async function rehearseWith(extra: string) {
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
-test('every migration passes the transaction rule, which refuses a COMMIT in the middle', () => {
-  return readdir(source).then(async files => {
-    for (const file of files.filter(f => f.endsWith('.sql'))) {
-      expect(() => unwrapMigration(readFileSync(join(source, file), 'utf8')), file).not.toThrow();
-    }
-    for (const control of ['COMMIT;', 'END;', 'ROLLBACK;', 'begin;', 'START TRANSACTION;', 'SAVEPOINT s;']) {
-      expect(() => unwrapMigration(`BEGIN;\nSELECT 1;\n${control}\nSELECT 2;\nCOMMIT;\n`), control).toThrow(/only begin with BEGIN/);
-    }
-    expect(() => unwrapMigration("BEGIN;\nDO $$ BEGIN PERFORM 1; END; $$;\nSELECT 'COMMIT;';\n-- END;\nCOMMIT;\n")).not.toThrow();
-  });
+test('Postgres refuses transaction control anywhere in a migration, and runs valid SQL a pattern check got wrong', async () => {
+  const outcome = async (sql: string) => {
+    const client = await db.ownerPool.connect();
+    try {
+      await client.query('BEGIN');
+      try { await runMigration(client, `BEGIN;\n${sql}\nCOMMIT;\n`); return 'ran'; }
+      catch (error) { return (error as Error).message; }
+      finally { await client.query('ROLLBACK'); }
+    } finally { client.release(); }
+  };
+  // Inputs a reviewer used to slip a commit past the earlier pattern check.
+  for (const sql of ["SELECT '$tag$';\nCOMMIT AND CHAIN;\nSELECT '$tag$';", "SELECT E'\\' $x$';\nCOMMIT;\nSELECT E'$x$';",
+    'SELECT 1;\nEND;', 'ROLLBACK;', 'SAVEPOINT s;', 'START TRANSACTION;']) {
+    expect(await outcome(sql), sql).toMatch(/transaction commands/);
+  }
+  // Valid SQL the earlier pattern check refused.
+  for (const sql of ['DO $a1$ BEGIN PERFORM 1; END; $a1$;', 'SELECT 1 AS "a;COMMIT;";', '/* outer /* nested */ x; COMMIT; */ SELECT 1;']) {
+    expect(await outcome(sql), sql).toBe('ran');
+  }
 });
-
 test('a migration that commits partway is refused before it runs, and nothing changes', async () => {
   const before = await snapshot();
   const checks = await rehearseWith("BEGIN;\nUPDATE permits SET make='CHANGED';\nCOMMIT;\nBEGIN;\nSELECT 1;\nCOMMIT;\n");
@@ -115,4 +122,22 @@ test('emptying the alert repeat-limit cache on purpose is not reported as lost r
       expect(checks.filter(check => !check.ok)).toEqual([]);
     } finally { client.release(); }
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a migration that lets one property read another fails the separation check, whichever property leaks', async () => {
+  const checks = await rehearseWith(`BEGIN;
+INSERT INTO public.properties(slug, name, timezone) VALUES ('second', 'Second', 'UTC');
+ALTER POLICY property_scope ON public.permits
+  USING (property_id = public.current_property_id() OR plate = 'LEAK1');
+INSERT INTO public.permits(property_id, room, plate, make, color, email, mode, status, source, starts_at, ends_at)
+  SELECT id, '', 'LEAK1', 'Ford', '', 'leak@example.com', 'hourly', 'active', 'manual', now(), now() + interval '1 hour'
+  FROM public.properties WHERE slug = 'second';
+COMMIT;
+`);
+  expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: false });
+});
+
+test('a real property whose slug could match the probe does not break the rehearsal', async () => {
+  const checks = await rehearseWith("BEGIN;\nINSERT INTO public.properties(slug, name, timezone) VALUES ('rehearsal-probe', 'Real', 'UTC');\nCOMMIT;\n");
+  expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: true });
 });

@@ -24,7 +24,7 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
       const applied = await client.query('SELECT 1 FROM public.parking_schema_migrations WHERE filename=$1', [file]);
       if (!applied.rowCount) {
         const sql = await readFile(join(directory, file), 'utf8');
-        await client.query(unwrapMigration(sql));
+        await runMigration(client, sql);
         await client.query('INSERT INTO public.parking_schema_migrations(filename) VALUES ($1)', [file]);
       }
       await client.query('COMMIT');
@@ -36,19 +36,15 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
 }
 
 /**
- * Existing migrations wrap themselves in BEGIN and COMMIT; tracking and rehearsals must share their transaction.
- * Any other transaction control would commit part of a migration on its own, so it is refused.
+ * Runs one migration file inside the caller's transaction. Files wrap themselves in BEGIN and COMMIT, which are
+ * removed; the rest runs through PL/pgSQL EXECUTE, where Postgres itself refuses any other transaction control,
+ * so no file can commit part of itself. Call it inside a transaction.
  */
-export function unwrapMigration(sql: string) {
+export async function runMigration(client: ClientBase, sql: string) {
   const body = sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
-  const statements = body
-    .replace(/(\$[A-Za-z_]*\$)[\s\S]*?\1/g, '')   // function and DO bodies
-    .replace(/'(?:[^']|'')*'/g, '')               // string literals
-    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, '');   // comments
-  if (/(^|;)\s*(BEGIN|COMMIT|END|ROLLBACK|ABORT|START\s+TRANSACTION|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION)\b/i.test(statements)) {
-    throw new Error('A migration may only begin with BEGIN; and end with COMMIT; other transaction control would commit part of it.');
-  }
-  return body;
+  await client.query('CREATE FUNCTION pg_temp.parking_run_migration(body text) RETURNS void LANGUAGE plpgsql AS $f$ BEGIN EXECUTE body; END $f$');
+  await client.query('SELECT pg_temp.parking_run_migration($1)', [body]);
+  await client.query('DROP FUNCTION pg_temp.parking_run_migration(text)');
 }
 
 export class StaffSetupError extends Error {}
