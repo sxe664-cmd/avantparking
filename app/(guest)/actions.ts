@@ -13,8 +13,9 @@ import { AppError } from "@/lib/server/errors";
 import type { ActionResult } from "@/lib/types";
 
 function failure(error: unknown): ActionResult {
-  if (!(error instanceof AppError && Object.hasOwn(expectedReservationErrors, error.code))) reportIncident({ kind: "guest_checkout_failed", error });
-  return { ok: false, error: error instanceof AppError ? expectedReservationErrors[error.code] ?? "We couldn’t complete that request. Please try again or contact the front desk." : "Parking payments are temporarily unavailable. Please try again or contact the front desk." };
+  const code = error instanceof AppError ? error.code : undefined;
+  if (code === undefined || !Object.hasOwn(expectedReservationErrors, code)) reportIncident({ kind: "guest_checkout_failed", error });
+  return { ok: false, error: code !== undefined ? expectedReservationErrors[code] ?? "We couldn’t complete that request. Please try again or contact the front desk." : "Parking payments are temporarily unavailable. Please try again or contact the front desk." };
 }
 
 export async function registerAction(_previous: CheckoutResult, form: FormData): Promise<CheckoutResult> {

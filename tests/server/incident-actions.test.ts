@@ -41,6 +41,15 @@ test("known guest refusals and invalid forms are not incidents", async () => {
   expect(await registerAction({ok:true},new FormData())).toMatchObject({ok:false});
   expect(log).not.toHaveBeenCalled();
 });
+test("a guest refusal code is read once, so the guest sees the base wording", async () => {
+  let reads = 0;
+  const error = new AppError("capacity_full", "Full");
+  Object.defineProperty(error, "code", { get: () => (reads++ ? "unknown_code" : "capacity_full") });
+  vi.mocked(checkout.resumeCheckout).mockRejectedValue(error);
+  expect(await resumeAction("token")).toEqual({ok:false,error:"Full"});
+  expect(reads).toBe(1);
+  expect(log).not.toHaveBeenCalled();
+});
 test("return settlement retains failed result and reports", async () => {
   vi.mocked(checkout.settleCheckoutSession).mockRejectedValue(new Error());
   const permit = {orders:[{stripeSessionId:"cs_test_owned",status:"pending",stripeSessionClosedAt:null}]} as GuestPermit;

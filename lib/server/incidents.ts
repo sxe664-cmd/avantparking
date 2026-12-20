@@ -1,5 +1,6 @@
 import "server-only";
 import { query } from "../db";
+import { AppError } from "./errors";
 
 const definitions = {
   guest_checkout_failed: ["error", "Guest checkout request failed"],
@@ -36,7 +37,12 @@ const ERROR_CLASSES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"
 const STRIPE_CODES = new Set(["resource_missing", "api_key_expired", "secret_key_required", "rate_limit",
   "idempotency_key_in_use", "charge_already_refunded", "parameter_invalid_empty", "parameter_missing", "url_invalid"]);
 const SQLSTATE_CLASSES = new Set(["08", "22", "23", "25", "28", "40", "42", "53", "54", "55", "57", "58", "P0", "XX"]);
-const SMTP_COMMANDS = new Set(["CONN", "EHLO", "HELO", "AUTH PLAIN", "AUTH LOGIN", "MAIL FROM", "RCPT TO", "DATA", "API"]);
+// Every literal AppError code in app/ and lib/; tests/server/incident-regressions.test.ts keeps this list complete.
+export const APP_ERROR_CODES = new Set(["checkout_pending", "checkout_replaced", "checkout_unavailable", "configuration_error",
+  "conflict", "invalid_extension", "invalid_input", "invalid_quote", "invalid_registration", "invalid_settings",
+  "mail_not_configured", "mail_password_required", "mail_send_failed", "not_extendable", "not_found", "payment_unavailable",
+  "payment_unpaid", "refund_failed", "refund_pending"]);
+const SMTP_COMMANDS =new Set(["CONN", "EHLO", "HELO", "AUTH PLAIN", "AUTH LOGIN", "MAIL FROM", "RCPT TO", "DATA", "API"]);
 const JOBS = new Set<string>(["checkout", "refund", "notification", "recent_refund"]);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const STRIPE_ID = /^(cs_(test_|live_)?|pi_|re_)[A-Za-z0-9]{20,}$/;
@@ -55,7 +61,7 @@ function errorContext(error: unknown) {
   const code = read(error, "code");
   if (typeof code === "string" && STRIPE_CODES.has(code)) codes.code = code;
   if (typeof code === "string" && name === "DatabaseError" && SQLSTATE_CLASSES.has(code.slice(0, 2))) codes.sqlstateClass = code.slice(0, 2);
-  if (typeof code === "string" && name === "AppError" && /^[a-z]+(_[a-z]+)*$/.test(code)) codes.appCode = code; // App-defined literals.
+  if (error instanceof AppError && typeof code === "string" && APP_ERROR_CODES.has(code)) codes.appCode = code;
   const statusCode = bounded(read(error, "statusCode"), 100, 599);
   if (statusCode) codes.statusCode = statusCode;
   const responseCode = bounded(read(error, "responseCode"), 200, 599);

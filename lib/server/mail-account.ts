@@ -46,7 +46,8 @@ function decryptPassword(ciphertext: string, address: string): string {
 async function mailQuery<T>(sql: string, values?: unknown[]): Promise<T[]> {
   try {
     return await query<T>(sql, values);
-  } catch {
+  } catch (error) {
+    reportIncident({ kind: "mail_account_unreadable", error });
     throw new AppError("configuration_error", "The mail account settings could not be accessed.");
   }
 }

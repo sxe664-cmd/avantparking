@@ -95,6 +95,34 @@ test("each failed scheduled job is its own alert", async () => {
   expect(post).toHaveBeenCalledTimes(4);
   expect(JSON.stringify(post.mock.calls)).toContain("*Job:* recent_refund");
 });
+test("every literal AppError code in app/ and lib/ is on the alert list", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { APP_ERROR_CODES } = await import("../../lib/server/incidents");
+  const found = new Set<string>();
+  for (const root of ["app", "lib"]) {
+    for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
+      for (const [, code] of readFileSync(`${root}/${file}`, "utf8").matchAll(/new AppError\(\s*["'`]([a-z_]+)["'`]/g)) found.add(code);
+    }
+  }
+  expect([...found].filter(code => !APP_ERROR_CODES.has(code))).toEqual([]);
+  expect(found.size).toBeGreaterThan(10);
+});
+test("fourth review: a spoofed AppError name or a custom class cannot smuggle a code", async () => {
+  const spoofed = Object.assign(new Error(), { constructor: { name: "AppError" }, code: "private_plate" });
+  class Custom extends Error { get code() { return "secretplate"; } }
+  reportIncident({ kind: "guest_checkout_failed", error: spoofed });
+  reportIncident({ kind: "guest_checkout_failed", error: new Custom() });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  expect(all).not.toMatch(/private_plate|secretplate|appCode/);
+});
+test("a database failure reading the mail account is reported before it becomes a configuration error", async () => {
+  const { getMailAccount } = await import("../../lib/server/mail-account");
+  state.down = true;
+  await expect(getMailAccount()).rejects.toMatchObject({ code: "configuration_error" });
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"mail_account_unreadable"'));
+});
 test("exhausted notification causes fingerprint separately", async () => {
   for (const responseCode of [450, 535]) {
     reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { responseCode, command: "AUTH PLAIN" }) }); await flushIncidents();
