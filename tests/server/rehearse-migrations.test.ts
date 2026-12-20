@@ -157,3 +157,8 @@ test('SELECT INTO a table is refused cleanly, and CREATE TABLE AS is the form th
   const works = await rehearseWith('BEGIN;\nCREATE TEMP TABLE migration_scratch AS SELECT 1 AS n;\nCOMMIT;\n');
   expect(works.filter(check => !check.ok)).toEqual([]);
 });
+
+test('a migration that pins every request to one property fails the separation check', async () => {
+  const checks = await rehearseWith('BEGIN;\nCREATE OR REPLACE FUNCTION public.current_property_id() RETURNS integer LANGUAGE sql STABLE AS $$ SELECT 1 $$;\nCOMMIT;\n');
+  expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: false });
+});

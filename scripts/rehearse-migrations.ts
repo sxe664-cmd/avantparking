@@ -72,16 +72,23 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
           VALUES ('rehearsal-' || md5(random()::text), 'Rehearsal probe', 'UTC') RETURNING id`)).rows[0];
         await client.query(`INSERT INTO public.permits(property_id, room, plate, make, color, email, mode, status, source, starts_at, ends_at)
           VALUES ($1, '', 'PROBE1', 'Probe', '', 'probe@example.com', 'hourly', 'active', 'manual', now(), now() + interval '1 hour')`, [probe]);
-        await client.query('SET LOCAL ROLE parking_app');
-        // Every other property counts, not just the probe, and the app must still see its own property.
-        const app = (await client.query(`SELECT public.require_property_scope() AS property,
-          (SELECT count(*)::int FROM public.permits WHERE property_id <> $1) AS other_permits,
-          (SELECT count(*)::int FROM public.properties WHERE id <> $1) AS other_properties,
-          (SELECT count(*)::int FROM public.properties WHERE id = $1) AS own`, [expected])).rows[0];
-        const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id <> $1', [expected])).rowCount;
-        checks.push({ name: 'the app role sees only its property',
-          ok: app.property === expected && app.other_permits === 0 && app.other_properties === 0 && changedElsewhere === 0 && app.own === 1,
-          detail: `property ${app.property}` });
+        // Ask as each of the two properties in turn: each must see itself and nothing of the other.
+        const failed: number[] = [];
+        for (const scope of [expected, probe]) {
+          await client.query("SELECT set_config('app.property_id', $1::text, true)", [scope]);
+          await client.query('SET LOCAL ROLE parking_app');
+          const app = (await client.query(`SELECT public.require_property_scope() AS property,
+            (SELECT count(*)::int FROM public.permits WHERE property_id <> $1) AS other_permits,
+            (SELECT count(*)::int FROM public.properties WHERE id <> $1) AS other_properties,
+            (SELECT count(*)::int FROM public.properties WHERE id = $1) AS own`, [scope])).rows[0];
+          const changedElsewhere = (await client.query('UPDATE public.permits SET make = make WHERE property_id <> $1', [scope])).rowCount;
+          const ownProbeCar = scope === probe ? (await client.query("SELECT count(*)::int AS n FROM public.permits WHERE plate = 'PROBE1'")).rows[0].n : 1;
+          await client.query('RESET ROLE');
+          if (!(app.property === scope && app.other_permits === 0 && app.other_properties === 0 && changedElsewhere === 0
+            && app.own === 1 && ownProbeCar === 1)) failed.push(scope);
+        }
+        checks.push({ name: 'the app role sees only its property', ok: !failed.length,
+          detail: failed.length ? `wrong view as property ${failed.join(' and ')}` : `property ${expected} and a probe property` });
       } catch (error) {
         // A policy that lets the app write another property's rows can also make the probe itself fail.
         checks.push({ name: 'the app role sees only its property', ok: false, detail: safeReason(error) });
