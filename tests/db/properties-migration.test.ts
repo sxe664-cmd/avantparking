@@ -60,6 +60,13 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         for (const table of tables) {
           expect(await snapshot(table, true), table).toEqual(before.get(table));
           expect((await client.query(`SELECT DISTINCT property_id FROM ${table}`)).rows, table).toEqual([{ property_id: 1 }]);
+          expect((await client.query(`SELECT is_nullable, column_default FROM information_schema.columns
+            WHERE table_schema='public' AND table_name=$1 AND column_name='property_id'`, [table])).rows, table)
+            .toEqual([{ is_nullable: 'NO', column_default: '1' }]);
+          expect((await client.query(`SELECT 1 FROM pg_constraint c JOIN pg_attribute a
+              ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+            WHERE c.contype='f' AND c.conrelid=$1::regclass AND c.confrelid='public.properties'::regclass
+              AND a.attname='property_id'`, [`public.${table}`])).rows, table).toHaveLength(1);
         }
 
         const booking = await reserve('NEW123');
@@ -77,6 +84,33 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
           .toEqual([{ filename: '0016_properties.sql' }]);
         await applyMigrations(client);
         for (const table of migratedTables) expect(await snapshot(table), table).toEqual(migrated.get(table));
+      } finally {
+        client.release();
+      }
+    } finally {
+      await db.stop();
+    }
+  } finally {
+    await rm(baseline, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test('refuses to migrate without the settings row and leaves the database unchanged', async () => {
+  const baseline = await mkdtemp(join(tmpdir(), 'avant-property-migrations-'));
+  try {
+    await cp('supabase/migrations', baseline, {
+      recursive: true, filter: file => !file.endsWith('.sql') || basename(file) < '0016',
+    });
+    const db = await startDatabase('0001_init.sql');
+    try {
+      const client = await db.pool.connect();
+      try {
+        await applyMigrations(client, baseline);
+        await client.query('DELETE FROM settings');
+        await expect(applyMigrations(client)).rejects.toThrow(/Settings row 1 is missing/);
+        expect((await client.query("SELECT to_regclass('public.properties') AS t")).rows).toEqual([{ t: null }]);
+        expect((await client.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0016_properties.sql'")).rows)
+          .toHaveLength(0);
       } finally {
         client.release();
       }

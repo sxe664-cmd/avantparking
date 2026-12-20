@@ -13,6 +13,13 @@ CREATE TABLE public.properties (
 INSERT INTO public.properties (slug, name, timezone)
 SELECT 'sense28', property_name, timezone FROM public.settings WHERE id = 1;
 
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.properties WHERE id = 1) THEN
+    RAISE EXCEPTION 'Settings row 1 is missing, so property 1 cannot be created. Nothing was changed.';
+  END IF;
+END $$;
+
 ALTER TABLE public.properties ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.properties FROM PUBLIC;
 REVOKE ALL ON SEQUENCE public.properties_id_seq FROM PUBLIC;
