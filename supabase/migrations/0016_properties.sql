@@ -11,7 +11,7 @@ CREATE TABLE public.properties (
 
 -- The first generated id is 1; the next property will get id 2.
 INSERT INTO public.properties (slug, name, timezone)
-SELECT 'sense28', property_name, timezone FROM public.settings WHERE id = 1;
+SELECT 'sense28', 'Sense28', timezone FROM public.settings WHERE id = 1;
 
 DO $$
 BEGIN

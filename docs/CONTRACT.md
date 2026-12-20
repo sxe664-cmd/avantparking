@@ -33,7 +33,8 @@
 ## Tables
 - `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
   with optional separating hyphens), name text, timezone text, logo_path text nullable, created_at timestamptz.
-  Migration `0016_properties.sql` seeds id=1 (slug `sense28`) using the existing settings name and timezone.
+  Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
+  `settings.property_name` still drives the app's display name until merge 2 makes `properties.name` the only one.
 - Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
   and `notifications` has a non-null integer `property_id` referencing `properties(id)`.
   The settings and mail account property IDs are unique. Existing rows and legacy inserts belong
