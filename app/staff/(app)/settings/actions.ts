@@ -1,4 +1,5 @@
 "use server";
+import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
 import { passwordUpdateError, requireStaff } from "@/lib/server/auth";
@@ -45,7 +46,7 @@ export async function saveSettings(form: FormData): Promise<ActionResult> {
     await updateSettings(parsed.data, userId);
   } catch (error) {
     if (error instanceof AppError) return { ok: false, error: error.message };
-    console.error("Could not save parking settings", error);
+    reportIncident({ kind: "settings_save_failed", error });
     return { ok: false, error: "Settings could not be saved. Try again." };
   }
 

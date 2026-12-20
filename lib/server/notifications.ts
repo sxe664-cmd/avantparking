@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "@/lib/server/incidents";
 import { after } from "next/server";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import type { Notification, Permit } from "../types";
@@ -12,7 +13,7 @@ const deliveryBudgetMs = 5 * DB_QUERY_BUDGET_MS + SMTP_SEND_TIMEOUT_MS + 2_000;
 
 export async function scheduleNotifications(): Promise<void> {
   const run = () => runNotificationJob(performance.now() + setupBudgetMs + deliveryBudgetMs + 1_000, 1)
-    .catch((error) => console.error("Could not run the parking notification job", error));
+    .catch((error) => reportIncident({ kind: "notification_job_failed", error }));
   try {
     after(run);
   } catch {
@@ -30,6 +31,7 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
     if (!job) break;
     let error: string | null = null;
     let ok = false;
+    let lastFailure: unknown;
     try {
       const [permit] = await query<Permit & { currentDedupeKey: string }>(
         "SELECT p.*, $2::text || ':' || p.id || ':' || extract(epoch FROM p.ends_at)::text AS current_dedupe_key FROM permits p WHERE p.id=$1", [job.permitId, job.kind]);
@@ -48,7 +50,8 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
         }
         ok = true;
       }
-    } catch (failure) { error = failure instanceof Error ? failure.message : "Notification failed"; }
+    } catch (failure) { lastFailure = failure; error = failure instanceof Error ? failure.message : "Notification failed"; }
+    if (!ok && job.attempts >= 5) reportIncident({ kind: "notification_gave_up", error: lastFailure, permitId: job.permitId, notificationId: job.id });
     await query("SELECT finish_notification($1,$2,$3)", [job.id,ok,error]);
   }
 }

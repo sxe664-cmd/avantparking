@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "./incidents";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { isIPv4 } from "node:net";
 import nodemailer from "nodemailer";
@@ -45,7 +46,8 @@ function decryptPassword(ciphertext: string, address: string): string {
 async function mailQuery<T>(sql: string, values?: unknown[]): Promise<T[]> {
   try {
     return await query<T>(sql, values);
-  } catch {
+  } catch (error) {
+    reportIncident({ kind: "mail_account_unreadable", error });
     throw new AppError("configuration_error", "The mail account settings could not be accessed.");
   }
 }
@@ -91,7 +93,12 @@ export async function sendAccountEmail(message: {
   if (!account?.passwordCiphertext) {
     throw new AppError("mail_not_configured", "Set up Brevo email in Settings.");
   }
-  const password = decryptPassword(account.passwordCiphertext, account.address);
+  let password: string;
+  try { password = decryptPassword(account.passwordCiphertext, account.address); }
+  catch (error) {
+    reportIncident({ kind: "mail_account_unreadable", error });
+    throw error;
+  }
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
   const loopback = override === "localhost" || override === "::1" || override === "[::1]"
     || (isIPv4(override) && override.startsWith("127."));
@@ -122,13 +129,7 @@ export async function sendAccountEmail(message: {
     });
     if (result.accepted.length !== 1) throw new Error();
   } catch (error) {
-    const smtp = error as { responseCode?: unknown; response?: unknown } | null;
-    const response = typeof smtp?.response === "string" ? smtp.response : undefined;
-    console.error(
-      "Email send failed",
-      typeof smtp?.responseCode === "number" ? smtp.responseCode : undefined,
-      response?.replaceAll(password, "[redacted]").replace(/[^\s<>@]+@[^\s<>@]+/g, "[email]"),
-    );
+    reportIncident({ kind: "mail_delivery_failed", error });
     throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
   }
 }

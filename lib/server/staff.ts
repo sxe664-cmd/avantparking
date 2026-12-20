@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "@/lib/server/incidents";
 import { query } from "../db";
 import { quote } from "../pricing";
 import type { AuditEvent, Dashboard, Notification, Order, PaymentRecord, Permit, PermitDetail, PermitListFilters, PermitListItem, Refund, StaffCreateInput, StaffExtendInput, VehicleUpdateInput } from "../types";
@@ -91,10 +92,10 @@ export async function cancelPermit(id: string, reason: string, staffId: string):
   try {
     const stripe = getStripe();
     await Promise.all(orders.map(order => stripe.checkout.sessions.expire(order.stripeSessionId!)
-      .catch(error => console.error("Could not expire cancelled Stripe Checkout", error))));
+      .catch(error => reportIncident({ kind: "checkout_expiry_failed", error, stripeSessionId: order.stripeSessionId!, permitId: id }))));
   } catch (error) {
     // Cancellation stays committed; late payments still go through automatic refunds.
-    console.error("Could not expire cancelled Stripe Checkout", error);
+    reportIncident({ kind: "checkout_expiry_failed", error });
   }
 }
 export async function refundOrder(orderId: string, amountCents: number, reason: string, staffId: string): Promise<Refund> {

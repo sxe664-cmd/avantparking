@@ -38,3 +38,25 @@ export async function assertPortsAvailable(checkPorts: readonly number[]) {
     }
   }
 }
+
+// One fake incoming webhook, shared by fault-injection tests.
+export async function startFakeSlack() {
+  const { createServer: httpServer } = await import("node:http");
+  const messages: { text: string }[] = [];
+  const state = { status: 200, hang: false };
+  const server = httpServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    messages.push(JSON.parse(body));
+    if (state.hang) return;
+    response.writeHead(state.status).end("ok");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Slack fake did not bind");
+  return { messages, state, url: `http://127.0.0.1:${address.port}/slack`,
+    stop: () => new Promise<void>((resolve, reject) => {
+      server.closeAllConnections();
+      server.close(error => error ? reject(error) : resolve());
+    }) };
+}
