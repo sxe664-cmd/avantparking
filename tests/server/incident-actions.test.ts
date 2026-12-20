@@ -12,10 +12,10 @@ vi.mock("../../lib/server/checkout", () => ({
 }));
 import * as checkout from "../../lib/server/checkout";
 import { getSettings } from "../../lib/server/settings";
-import { saveMailAccount } from "../../lib/server/mail-account";
+import { getMailAccount, saveMailAccount, sendTestEmail } from "../../lib/server/mail-account";
 import { registerAction, extendAction, resumeAction, releaseAction } from "../../app/(guest)/actions";
 import { settleReturn } from "../../app/(guest)/p/[token]/settle-return";
-import { saveEmailAccount } from "../../app/staff/(app)/settings/mail-actions";
+import { saveEmailAccount, sendStaffTestEmail } from "../../app/staff/(app)/settings/mail-actions";
 import { AppError } from "../../lib/server/errors";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import type { GuestPermit, Settings } from "../../lib/types";
@@ -51,6 +51,16 @@ test("email settings save retains wording and reports", async () => {
   vi.mocked(saveMailAccount).mockRejectedValue(new Error());
   expect(await saveEmailAccount(form())).toEqual({ok:false,error:"Email settings could not be saved. Try again."});
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"settings_save_failed"'));
+});
+test("test email reports an unexpected failure but not an expected refusal", async () => {
+  vi.mocked(getMailAccount).mockRejectedValueOnce(new Error("private@example.test"));
+  expect(await sendStaffTestEmail()).toEqual({ok:false,error:"The test email could not be sent. Try again."});
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"mail_delivery_failed"'));
+  log.mockClear();
+  vi.mocked(getMailAccount).mockResolvedValueOnce({ hasPassword: true } as never);
+  vi.mocked(sendTestEmail).mockRejectedValueOnce(new AppError("mail_send_failed","Brevo could not send the email."));
+  expect(await sendStaffTestEmail()).toEqual({ok:false,error:"Brevo could not send the email."});
+  expect(log).not.toHaveBeenCalled();
 });
 test("valid quote reaches checkout creation failure", async () => {
   vi.mocked(getSettings).mockResolvedValue(settings);
