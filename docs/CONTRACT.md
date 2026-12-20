@@ -31,6 +31,14 @@
   The original purchase keeps the rate it was bought at (stored on its order).
 
 ## Tables
+- `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
+  with optional separating hyphens), name text, timezone text, logo_path text nullable, created_at timestamptz.
+  Migration `0016_properties.sql` seeds id=1 (slug `sense28`) using the existing settings name and timezone.
+- Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
+  and `notifications` has a non-null integer `property_id` referencing `properties(id)`.
+  The settings and mail account property IDs are unique. Existing rows and legacy inserts belong
+  to property 1 through a temporary `DEFAULT 1`, which merge 2 will remove. The settings and mail
+  account still use id=1, and the capacity lock still uses settings id=1.
 - `settings` (single row id=1): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,

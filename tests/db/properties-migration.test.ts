@@ -1,0 +1,89 @@
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { expect, test } from 'vitest';
+import { applyMigrations } from '../../scripts/setup-supabase';
+import { startDatabase } from './harness';
+
+const tables = ['settings', 'mail_account', 'staff', 'permits', 'orders', 'refunds', 'audit_events', 'notifications'];
+
+test('assigns existing parking data to property 1 and preserves legacy booking and migration retries', async () => {
+  const baseline = await mkdtemp(join(tmpdir(), 'avant-property-migrations-'));
+  try {
+    // Apply only migrations through 0015 so the real migration ledger matches an existing installation.
+    await cp('supabase/migrations', baseline, {
+      recursive: true, filter: file => !file.endsWith('.sql') || basename(file) < '0016',
+    });
+    const db = await startDatabase('0001_init.sql');
+    try {
+      const client = await db.pool.connect();
+      try {
+        await applyMigrations(client, baseline);
+        const staffId = '00000000-0000-0000-0000-000000000001';
+        await client.query("UPDATE settings SET property_name='Sense28 Parking', timezone='America/Chicago', capacity=12 WHERE id=1");
+        await client.query("INSERT INTO staff(user_id,email) VALUES ($1,'staff@example.com')", [staffId]);
+        await client.query(`INSERT INTO mail_account(id,login,address,sender_name,password_ciphertext,updated_by)
+          VALUES (1,'smtp@example.com','parking@example.com','Sense28 Parking','AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',$1)`, [staffId]);
+
+        const reserve = async (plate: string) => (await client.query<{ permit_id: string; order_id: string }>(`
+          SELECT * FROM reserve_guest_permit(NULL,$1,'Toyota',NULL,'guest@example.com','hourly',
+            60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',NULL)`, [plate])).rows[0];
+        const settle = async (orderId: string) => {
+          const session = `cs_${orderId}`;
+          await client.query('UPDATE orders SET stripe_session_id=$2 WHERE id=$1', [orderId, session]);
+          return (await client.query('SELECT settle_order($1,$2,$3,300) AS outcome', [orderId, session, `pi_${orderId}`])).rows[0].outcome;
+        };
+        const reservation = await reserve('OLD123');
+        expect(await settle(reservation.order_id)).toBe('activated');
+        const { rows: [extension] } = await client.query(`SELECT e.order_id FROM permits p,
+          LATERAL reserve_extension(p.id,60,'hourly',300,300,p.ends_at,p.ends_at+interval '1 hour',now()+interval '36 minutes') e
+          WHERE p.id=$1`, [reservation.permit_id]);
+        expect(await settle(extension.order_id)).toBe('extended');
+        const { rows: [refund] } = await client.query('SELECT request_refund($1,100,$2,$3) AS id', [reservation.order_id, 'Partial refund', staffId]);
+        await client.query("SELECT finish_refund($1,'succeeded','re_property_test')", [refund.id]);
+
+        // Canonical JSON text preserves every old column, including full timestamp precision.
+        const snapshot = async (table: string, migrated = false) => (await client.query<{ data: string }>(`
+          SELECT (${migrated ? "to_jsonb(t)-'property_id'" : 'to_jsonb(t)'})::text AS data
+          FROM ${table} t ORDER BY data`)).rows;
+        const before = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
+        for (const table of tables) {
+          const rows = await snapshot(table);
+          expect(rows.length, table).toBeGreaterThan(0);
+          before.set(table, rows);
+        }
+
+        await applyMigrations(client);
+        expect((await client.query('SELECT id,slug,name,timezone,logo_path FROM properties')).rows).toEqual([
+          { id: 1, slug: 'sense28', name: 'Sense28 Parking', timezone: 'America/Chicago', logo_path: null },
+        ]);
+        for (const table of tables) {
+          expect(await snapshot(table, true), table).toEqual(before.get(table));
+          expect((await client.query(`SELECT DISTINCT property_id FROM ${table}`)).rows, table).toEqual([{ property_id: 1 }]);
+        }
+
+        const booking = await reserve('NEW123');
+        expect((await client.query('SELECT property_id,status FROM permits WHERE id=$1', [booking.permit_id])).rows)
+          .toEqual([{ property_id: 1, status: 'pending' }]);
+        expect((await client.query('SELECT property_id,status FROM orders WHERE id=$1', [booking.order_id])).rows)
+          .toEqual([{ property_id: 1, status: 'pending' }]);
+        expect((await client.query(`INSERT INTO properties(slug,name,timezone)
+          VALUES ('second-property','Second Property','America/New_York') RETURNING id`)).rows).toEqual([{ id: 2 }]);
+
+        const migratedTables = [...tables, 'properties', 'parking_schema_migrations'];
+        const migrated = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
+        for (const table of migratedTables) migrated.set(table, await snapshot(table));
+        expect((await client.query("SELECT filename FROM parking_schema_migrations WHERE filename='0016_properties.sql'")).rows)
+          .toEqual([{ filename: '0016_properties.sql' }]);
+        await applyMigrations(client);
+        for (const table of migratedTables) expect(await snapshot(table), table).toEqual(migrated.get(table));
+      } finally {
+        client.release();
+      }
+    } finally {
+      await db.stop();
+    }
+  } finally {
+    await rm(baseline, { recursive: true, force: true });
+  }
+}, 120_000);
