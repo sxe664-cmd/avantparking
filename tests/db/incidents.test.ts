@@ -66,7 +66,7 @@ test.each([false,true])("Slack failure never rejects (hanging=%s)", async hang =
 });
 
 test("systemic failure ignores order IDs but separates provider codes", async () => {
-  const error = Object.assign(new Error("distinctive-guest@example.test PRIVATEPLATE"), { code: "revoked_key" });
+  const error = Object.assign(new Error("distinctive-guest@example.test PRIVATEPLATE"), { code: "api_key_expired" });
   reportIncident({kind:"scheduled_job_failed",orderId:id,error});
   reportIncident({kind:"scheduled_job_failed",orderId:"00000000-0000-4000-8000-000000000002",error});
   await flushIncidents();
@@ -76,12 +76,11 @@ test("systemic failure ignores order IDs but separates provider codes", async ()
   await flushIncidents();
   expect(slack.messages).toHaveLength(2);
 });
-test("real pg SQLSTATE and routine are safe structured context", async () => {
+test("real pg SQLSTATE class is safe structured context", async () => {
   const error = await database.pool.query("select 'distinctive-guest@example.test PRIVATEPLATE'::integer").catch(error => error);
   reportIncident({kind:"scheduled_job_failed",error});
   await flushIncidents();
-  expect(slack.messages[0].text).toContain("code=22P02");
-  expect(slack.messages[0].text).toContain("routine=pg_strtoint32_safe");
+  expect(slack.messages[0].text).toContain("sqlstateClass=22");
   expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
 });
 

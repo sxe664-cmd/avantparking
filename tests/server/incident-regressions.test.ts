@@ -60,6 +60,41 @@ test("synchronous log and caller complete before slow DB and hanging Slack", asy
   state.slow = false;
   await flushIncidents();
 }, 10000);
+test("third review counterexamples: shaped strings, invented classes and changing getters never leak", async () => {
+  class SecretplateError extends Error {}
+  let reads = 0;
+  const error = Object.assign(new SecretplateError("x"), { code: "private_plate", requestId: "req_PRIVATEPLATE123" });
+  Object.defineProperty(error, "statusCode", { get: () => (reads++ ? "guest@example.test" : 500) });
+  error.stack = `SecretplateError: x\n    at ABC123 (${process.cwd()}/app/privateplate.ts:4242424242424242:1)`;
+  reportIncident({ kind: "guest_checkout_failed", error });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  for (const value of ["Secretplate", "private_plate", "PRIVATEPLATE", "privateplate", "ABC123", "4242424242424242", "guest@example.test"]) {
+    expect(all).not.toContain(value);
+  }
+  expect(reads).toBe(1);
+  expect(all).toContain("statusCode=500");
+});
+test("the same systemic error posts once even when Stripe request IDs differ", async () => {
+  for (const requestId of ["req_aaaaaaaaaaaa", "req_bbbbbbbbbbbb"]) {
+    reportIncident({ kind: "checkout_missing", error: Object.assign(new Error(), { code: "resource_missing", requestId }) });
+    await flushIncidents();
+  }
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test("a database 'recently posted' answer survives a later outage", async () => {
+  state.claim = false;
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  state.down = true;
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(post).not.toHaveBeenCalled();
+});
+test("each failed scheduled job is its own alert", async () => {
+  for (const job of ["checkout", "refund", "notification", "recent_refund"] as const) reportIncident({ kind: "scheduled_job_failed", job });
+  await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(4);
+  expect(JSON.stringify(post.mock.calls)).toContain("*Job:* recent_refund");
+});
 test("exhausted notification causes fingerprint separately", async () => {
   for (const responseCode of [450, 535]) {
     reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { responseCode, command: "AUTH PLAIN" }) }); await flushIncidents();

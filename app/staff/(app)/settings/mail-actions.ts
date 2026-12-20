@@ -37,6 +37,8 @@ export async function sendStaffTestEmail(): Promise<ActionResult> {
     await sendTestEmail(email);
     return { ok: true };
   } catch (error) {
+    // AppErrors are expected refusals; SMTP failures were already reported where they happened.
+    if (!(error instanceof AppError)) reportIncident({ kind: "mail_delivery_failed", error });
     return { ok: false, error: error instanceof AppError ? error.message : "The test email could not be sent. Try again." };
   }
 }

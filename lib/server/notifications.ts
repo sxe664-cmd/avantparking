@@ -50,7 +50,7 @@ export async function runNotificationJob(deadline: number, limit = 20): Promise<
         }
         ok = true;
       }
-    } catch (failure) { lastFailure = failure instanceof Error && failure.cause ? failure.cause : failure; error = failure instanceof Error ? failure.message : "Notification failed"; }
+    } catch (failure) { lastFailure = failure; error = failure instanceof Error ? failure.message : "Notification failed"; }
     if (!ok && job.attempts >= 5) reportIncident({ kind: "notification_gave_up", error: lastFailure, permitId: job.permitId, notificationId: job.id });
     await query("SELECT finish_notification($1,$2,$3)", [job.id,ok,error]);
   }

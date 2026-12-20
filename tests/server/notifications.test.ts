@@ -357,8 +357,11 @@ test("incident notification_gave_up follows five real SMTP attempts", async () =
   expect(job.attempts).toBe(5);
   const text = incidentMessage("notification_gave_up");
   expect(text).toContain(job.id); expect(text).toContain(job.permit_id);
-  expect(text).toContain("responseCode=450");
-  expect(text).toContain("command=DATA");
+  expect(text).toContain("appCode=mail_send_failed");
+  // The SMTP cause travels on the delivery alert raised where the send failed.
+  const delivery = incidentMessage("mail_delivery_failed");
+  expect(delivery).toContain("responseCode=450");
+  expect(delivery).toContain("command=DATA");
 });
 test("incident mail_account_unreadable follows corrupt saved key", async () => {
   await saveMailAccount(smtpAccount, staffId);

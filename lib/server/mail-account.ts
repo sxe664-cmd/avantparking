@@ -129,7 +129,7 @@ export async function sendAccountEmail(message: {
     if (result.accepted.length !== 1) throw new Error();
   } catch (error) {
     reportIncident({ kind: "mail_delivery_failed", error });
-    throw Object.assign(new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs."), { cause: error });
+    throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
   }
 }
 

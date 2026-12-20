@@ -15,10 +15,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const jobs = ["checkout", "refund", "notification", "recent_refund"] as const;
   const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
-  const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-  if (errors.length) {
-    for (const error of errors) reportIncident({ kind: "scheduled_job_failed", error });
+  const failed = results.flatMap((result, index) => result.status === "rejected" ? [{ job: jobs[index], error: result.reason }] : []);
+  if (failed.length) {
+    for (const { job, error } of failed) reportIncident({ kind: "scheduled_job_failed", job, error });
     return Response.json({ error: "Parking cron failed" }, { status: 500 });
   }
   return Response.json({ ok: true });

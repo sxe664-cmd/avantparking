@@ -758,7 +758,6 @@ it("incident checkout_expiry_failed comes from real Stripe SDK rejection without
   expect(slack.messages[0].text).toContain(latest.metadata.order_id);
   expect(slack.messages[0].text).toContain("StripeInvalidRequestError");
   expect(slack.messages[0].text).toContain("statusCode=400");
-  expect(slack.messages[0].text).toContain("lib/server/checkout.ts:");
   expect(JSON.stringify(slack.messages)).not.toMatch(/distinctive-guest|PRIVATEPLATE|guest@example.com|TEST-1/);
 });
 it("incident checkout_missing comes from real Stripe resource_missing response", async () => {
