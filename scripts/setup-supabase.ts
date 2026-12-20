@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
 import { z } from 'zod';
 import { databaseConnectionOptions } from '../lib/database-tls';
+import { staffEmailDomain } from '../lib/server/staff-email-domain';
 
 export async function applyMigrations(client: ClientBase, directory = join(process.cwd(), 'supabase/migrations')) {
   for (const file of (await readdir(directory)).filter(name => name.endsWith('.sql')).sort()) {
@@ -51,8 +52,16 @@ export async function runMigration(client: ClientBase, sql: string) {
 export class StaffSetupError extends Error {}
 
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
+  let domain: string | null;
+  try { domain = staffEmailDomain(env.STAFF_EMAIL_DOMAIN); } catch (error) {
+    throw new StaffSetupError((error as Error).message);
+  }
   await applyMigrations(client);
+  await client.query('UPDATE public.signup_policy SET email_domain = $1', [domain]);
   if (env.STAFF_EMAIL) {
+    if (domain && !env.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) {
+      throw new StaffSetupError('STAFF_EMAIL must use @' + domain + '.');
+    }
     if (!env.SUPABASE_SECRET_KEY?.trim()) {
       throw new StaffSetupError('Set SUPABASE_SECRET_KEY from Supabase Dashboard > Project Settings > API Keys. Use a secret key (sb_secret_...) or the legacy service_role key. It is used only during setup.');
     }
@@ -78,7 +87,7 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
     const users = await client.query('SELECT id, email FROM auth.users WHERE lower(email)=lower($1)', [env.STAFF_EMAIL]);
     const user = users.rows[0] ?? await admin('users', { email: env.STAFF_EMAIL, email_confirm: true },
       z.object({ id: z.uuid(), email: z.email() }), 'create staff login');
-    // shortcut: setup adds staff to one property by its address name; the account-setup branch replaces this with sign-up.
+    // The recovery script can still provision legacy staff and recover existing accounts.
     const slug = env.STAFF_PROPERTY?.trim() || 'sense28';
     const [property] = (await client.query('SELECT id FROM public.properties WHERE slug=$1', [slug])).rows;
     if (!property) throw new StaffSetupError(`No property has the address name "${slug}". Set STAFF_PROPERTY to an existing property's address name.`);
@@ -87,15 +96,11 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
       ON CONFLICT (user_id) DO UPDATE SET email=EXCLUDED.email WHERE staff.property_id=EXCLUDED.property_id`,
     [user.id, user.email, property.id]);
     if (!staffed.rowCount) throw new StaffSetupError(`${env.STAFF_EMAIL} already works at another property. Use a different email for "${slug}".`);
-    log('Staff allow-list updated.');
+    log('Staff membership updated.');
     const link = await admin('generate_link', { type: 'recovery', email: env.STAFF_EMAIL },
       z.object({ hashed_token: z.string().min(1) }), 'make set-password link');
     log(`${new URL(env.NEXT_PUBLIC_SITE_URL).origin}/staff/set-password?token_hash=${encodeURIComponent(link.hashed_token)}`);
     log('Send this link to staff. It works once and expires in about an hour (Supabase Auth > Email OTP expiry). Run `npm run db:setup` again for a new link.');
-    log('Supabase Dashboard > Authentication > Sign In / Providers: disable Allow new users to sign up.');
-  }
-  if (!env.STAFF_EMAIL && !(await client.query('SELECT 1 FROM public.staff LIMIT 1')).rowCount) {
-    throw new StaffSetupError('Migrations applied, but the staff allow-list is empty. Set STAFF_EMAIL and SUPABASE_SECRET_KEY and rerun npm run db:setup.');
   }
   const site = env.NEXT_PUBLIC_SITE_URL ? new URL(env.NEXT_PUBLIC_SITE_URL) : undefined;
   if (site?.protocol !== 'https:' || !env.CRON_SECRET) {

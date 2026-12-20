@@ -8,14 +8,17 @@ export const APP_ROLE = 'parking_app';
 export const UNSCOPED_TABLES: Record<string, string> = {
   incident_alert_limits: 'alert repeat limits, keyed by property_id explicitly',
   parking_schema_migrations: 'migration ledger, written only by the setup script',
+  signup_policy: 'allowed staff email domain, read only by Supabase Auth',
 };
+// Functions Supabase Auth calls itself; the app role never runs them.
+const AUTH_HOOKS = ['hook_staff_signup'];
 // The body of current_property_id() from 0018. A change to it must change this line too.
 const CURRENT_PROPERTY_SOURCE = `DECLARE property integer := nullif(current_setting('app.property_id', true), '')::integer; BEGIN IF property IS NULL THEN RAISE EXCEPTION 'No property is set for this database request.' USING ERRCODE = '42501'; END IF; RETURN property; END`;
 const exactPolicy = (column: string) =>
   `* (${column} = ( SELECT current_property_id() AS current_property_id)) (${column} = ( SELECT current_property_id() AS current_property_id))`;
 
 export async function separationProblems(client: ClientBase): Promise<string[]> {
-  const rows = async (sql: string) => (await client.query(sql)).rows;
+  const rows = async (sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows;
   const problems: string[] = [];
 
   const role = await rows(`SELECT rolsuper, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname='${APP_ROLE}'`);
@@ -80,7 +83,8 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
     problems.push(`${fn.proname} reads a fixed row by id 1`);
   }
   for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
-      AND NOT has_function_privilege('${APP_ROLE}', oid, 'EXECUTE') AND NOT ${extensionMember('pg_proc', 'pg_proc.oid')} ORDER BY 1`)) {
+      AND NOT has_function_privilege('${APP_ROLE}', oid, 'EXECUTE') AND NOT ${extensionMember('pg_proc', 'pg_proc.oid')}
+      AND proname <> ALL($1) ORDER BY 1`, [AUTH_HOOKS])) {
     problems.push(`${APP_ROLE} cannot run ${fn.proname}`);
   }
   const scope = await rows(`SELECT trim(regexp_replace(prosrc, '\\s+', ' ', 'g')) AS source, provolatile

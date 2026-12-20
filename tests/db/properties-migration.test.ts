@@ -43,8 +43,9 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         await client.query("SELECT finish_refund($1,'succeeded','re_property_test')", [refund.id]);
 
         // Canonical JSON text preserves every old column, including full timestamp precision.
+        // Columns added later (property_id; staff name from 0022) are left out of the comparison.
         const snapshot = async (table: string, migrated = false) => (await client.query<{ data: string }>(`
-          SELECT (${migrated ? "to_jsonb(t)-'property_id'" : 'to_jsonb(t)'}-'property_name')::text AS data
+          SELECT (${migrated ? "to_jsonb(t)-'property_id'-'name'" : 'to_jsonb(t)'}-'property_name')::text AS data
           FROM ${table} t ORDER BY data`)).rows;
         const before = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
         for (const table of tables) {

@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Link from "next/link";
 import avantStayLogo from "@/components/guest/avantstay-logo.png";
 import { LoginForm, SignOutButton } from "@/components/staff/auth-forms";
 import { authConfigurationMessage, supabaseKey, supabaseUrl } from "@/lib/supabase/config";
@@ -25,9 +26,10 @@ export default async function LoginPage({ searchParams }: {
           </div>
         ) : <LoginForm />}
         {configured && !denied && (
-          <p className="mt-4 text-sm text-muted-foreground">
-            First time or forgot your password? Ask whoever set up the app for a set-password link.
-          </p>
+          <div className="mt-4 space-y-2 text-sm text-muted-foreground">
+            <p>New to Avant Parking? <Link href="/staff/signup" className="font-medium underline underline-offset-4">Create an account</Link></p>
+            <p>Forgot your password? Ask your administrator for a recovery link.</p>
+          </div>
         )}
       </section>
     </main>

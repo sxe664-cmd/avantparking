@@ -365,7 +365,7 @@ test('all tables have RLS, only the property scope policy, and transition functi
   const tables = (await db.pool.query("SELECT relname,relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname")).rows;
   expect(tables.map(t => t.relname)).toEqual([
     'audit_events', 'incident_alert_limits', 'mail_account', 'notifications', 'orders', 'permits', 'properties',
-    'refunds', 'settings', 'staff',
+    'refunds', 'settings', 'signup_policy', 'staff',
   ]);
   expect(tables.every(t => t.relrowsecurity)).toBe(true);
   expect((await db.pool.query("SELECT tablename, policyname, roles FROM pg_policies WHERE schemaname='public' ORDER BY 1")).rows)
@@ -376,7 +376,7 @@ test('all tables have RLS, only the property scope policy, and transition functi
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(19);
+  expect(functions).toHaveLength(20); // 19 parking functions and the sign-up hook Supabase Auth calls
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 

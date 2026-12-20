@@ -11,7 +11,7 @@ const required = {
   NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example.com',
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_example',
   STRIPE_SECRET_KEY: 'rk_test_example',
-  STAFF_EMAIL: 'staff@example.com',
+  STAFF_EMAIL: 'staff@avantstay.com',
   SUPABASE_SECRET_KEY: 'sb_secret_setup_only',
 };
 const site = 'https://parking.vercel.app';
@@ -124,7 +124,7 @@ function fixture(extra = '', databaseError?: Error) {
     async checkDatabase(env) {
       seen.push('db check');
       expect(env.DATABASE_URL).toBe(required.DATABASE_URL);
-      expect(env.STAFF_EMAIL).toBe(required.STAFF_EMAIL);
+      expect(env.STAFF_EMAIL).toBe(parseEnv(read()).STAFF_EMAIL);
       if (databaseError) throw databaseError;
       return remote.staff;
     },
@@ -132,7 +132,8 @@ function fixture(extra = '', databaseError?: Error) {
       seen.push('db provision');
       if (remote.failProvision) throw new Error('provision failed');
       expect(env.NEXT_PUBLIC_SITE_URL).toMatch(/^https:\/\//);
-      expect(env.SUPABASE_SECRET_KEY).toBe(required.SUPABASE_SECRET_KEY);
+      expect(env.SUPABASE_SECRET_KEY).toBe(parseEnv(read()).SUPABASE_SECRET_KEY);
+      expect(env.STAFF_EMAIL_DOMAIN).toBe(parseEnv(read()).STAFF_EMAIL_DOMAIN);
       expect(env.CRON_SECRET).toMatch(/^[a-f0-9]{64}$/);
     },
     log: message => logs.push(message),
@@ -141,6 +142,13 @@ function fixture(extra = '', databaseError?: Error) {
 }
 
 describe('npm run setup', () => {
+  it('provisions self-service signup and deploys the same domain without a bootstrap staff account', async () => {
+    const fake = fixture();
+    fake.write(fake.original.replace(/^STAFF_EMAIL=.*\r?\n/m, '').replace(/^SUPABASE_SECRET_KEY=.*\r?\n/m, ''));
+    await fake.run();
+    expect(fake.uploads.get('STAFF_EMAIL_DOMAIN')).toBe('avantstay.com');
+    expect(parseEnv(fake.read()).STAFF_EMAIL_DOMAIN).toBe('avantstay.com');
+  });
   it('uploads a legacy anon JWT as readable config and keeps server values secret', async () => {
     const fake = fixture();
     const jwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role: 'anon' })).toString('base64url')}.signature`;
@@ -246,7 +254,7 @@ describe('npm run setup', () => {
     const bad = 'DATABASE_URL_DIRECT=bad\nDATABASE_CA_CERT=bad\nSTRIPE_API_BASE=http://127.0.0.1:1\nSMTP_HOST=private\nSMTP_PORT=25\n';
     fake.write(bad);
     const error = await fake.run().catch((reason: Error) => reason.message);
-    for (const name of [...Object.keys(required), 'DATABASE_CA_CERT', 'STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT']) {
+    for (const name of [...Object.keys(required).filter(name => !['STAFF_EMAIL','SUPABASE_SECRET_KEY'].includes(name)), 'DATABASE_CA_CERT', 'STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT']) {
       expect(error).toContain(`${name} `);
     }
     expect(error).not.toContain('private');
@@ -302,6 +310,7 @@ describe('npm run setup', () => {
       NEXT_PUBLIC_SUPABASE_URL: required.NEXT_PUBLIC_SUPABASE_URL,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: required.NEXT_PUBLIC_SUPABASE_ANON_KEY,
       NEXT_PUBLIC_SITE_URL: site,
+      STAFF_EMAIL_DOMAIN: 'avantstay.com',
       STRIPE_SECRET_KEY: required.STRIPE_SECRET_KEY,
       STRIPE_WEBHOOK_SECRET: 'whsec_test',
       PERMIT_LINK_SECRET: expect.stringMatching(/^[a-f0-9]{64}$/),

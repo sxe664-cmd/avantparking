@@ -76,11 +76,15 @@ test('a failed migration rolls back both its changes and tracking row and can be
   } finally { client.release(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('missing staff configuration fails only after migrations have committed', async () => {
+test('provisions an empty staff list and updates the domain on every run', async () => {
   const client = await db.ownerPool.connect();
   try {
     await client.query("DELETE FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'");
-    await expect(provision(client, {}, () => {})).rejects.toThrow('staff allow-list is empty. Set STAFF_EMAIL');
+    await provision(client, { STAFF_EMAIL_DOMAIN: 'AVANTSTAY.COM' }, () => {});
+    expect((await client.query('SELECT email_domain FROM signup_policy')).rows).toEqual([{ email_domain: 'avantstay.com' }]);
+    await provision(client, {}, () => {});
+    expect((await client.query('SELECT email_domain FROM signup_policy')).rows).toEqual([{ email_domain: null }]);
+    await expect(provision(client, { STAFF_EMAIL_DOMAIN: '@avantstay.com' }, () => {})).rejects.toThrow('STAFF_EMAIL_DOMAIN');
     expect((await client.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
     expect((await client.query('SELECT * FROM staff')).rows).toHaveLength(0);
   } finally { client.release(); }
@@ -179,7 +183,7 @@ test('CLI exits nonzero with staff instructions and never reports setup complete
     await cp(join(process.cwd(), 'supabase'), join(directory, 'supabase'), { recursive: true });
     await db.ownerPool.query('DELETE FROM staff');
     const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
-    for (const [email, message] of [['', 'staff allow-list is empty'], ['missing@example.com', 'Set SUPABASE_SECRET_KEY']]) {
+    for (const [email, message] of [['missing@example.com', 'Set SUPABASE_SECRET_KEY']]) {
       await expect(promisify(execFile)(process.execPath, ['--require', join(process.cwd(), 'scripts/local-runtime.cjs'), '--import', loader, join(process.cwd(), 'scripts/setup-supabase.ts')], {
         cwd: directory,
         windowsHide: true,
