@@ -35,9 +35,20 @@ export async function applyMigrations(client: ClientBase, directory = join(proce
   }
 }
 
-/** Existing migrations wrap themselves in BEGIN and COMMIT; tracking and rehearsals must share their transaction. */
+/**
+ * Existing migrations wrap themselves in BEGIN and COMMIT; tracking and rehearsals must share their transaction.
+ * Any other transaction control would commit part of a migration on its own, so it is refused.
+ */
 export function unwrapMigration(sql: string) {
-  return sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
+  const body = sql.replace(/^\s*BEGIN\s*;/i, '').replace(/COMMIT\s*;\s*$/i, '');
+  const statements = body
+    .replace(/(\$[A-Za-z_]*\$)[\s\S]*?\1/g, '')   // function and DO bodies
+    .replace(/'(?:[^']|'')*'/g, '')               // string literals
+    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, '');   // comments
+  if (/(^|;)\s*(BEGIN|COMMIT|END|ROLLBACK|ABORT|START\s+TRANSACTION|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION)\b/i.test(statements)) {
+    throw new Error('A migration may only begin with BEGIN; and end with COMMIT; other transaction control would commit part of it.');
+  }
+  return body;
 }
 
 export class StaffSetupError extends Error {}
