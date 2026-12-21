@@ -16,7 +16,7 @@ const selectedButton = "aria-pressed:bg-[#02254a] aria-pressed:hover:bg-[#02254a
 
 type Register = (previous: CheckoutResult, form: FormData) => Promise<CheckoutResult>;
 // A booking form gets `register` already bound to its property by the page; an extension form gets the permit token.
-export function ParkingForm({ settings, initialNow, register, extension }: { settings: Settings; initialNow: string } & ({ register: Register; extension?: undefined } | { register?: undefined; extension: { token: string; endsAt: string } })) {
+export function ParkingForm({ settings, initialNow, register, extension, prefill }: { settings: Settings; initialNow: string; prefill?: { plate: string; email: string } } & ({ register: Register; extension?: undefined } | { register?: undefined; extension: { token: string; endsAt: string } })) {
   const parkingTypeLabel = useId();
   const { property } = useParams<{ property?: string }>();
   const [accepted, setAccepted] = useState(false);
@@ -32,7 +32,7 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
   const serverNow = Date.parse(initialNow);
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
-  const [fields, setFields] = useState({ plate: "", make: "", email: "" });
+  const [fields, setFields] = useState({ plate: prefill?.plate ?? "", make: "", email: prefill?.email ?? "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : register, { ok: true });
   useEffect(() => {
     const readNow = isExtension ? startServerClock(serverNow) : Date.now;

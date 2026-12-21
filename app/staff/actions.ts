@@ -1,4 +1,6 @@
 "use server";
+import { query } from "@/lib/db";
+import { sendPayLinkEmail } from "@/lib/server/email";
 import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
@@ -10,6 +12,17 @@ import type { ActionResult } from "@/lib/types";
 import { cancelSchema, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "@/lib/validation";
 
 const uuid = z.uuid();
+const payLinkSchema = z.object({
+  plate: staffCreateSchema.shape.plate,
+  email: staffCreateSchema.shape.email,
+});
+
+export async function sendPayLink(input: unknown): Promise<ActionResult<void>> {
+  return withStaff(async ({ userId }) => mutate(payLinkSchema, input, async (value) => {
+    await sendPayLinkEmail(value);
+    await query("INSERT INTO audit_events(permit_id,actor,action,details) VALUES(NULL,$1,'pay_link_sent','{}'::jsonb)", [userId]);
+  }));
+}
 
 async function mutate<T, Data>(
   schema: z.ZodType<T>,
