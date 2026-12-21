@@ -319,8 +319,8 @@ webhook, refund, restricted account and missing checkout incidents also go to op
 through the property's Brevo account. Slack and email each use the same per-property, per-cause
 30-minute repeat limit for recurring incidents. A refund entering failed status creates a durable
 alert obligation identified by its refund ID. Each configured channel records successful delivery
-in incident_alert_limits and the minute job retries outstanding deliveries. Historical delivered
-refund alerts and failures covered by a later successful replacement are considered handled.
+in incident_alert_limits and the minute job retries outstanding deliveries. The guarantee starts
+with migration 0033: refunds that failed before it are marked handled, so a deploy replays no alerts.
 Email is skipped if the recipient or Brevo account is absent. A provider accepting a message
 while its response is lost can cause a duplicate after recovery.
 Every authorized cron run records its completion on each property. Health checks query the latest
