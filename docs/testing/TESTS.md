@@ -103,3 +103,5 @@ All five selected tests failed with their safeguards removed. The safeguards wer
 Guest refusal is also checked by tests/server/stripe.test.ts, 'guests cannot start checkout after webhook registration fails'. The saved paused account returns payments_not_configured before creating a payment.
 
 - `tests/server/stripe-convergence.test.ts` covers account ownership, checkout and refund switch guards, key rotation, stale events, and five-minute endpoint repair. `tests/server/stripe-cron-label.test.ts` and `tests/server/incidents.test.ts` cover Stripe cron failure labels.
+
+Stripe account safety in `tests/server/stripe-convergence.test.ts` covers permanent account locking for all Stripe order statuses, same-account key rotation, pre-order account changes, reverse-order concurrent readiness fetches, restriction alerts, and five-minute retry timing after a failed check.

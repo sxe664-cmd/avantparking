@@ -6,6 +6,7 @@ import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
 import { fakeMail, fakeStripe, recoveryStaffEmail, urls } from './local-stack';
+import { accountEncryptionKey, encryptAccountSecret } from '../../lib/server/account-cipher';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
 function appAlert(page: Page) {
@@ -676,14 +677,21 @@ test('a second property address shows its own brand and rates and books its own 
 });
 
 
-test('a property with restricted Stripe payments cannot take guest payments', async ({ page }) => {
+test('a property that took payments keeps its Stripe account, and a restricted lot refuses guests', async ({ page }) => {
+  // Property 2 already took a payment in the second-property test, so a key for another Stripe account is refused.
   await login(page, 'signup-second@avantstay.com', signupPassword);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await waitForHydration(page);
   await page.getByLabel('Stripe secret key', { exact: true }).fill(fakeStripe.restrictedKey);
   await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
-  await expect(page.getByText('Payment settings saved.', { exact: true })).toBeVisible();
-  await page.goto('/signup-property');
+  await expect(appAlert(page)).toContainText('This property already takes payments through another Stripe account. Contact support to switch.');
+  // A lot whose Stripe account cannot charge shows the refusal before the guest types anything.
+  await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(3,'restricted-lot','Restricted Lot','America/New_York') ON CONFLICT(id) DO NOTHING");
+  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes)
+    VALUES(3,3,5,500,1500,ARRAY[1,2],ARRAY[1],'11:00','America/New_York',30) ON CONFLICT(id) DO NOTHING`);
+  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,charges_enabled,details_reason) VALUES(3,$1,false,false,'requirements.past_due')
+    ON CONFLICT(property_id) DO NOTHING`, [encryptAccountSecret(fakeStripe.restrictedKey, 'stripe:3:secret-key', accountEncryptionKey(fakeStripe.accountSecret))]);
+  await page.goto('/restricted-lot');
   await expect(page.getByText('This lot is not taking payments yet.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Continue to payment/ })).toHaveCount(0);
 });

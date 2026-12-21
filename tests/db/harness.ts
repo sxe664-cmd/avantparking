@@ -1,4 +1,5 @@
 import EmbeddedPostgres from 'embedded-postgres';
+import { runMigration } from '../../scripts/setup-supabase';
 import { Pool } from 'pg';
 import { createServer } from 'node:net';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -116,7 +117,9 @@ export async function startDatabase(beforeMigration?: string) {
     const migrations = join(process.cwd(), 'supabase', 'migrations');
     for (const file of (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()) {
       if (file === beforeMigration) break;
-      await ownerPool.query(await readFile(join(migrations, file), 'utf8'));
+      const migrationClient = await ownerPool.connect();
+      try { await runMigration(migrationClient, await readFile(join(migrations, file), 'utf8')); }
+      finally { migrationClient.release(); }
     }
     if (!beforeMigration) {
       await seedOtherProperties(ownerPool);

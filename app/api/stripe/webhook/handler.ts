@@ -1,4 +1,4 @@
-import { refreshStripeReadiness } from "@/lib/server/stripe-account";
+import { refreshStripeReadiness, recordStripeReadinessFailure } from "@/lib/server/stripe-account";
 import Stripe from "stripe";
 import { getStripe } from "@/lib/server/stripe";
 import { query } from "@/lib/db";
@@ -22,7 +22,13 @@ export async function receiveWebhook(request: Request, secret: string): Promise<
       }
     }
     if (event.type === "account.updated") {
-      await refreshStripeReadiness(await (await getStripe()).accounts.retrieve(null));
+      const checkedAt = new Date();
+      try {
+        await refreshStripeReadiness(await (await getStripe()).accounts.retrieve(null), checkedAt);
+      } catch (error) {
+        await recordStripeReadinessFailure(checkedAt);
+        throw error;
+      }
     } else if (event.type === "checkout.session.completed") {
       const session = event.data.object;
       if (session.metadata?.order_id) {

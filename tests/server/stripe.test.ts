@@ -317,12 +317,12 @@ test("concurrent saves of the same key keep their shared idempotent endpoint", a
 });
 
 
-test("Settings warns about earlier account refunds before saving and explains webhook repair", () => {
+test("Settings explains the permanent account rule and webhook repair", () => {
   const html = renderToStaticMarkup(createElement(PaymentsForm, { account: {propertyId:1,livemode:false,stripeAccountId:"acct_old",chargesEnabled:false,detailsReason:"Webhook not registered yet",updatedAt:"2026-01-01"} }));
-  expect(html).toContain("refunds of earlier payments");
-  expect(html).toContain("earlier account&#x27;s Stripe dashboard");
+  expect(html).toContain("After the first Stripe order");
+  expect(html).toContain("Contact support to switch accounts.");
   expect(html).toContain("Payments are paused");
-  expect(html).toContain("retry automatically within a minute");
+  expect(html).toContain("retry automatically within five minutes");
 });
 
 

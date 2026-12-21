@@ -265,10 +265,9 @@ Encryption uses AES-256-GCM and a key derived from `MAIL_SECRET_KEY`. Secret key
 Staff status responses exclude ciphertexts and plaintext secrets.
 
 Settings has a Payments section for saving test or live secret and restricted keys. It shows
-the saved mode and whether guests can pay. Before replacement, it warns that earlier payments
-through a different account must be refunded in that account's Stripe dashboard.
+the saved mode and whether guests can pay. After the first Stripe order, the property's Stripe account cannot change. Keys for the same account can be rotated. Staff contact support to switch accounts.
 Each changed key emails every staff member of that property through its saved Brevo account.
-The email identifies who changed it, the mode and the refund warning.
+The email identifies who changed it, the mode and the account restriction.
 No Brevo account means no email. Delivery failure does not block saving.
 
 A save pauses payments with `charges_enabled=false` and `details_reason='Webhook not registered yet'`
@@ -294,4 +293,4 @@ Setup seeds property 1 from `STRIPE_SECRET_KEY` only when no key is saved. The s
 A different environment key stops setup and directs staff to Settings. Going live requires saving
 the live key in Settings and waiting for payments to be enabled.
 
-Stripe account IDs are unique across properties. A different account cannot replace one with an open checkout or unfinished refund. Same-account key rotation is allowed. Account events retrieve current readiness. The minute job retrieves readiness and the saved webhook every five minutes while paused, or six hours while enabled. Deleted or disabled endpoints are replaced. Stripe job failures use `stripe_account`.
+Stripe account IDs are unique across properties. A non-null account ID cannot change once the property has any Stripe order, in any status. The database trigger takes the same settings row lock as checkout before checking orders. Same-account key rotation is allowed. Account events retrieve current readiness. Readiness writes compare the fetch start time against readiness_checked_at and discard older results. Only an accepted change from enabled to restricted reports an incident. Failed checks also advance readiness_checked_at, so paused lots wait five minutes before retrying. The minute job retrieves readiness and the saved webhook every five minutes while paused, or six hours while enabled. Deleted or disabled endpoints are replaced. Stripe job failures use `stripe_account`.

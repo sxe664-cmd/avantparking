@@ -32,7 +32,7 @@ export function PaymentsForm({ account }: { account: StripeAccountStatus | null 
       {saved && <p>{saved.livemode ? "Live mode" : "Test mode"}</p>}
       <p>{saved?.chargesEnabled ? "Can take payments" : saved
         ? saved.detailsReason === "Webhook not registered yet"
-          ? "Payments are paused while the payment connection is completed. We will retry automatically within a minute."
+          ? "Payments are paused while the payment connection is completed. We will retry automatically within five minutes."
           : saved.detailsReason === "requirements.pending_verification"
           ? "Stripe is reviewing your account. Check your Stripe dashboard for updates."
           : "Stripe has not enabled payments. Open your Stripe dashboard and complete the account requirements."
@@ -45,7 +45,7 @@ export function PaymentsForm({ account }: { account: StripeAccountStatus | null 
           <Input id="stripe-secret-key" name="secretKey" type="password" autoComplete="new-password" required />
           <p className="text-sm text-muted-foreground">Copy a secret or restricted key from your Stripe dashboard. Test and live keys are supported. Your saved key is never shown.</p>
         </div>
-        {saved && <p className="text-sm text-muted-foreground">If the new key belongs to a different Stripe account, refunds of earlier payments must be done in the earlier account&apos;s Stripe dashboard.</p>}
+        {saved && <p className="text-sm text-muted-foreground">After the first Stripe order, this property must keep the same Stripe account. You can replace its key. Contact support to switch accounts.</p>}
         <Button type="submit">{saving ? "Saving..." : "Save payment settings"}</Button>
       </fieldset>
       {result?.ok && <p role="status" className="text-sm text-success">Payment settings saved.</p>}

@@ -32,6 +32,7 @@ export async function saveStripeAccount(input: {
   secretKey: string;
 }, staffId: string): Promise<StripeAccountStatus> {
   const secretKey = input.secretKey.trim();
+  const checkedAt = new Date();
   let verified: Stripe.Account;
   try { verified = await verifyStripeAccount(secretKey, { STRIPE_API_BASE: process.env.STRIPE_API_BASE }); }
   catch (error) {
@@ -56,7 +57,8 @@ export async function saveStripeAccount(input: {
     VALUES ($1,$2,$3,$4,$5,$6)
     ON CONFLICT (property_id) DO UPDATE SET secret_key_ciphertext=excluded.secret_key_ciphertext,
       livemode=excluded.livemode, stripe_account_id=excluded.stripe_account_id,
-      charges_enabled=excluded.charges_enabled, details_reason=excluded.details_reason,
+      charges_enabled=CASE WHEN stripe_accounts.readiness_checked_at IS NULL OR stripe_accounts.readiness_checked_at < $8 THEN excluded.charges_enabled ELSE stripe_accounts.charges_enabled END,
+      details_reason=CASE WHEN stripe_accounts.readiness_checked_at IS NULL OR stripe_accounts.readiness_checked_at < $8 THEN excluded.details_reason ELSE stripe_accounts.details_reason END,
       webhook_endpoint_id=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_endpoint_id END,
       webhook_secret_ciphertext=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_secret_ciphertext END, updated_at=now(), updated_by=excluded.updated_by
     RETURNING property_id, livemode, stripe_account_id, charges_enabled, details_reason, updated_at
@@ -64,7 +66,7 @@ export async function saveStripeAccount(input: {
     INSERT INTO audit_events(property_id, permit_id, actor, action)
     SELECT property_id, NULL, $6::text, 'stripe_account_saved' FROM saved
   ) SELECT * FROM saved`, [ciphertext, /^(sk|rk)_live_/.test(secretKey), verified.id,
-    false, "Webhook not registered yet", staffId, replacing ? null : previous?.secretKeyCiphertext]);
+    false, "Webhook not registered yet", staffId, replacing ? null : previous?.secretKeyCiphertext, checkedAt]);
   } catch (error) {
     const failure = error as { code?: string; message?: string; constraint?: string };
     if (failure.code === "23505" && failure.constraint === "stripe_accounts_account_unique") {
@@ -75,13 +77,16 @@ export async function saveStripeAccount(input: {
       }
       throw new AppError("invalid_input", `This Stripe account is already connected to ${other?.name ?? "another property"}. Each property needs its own Stripe account.`);
     }
-    if (failure.message === "stripe_account_busy") throw new AppError("invalid_input", "A guest payment or refund is still in progress. Try again in a few minutes.");
+    if (failure.message === "stripe_account_locked") throw new AppError("invalid_input", "This property already takes payments through another Stripe account. Contact support to switch.");
     throw error;
   }
   try {
     await ensureStripeWebhookEndpoint();
-    await refreshStripeReadiness(verified);
-  } catch (error) { reportIncident({ kind: "settings_save_failed", error }); }
+    await refreshStripeReadiness(verified, checkedAt);
+  } catch (error) {
+    await recordStripeReadinessFailure(checkedAt);
+    reportIncident({ kind: "settings_save_failed", error });
+  }
   if (replacing) {
     try {
       if (await getMailAccount()) {
@@ -90,7 +95,7 @@ export async function saveStripeAccount(input: {
         const who = actor ? actor.name ? `${actor.name} <${actor.email}>` : actor.email : "A staff member";
         await Promise.allSettled(staff.map(member => sendAccountEmail({ to: member.email,
           subject: "Stripe payment key changed",
-          text: `${who} changed the Stripe payment key to ${account.livemode ? "live" : "test"} mode. Refunds of earlier payments made through a different Stripe account must be done in that account's Stripe dashboard.`,
+          text: `${who} changed the Stripe payment key to ${account.livemode ? "live" : "test"} mode. After the first Stripe order, this property must keep the same Stripe account. You can replace its key. Contact support to switch accounts.`,
         })));
       }
     } catch (error) { reportIncident({ kind: "mail_delivery_failed", error }); }
@@ -166,31 +171,42 @@ export async function ensureStripeWebhookEndpoint(): Promise<void> {
   if (!saved.length && (await readStripeCredential()).key !== plaintextKey) await stripe.webhookEndpoints.del(endpoint.id);
 }
 
-export async function refreshStripeReadiness(account: Stripe.Account): Promise<void> {
+export async function refreshStripeReadiness(account: Stripe.Account, checkedAt: Date): Promise<void> {
   const [webhook] = await query<{ ready: boolean }>("SELECT webhook_endpoint_id IS NOT NULL AND webhook_secret_ciphertext IS NOT NULL AS ready FROM stripe_accounts WHERE property_id=current_property_id()");
   const ready = webhook?.ready === true;
   const reason = ready ? account.requirements?.disabled_reason ?? null : "Webhook not registered yet";
   const rows = await query<{ chargesEnabled: boolean }>(`WITH previous AS MATERIALIZED (
-    SELECT charges_enabled FROM stripe_accounts WHERE property_id=current_property_id() AND stripe_account_id=$3 FOR UPDATE
-  ) UPDATE stripe_accounts SET charges_enabled=$1,details_reason=$2,readiness_checked_at=now()
-    FROM previous WHERE property_id=current_property_id() AND stripe_account_id=$3
-    RETURNING previous.charges_enabled`, [ready && account.charges_enabled === true, reason, account.id]);
+    SELECT charges_enabled FROM stripe_accounts WHERE property_id=current_property_id() AND stripe_account_id=$3 AND (readiness_checked_at IS NULL OR readiness_checked_at < $4) FOR UPDATE
+  ) UPDATE stripe_accounts SET charges_enabled=$1,details_reason=$2,readiness_checked_at=$4
+    FROM previous WHERE property_id=current_property_id() AND stripe_account_id=$3 AND (readiness_checked_at IS NULL OR readiness_checked_at < $4)
+    RETURNING previous.charges_enabled`, [ready && account.charges_enabled === true, reason, account.id, checkedAt]);
   if (rows[0]?.chargesEnabled && !(ready && account.charges_enabled === true)) reportIncident({ kind: "stripe_account_restricted", error: new AppError("configuration_error", reason ?? "Charges disabled") });
+}
+
+export async function recordStripeReadinessFailure(checkedAt: Date): Promise<void> {
+  await query(`UPDATE stripe_accounts SET readiness_checked_at=$1
+    WHERE property_id=current_property_id() AND (readiness_checked_at IS NULL OR readiness_checked_at < $1)`, [checkedAt]);
 }
 
 export async function runStripeAccountJob(deadline: number): Promise<void> {
   if (performance.now() + 15_000 > deadline) return;
-  const [account] = await query<{ webhookEndpointId: string | null; webhookUrl: string | null; slug: string; readinessDue: boolean }>(`
-    SELECT a.webhook_endpoint_id,a.webhook_url,p.slug,
+  const [account] = await query<{ webhookEndpointId: string | null; webhookUrl: string | null; slug: string; readinessDue: boolean; chargesEnabled: boolean }>(`
+    SELECT a.webhook_endpoint_id,a.webhook_url,p.slug,a.charges_enabled,
       (a.readiness_checked_at IS NULL OR a.readiness_checked_at <= now()-CASE WHEN a.charges_enabled THEN interval '6 hours' ELSE interval '5 minutes' END) AS readiness_due
     FROM stripe_accounts a JOIN properties p ON p.id=a.property_id WHERE a.property_id=current_property_id()`);
   if (!account) return;
   const site = process.env.NEXT_PUBLIC_SITE_URL;
   const target = site ? `${new URL(site).origin}/api/stripe/webhook/${account.slug}` : null;
-  if (account.readinessDue || !account.webhookEndpointId || account.webhookUrl !== target) {
-    await ensureStripeWebhookEndpoint();
-    const credential = await readStripeCredential();
-    const stripe = stripeAccountClient(credential.key, { STRIPE_API_BASE: process.env.STRIPE_API_BASE });
-    await refreshStripeReadiness(await stripe.accounts.retrieve(null));
+  if (account.readinessDue || (account.chargesEnabled && account.webhookEndpointId !== null && account.webhookUrl !== target)) {
+    const checkedAt = new Date();
+    try {
+      await ensureStripeWebhookEndpoint();
+      const credential = await readStripeCredential();
+      const stripe = stripeAccountClient(credential.key, { STRIPE_API_BASE: process.env.STRIPE_API_BASE });
+      await refreshStripeReadiness(await stripe.accounts.retrieve(null), checkedAt);
+    } catch (error) {
+      await recordStripeReadinessFailure(checkedAt);
+      throw error;
+    }
   }
 }
