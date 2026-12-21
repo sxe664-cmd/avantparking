@@ -61,7 +61,7 @@ describe("staff property setup", () => {
 
   it("sends an existing member with configured settings straight to the dashboard", async () => {
     unscopedQuery.mockResolvedValue([member]);
-    query.mockResolvedValue([{ id: property.id }]);
+    query.mockResolvedValue([{ id: property.id, lotSaved: true, completed: true }]);
     await expect(SetupPage()).rejects.toThrow(/^\/staff$/);
   });
 

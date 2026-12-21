@@ -1,4 +1,5 @@
 import "server-only";
+import { setupDestination } from "@/app/staff/setup/state";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { query, unscopedQuery, withProperty } from "@/lib/db";
@@ -67,15 +68,16 @@ export async function hasParkingSettings(propertyId: number): Promise<boolean> {
   );
 }
 
-export const requireStaff = cache(async (): Promise<Staff> => {
+export const requireStaff = cache(async (allowSetup = false): Promise<Staff> => {
   const user = await requireVerifiedStaffUser();
   const staff = await findStaff(user.id);
-  if (!staff || !await hasParkingSettings(staff.propertyId)) redirect("/staff/setup");
+  const destination = await setupDestination(staff?.propertyId);
+  if (!staff || destination === "/staff/setup" || (!allowSetup && destination !== "/staff")) redirect(destination);
   return { ...staff, email: user.email };
 });
 
 /** Signs in the staff member and runs fn with every query limited to their property. */
 export async function withStaff<T>(fn: (staff: Staff) => Promise<T>): Promise<T> {
-  const staff = await requireStaff();
+  const staff = await requireStaff(true);
   return withProperty(staff.propertyId, () => fn(staff));
 }

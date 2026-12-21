@@ -77,7 +77,6 @@ export async function saveLot(_previous: string, form: FormData): Promise<string
     reportIncident({ kind: "settings_save_failed", error });
     return "Parking settings could not be saved. Try again.";
   }
-  (await cookies()).set(`setup-progress-${user.id}-${staff.propertyId}`, "payments", { path: "/staff", httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 2592000 });
   redirect(setupStep("payments").href);
 }
 
@@ -93,20 +92,11 @@ export async function saveLotDraft(form: FormData): Promise<void> {
   redirect(previousSetupStep("lot").href);
 }
 
-async function advanceSetup(from: "payments" | "email", to: "email" | "sign") {
-  await withStaff(async staff => {
-    const jar = await cookies();
-    const key = `setup-progress-${staff.userId}-${staff.propertyId}`;
-    if (jar.get(key)?.value === from) jar.set(key, to, { path: "/staff", httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 2592000 });
-  });
-}
-
 export async function saveSetupPayments(_previous: string, form: FormData): Promise<string> {
   const result = await savePaymentAccount(form);
   if (!result.ok) return result.error.startsWith("Stripe did not accept")
     ? "Stripe did not accept that key. Copy it again from Stripe." : result.error;
   if (!result.data?.chargesEnabled) return "Stripe needs a few more details on this account. Finish them in Stripe.";
-  await advanceSetup("payments", "email");
   redirect(setupStep("email").href);
 }
 
@@ -114,13 +104,12 @@ export async function saveSetupEmail(_previous: string, form: FormData): Promise
   const result = await saveEmailAccount(form);
   if (!result.ok) return result.error;
   if (result.testError) return result.testError;
-  await advanceSetup("email", "sign");
   redirect(setupStep("sign").href);
 }
 
 export async function completeSetup(): Promise<void> {
-  await withStaff(async staff => {
-    (await cookies()).set(`setup-progress-${staff.userId}-${staff.propertyId}`, "", { path: "/staff", maxAge: 0 });
+  await withStaff(async () => {
+    await query("UPDATE properties SET setup_completed_at=now() WHERE id=current_property_id() AND setup_completed_at IS NULL");
   });
 }
 

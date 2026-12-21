@@ -1,6 +1,7 @@
+import { setupDestination } from "../state";
 import Image from "next/image";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { brandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
@@ -19,6 +20,8 @@ export default async function SetupScreen({ params }: { params: Promise<{ step: 
   const { step } = await params;
   if (step !== "payments" && step !== "email" && step !== "sign") notFound();
   const { brand, staff, settings } = await withStaff(async staff => ({ staff, brand: await propertyBrand(), settings: await getSettings() }));
+  const destination = await setupDestination(staff.propertyId);
+  if (destination === "/staff" || destination === "/staff/setup") redirect(destination);
   const current = setupStep(step);
   const logo = brandLogo(brand);
   const qr = step === "sign" ? await getGuestQrCode(brand.slug) : null;

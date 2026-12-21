@@ -1,7 +1,4 @@
 import { getStripeAccount } from "@/lib/server/stripe-account";
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import { setupStep } from "../setup/steps";
 import { z } from "zod";
 import { StaffDashboardView } from "@/components/staff/dashboard-view";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
@@ -16,8 +13,6 @@ export default async function StaffDashboard({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const staff = await requireStaff();
-  const pending = (await cookies()).get(`setup-progress-${staff.userId}-${staff.propertyId}`)?.value;
-  if (pending === "payments" || pending === "email" || pending === "sign") redirect(setupStep(pending).href);
   const paymentsReady = await withProperty(staff.propertyId, async () => !!(await getStripeAccount())?.chargesEnabled);
   const params = await searchParams;
   const view = dashboardView(params);

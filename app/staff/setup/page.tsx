@@ -1,6 +1,7 @@
+import { setupDestination } from "./state";
 ﻿import { SetupProgress } from "./progress";
 import { cookies } from "next/headers";
-import { resumeSetupStep, setupStep } from "./steps";
+import { setupStep } from "./steps";
 import Image from "next/image";
 import { redirect } from "next/navigation";
 import { brandLogo } from "@/components/brand-logo";
@@ -14,10 +15,8 @@ export default async function SetupPage({ searchParams }: { searchParams?: Promi
   const back = requested === "property";
   const user = await requireVerifiedStaffUser();
   const staff = await findStaff(user.id);
-  if (staff && await hasParkingSettings(staff.propertyId) && !back && requested !== "lot") {
-    const pending = (await cookies()).get(`setup-progress-${staff.userId}-${staff.propertyId}`)?.value;
-    redirect(pending === "payments" || pending === "email" || pending === "sign" ? setupStep(pending).href : resumeSetupStep(true, true));
-  }
+  const destination = await setupDestination(staff?.propertyId);
+  if (destination === "/staff" || (destination !== "/staff/setup" && staff && !back && requested !== "lot")) redirect(destination);
   const property = staff && await setupProperty(staff.propertyId);
   if (staff && !property) throw new Error("Staff property could not be found.");
   const catalog = staff ? (property ? [property] : []) : await listSetupProperties();

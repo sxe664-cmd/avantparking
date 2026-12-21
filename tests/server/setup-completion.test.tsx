@@ -1,3 +1,4 @@
+import { query } from "@/lib/db";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 const mocks = vi.hoisted(() => ({ payment: vi.fn(), email: vi.fn(), stripe: vi.fn(), jar: new Map<string, string>(), set: vi.fn() }));
@@ -9,7 +10,8 @@ vi.mock("@/app/staff/(app)/settings/mail-actions", () => ({ saveEmailAccount: mo
 vi.mock("@/lib/server/stripe-account", () => ({ getStripeAccount: mocks.stripe }));
 vi.mock("@/lib/server/staff", () => ({ joinStaffProperty: vi.fn() }));
 vi.mock("@/lib/server/mail-account", () => ({ sendAccountEmail: vi.fn() }));
-vi.mock("@/lib/db", () => ({ query: vi.fn(), withProperty: vi.fn() }));
+vi.mock("@/lib/db", () => ({ query: vi.fn().mockResolvedValue([]), withProperty: vi.fn() }));
+vi.mock("@/app/staff/setup/state", () => ({ setupDestination: async () => "/staff/setup/payments" }));
 vi.mock("@/lib/server/incidents", () => ({ reportIncident: vi.fn() }));
 vi.mock("@/lib/server/property-scope", () => ({ propertyBrand: async () => ({ name: "Palm House", slug: "palm", hasLogo: true }) }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ hourlyEnabled: true, overnightEnabled: true, hourlyRateCents: 300, nightlyRateCents: 2000 }) }));
@@ -23,7 +25,6 @@ it("checks Stripe and sends a ready account to guest emails", async () => {
   mocks.payment.mockResolvedValue({ ok: true, data: { chargesEnabled: true } });
   await expect(saveSetupPayments("", form)).rejects.toThrow("/staff/setup/email");
   expect(mocks.payment).toHaveBeenCalledWith(form);
-  expect(mocks.jar.get("setup-progress-staff-7")).toBe("email");
 });
 it("shows the exact rejected key and restricted account errors", async () => {
   mocks.payment.mockResolvedValue({ ok: false, error: "Stripe did not accept that key. Copy the secret key from your Stripe dashboard and try again." });
@@ -40,14 +41,12 @@ it("sends a test through the existing email action and opens the sign", async ()
   const form = new FormData(); form.set("address", "parking@example.test");
   await expect(saveSetupEmail("", form)).rejects.toThrow("/staff/setup/sign");
   expect(mocks.email).toHaveBeenCalledWith(form);
-  expect(mocks.jar.get("setup-progress-staff-7")).toBe("sign");
 });
 it("keeps skipped payments unfinished until dashboard completion", async () => {
   mocks.jar.set("setup-progress-staff-7", "payments"); mocks.email.mockResolvedValue({ ok: true });
   await expect(saveSetupEmail("", new FormData())).rejects.toThrow("/staff/setup/sign");
-  expect(mocks.jar.get("setup-progress-staff-7")).toBe("payments");
   await expect(finishSetup()).rejects.toThrow(/^\/staff$/);
-  expect(mocks.jar.get("setup-progress-staff-7")).toBe("");
+  expect(query).toHaveBeenCalledWith(expect.stringContaining("setup_completed_at IS NULL"));
 });
 it("reads current payment readiness for each dashboard update", async () => {
   mocks.stripe.mockResolvedValue(null); expect(await setupPaymentsReady()).toBe(false);

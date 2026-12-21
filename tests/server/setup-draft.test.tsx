@@ -1,3 +1,4 @@
+vi.mock("@/app/staff/setup/state", () => ({ setupDestination: async () => "/staff/setup" }));
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 const { jar } = vi.hoisted(() => ({ jar: new Map<string, string>() }));

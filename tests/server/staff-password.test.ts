@@ -121,7 +121,7 @@ beforeAll(async () => {
 beforeEach(() => {
   cookies.clear();
   cookieWrites.length = 0;
-  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1 }] : id === staff.userId ? [staff] : []);
+  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1, lotSaved: true, completed: true }] : id === staff.userId ? [staff] : []);
 });
 
 afterEach(() => vi.unstubAllGlobals());

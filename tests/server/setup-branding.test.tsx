@@ -1,3 +1,4 @@
+vi.mock("@/app/staff/setup/state", () => ({ setupDestination: async () => "/staff/setup" }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined, set: vi.fn() }) }));
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
