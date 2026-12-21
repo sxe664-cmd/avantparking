@@ -42,6 +42,13 @@ describe("email settings actions", () => {
     expect(saveMailAccount).toHaveBeenCalledWith({ login: account.login, address: account.address, senderName: account.senderName, replyTo: account.address, smtpKey: fakeMail.key }, "staff-id");
   });
 
+  it("returns saved settings after a refused test and allows retrying the test", async () => {
+    const error = "Brevo did not accept that login and key. Check both and try again.";
+    vi.mocked(sendTestEmail).mockRejectedValueOnce(new AppError("mail_send_failed", error));
+    expect(await saveEmailAccount(form())).toEqual({ ok: true, data: account, testError: error });
+    expect(await sendStaffTestEmail()).toEqual({ ok: true });
+  });
+
   it("allows a blank password so the existing password can be kept", async () => {
     expect(await saveEmailAccount(form(""))).toMatchObject({ ok: true });
     expect(saveMailAccount).toHaveBeenCalledWith(expect.objectContaining({ smtpKey: undefined }), "staff-id");

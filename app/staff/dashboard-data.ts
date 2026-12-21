@@ -6,6 +6,7 @@ const statuses = z.enum(["now", "all", "expired", "active", "pending", "cancelle
 // The same types the server functions return, so the two cannot drift apart.
 export interface DashboardData {
   now: number;
+  mailHealthy: boolean;
   dashboard: Dashboard;
   permits: PermitListItem[];
   payments: PaymentRecord[];
@@ -14,7 +15,7 @@ export interface DashboardData {
 /** Anything that is not our dashboard answer counts as a failed check. */
 export function parseDashboardData(value: unknown): DashboardData {
   const data = value as Partial<DashboardData> | null;
-  if (typeof data?.now !== "number" || !data.dashboard || !Array.isArray(data.permits) || !Array.isArray(data.payments)) {
+  if (typeof data?.now !== "number" || typeof data.mailHealthy !== "boolean" || !data.dashboard || !Array.isArray(data.permits) || !Array.isArray(data.payments)) {
     throw new Error("Not dashboard data");
   }
   return data as DashboardData;

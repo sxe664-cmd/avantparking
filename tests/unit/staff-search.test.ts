@@ -1,12 +1,15 @@
 import { expect, test, vi } from "vitest";
 import StaffDashboard from "@/app/staff/(app)/page";
 import { GET } from "@/app/staff/dashboard-data/route";
-const { listPermits, listPayments, requireStaff } = vi.hoisted(() => ({
+const { listPermits, listPayments, requireStaff, getMailAccountHealth, poll } = vi.hoisted(() => ({
+  getMailAccountHealth: vi.fn(async () => false),
+  poll: { data: undefined as unknown },
   listPermits: vi.fn().mockResolvedValue([]),
   listPayments: vi.fn().mockResolvedValue([]),
   requireStaff: vi.fn().mockResolvedValue({ userId: "staff", email: "staff@example.test", propertyId: 1 }),
 }));
-vi.mock("@/lib/server/mail-account", () => ({ getMailAccountHealth: vi.fn(async () => false) }));
+vi.mock("@/lib/server/mail-account", () => ({ getMailAccountHealth }));
+vi.mock("@/lib/use-json-polling", () => ({ useJsonPolling: (_url: string, _interval: number, parse: (data: unknown) => unknown) => ({ data: poll.data && parse(poll.data), stale: false }) }));
 vi.mock("@/lib/server/auth", () => ({ requireStaff, withStaff: async (fn: (staff: unknown) => Promise<unknown>) => fn(await requireStaff()) }));
 vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ timezone: "UTC" }) }));
@@ -54,4 +57,27 @@ test("dashboard links missing Brevo to email settings", async () => {
   const html = renderToStaticMarkup(page);
   expect(html).toContain("Guest emails are off. Connect Brevo.");
   expect(html).toContain('/staff/settings#email-heading');
+});
+
+test("an open dashboard shows and clears the email warning from polling responses", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  const warning = "Guest emails are off. Connect Brevo.";
+  try {
+    getMailAccountHealth.mockResolvedValue(true);
+    const page = await StaffDashboard({ searchParams: Promise.resolve({}) });
+    expect(renderToStaticMarkup(page)).not.toContain(warning);
+    getMailAccountHealth.mockResolvedValue(false);
+    clock.mockReturnValue(2000);
+    poll.data = await (await GET(new Request("https://parking.test/staff/dashboard-data"))).json();
+    expect(renderToStaticMarkup(page)).toContain(warning);
+    getMailAccountHealth.mockResolvedValue(true);
+    clock.mockReturnValue(3000);
+    poll.data = await (await GET(new Request("https://parking.test/staff/dashboard-data"))).json();
+    expect(renderToStaticMarkup(page)).not.toContain(warning);
+  } finally {
+    clock.mockRestore();
+    poll.data = undefined;
+    getMailAccountHealth.mockResolvedValue(false);
+  }
 });

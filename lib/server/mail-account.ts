@@ -95,7 +95,7 @@ export async function getMailAccountHealth(): Promise<boolean> {
 export async function sendAccountEmail(message: {
   to: string; subject: string; text: string; html?: string; messageId?: string;
   attachments?: { filename: string; path: string; cid: string }[];
-}): Promise<void> {
+}, staffTest = false): Promise<void> {
   const [account] = await mailQuery<{ login: string; address: string; senderName: string; replyTo: string; passwordCiphertext: string }>(`
     SELECT login, address, sender_name, coalesce(reply_to,address) AS reply_to, password_ciphertext FROM mail_account WHERE property_id = current_property_id()
   `);
@@ -140,13 +140,16 @@ export async function sendAccountEmail(message: {
     if (result.accepted.length !== 1) throw new Error();
     await mailQuery("UPDATE mail_account SET delivery_failed_at=NULL WHERE password_ciphertext=$1", [account.passwordCiphertext]);
   } catch (error) {
-    reportIncident({ kind: "mail_delivery_failed", error });
-    await mailQuery("UPDATE mail_account SET delivery_failed_at=now() WHERE password_ciphertext=$1", [account.passwordCiphertext]);
     const failure = error as { code?: string; command?: string; responseCode?: number };
-    if (failure.code === "EAUTH" || failure.command?.startsWith("AUTH")) {
+    const rejectedCredentials = failure.code === "EAUTH" || failure.command?.startsWith("AUTH");
+    const rejectedSender = failure.command === "MAIL FROM" || failure.responseCode === 553;
+    const staffInputRejected = staffTest && (rejectedCredentials || rejectedSender) && (failure.responseCode ?? 0) >= 500;
+    if (!staffInputRejected) reportIncident({ kind: "mail_delivery_failed", error });
+    await mailQuery("UPDATE mail_account SET delivery_failed_at=now() WHERE password_ciphertext=$1", [account.passwordCiphertext]);
+    if (rejectedCredentials) {
       throw new AppError("mail_send_failed", "Brevo did not accept that login and key. Check both and try again.");
     }
-    if (failure.command === "MAIL FROM" || failure.responseCode === 553) {
+    if (rejectedSender) {
       throw new AppError("mail_send_failed", "Brevo does not allow sending from that address yet. Verify it in Brevo.");
     }
     throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
@@ -160,5 +163,5 @@ export async function sendTestEmail(to: string): Promise<void> {
     to: recipient.data,
     subject: "Avant Parking test email",
     text: "The Avant Parking sending account is working.",
-  });
+  }, true);
 }

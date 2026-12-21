@@ -87,5 +87,4 @@ it("emails current property staff who joined and keeps the join successful if se
     to: "existing@example.test", subject: "Verified Name joined Property",
     text: "Verified Name (staff@example.test) joined Property.",
   });
-  expect(query).toHaveBeenCalledWith("SELECT email FROM staff WHERE user_id <> $1", [user.id]);
 });

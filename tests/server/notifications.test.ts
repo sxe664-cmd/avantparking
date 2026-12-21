@@ -4,13 +4,13 @@ import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents"
 import { startFakeSlack } from "../e2e/local-stack";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
-import { saveEmailAccount } from "@/app/staff/(app)/settings/mail-actions";
+import { saveEmailAccount, sendStaffTestEmail } from "@/app/staff/(app)/settings/mail-actions";
 import { joinProperty } from "@/app/staff/setup/actions";
 import nodemailer from "nodemailer";
 import { maxDuration, POST } from "../../app/api/cron/route";
 import { DB_QUERY_BUDGET_MS, useTestProperty } from "../../lib/db";
 import * as email from "../../lib/server/email";
-import { getMailAccount, saveMailAccount, sendTestEmail, getMailAccountHealth, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
+import { getMailAccount, saveMailAccount, sendAccountEmail, sendTestEmail, getMailAccountHealth, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
 import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
 import { seedOtherProperties, startDatabase } from "../db/harness";
@@ -438,7 +438,7 @@ test("properties use distinct SMTP accounts, defaults and reply-to without shari
   expect(smtp.messages).toHaveLength(2);
   smtp.accounts.delete(second.login);
   await withProperty(101, async () => {
-    await expect(sendTestEmail("second-staff@example.test")).rejects.toThrow("Brevo did not accept that login and key. Check both and try again.");
+    await expect(sendAccountEmail({ to: "second-guest@example.test", subject: "Parking", text: "Parking confirmed." })).rejects.toThrow("Brevo did not accept that login and key. Check both and try again.");
     expect(await getMailAccountHealth()).toBe(false);
   });
   expect(await getMailAccountHealth()).toBe(true);
@@ -489,23 +489,24 @@ test("saving email settings sends a real test email, supports defaults and repor
   expect(smtp.messages[1].from?.value[0].name).toBe("Front Desk");
   expect(smtp.messages[1].replyTo?.value[0].address).toBe("desk@example.test");
   smtp.state.rejectSender = true;
-  expect(await saveEmailAccount(form)).toEqual({ ok: false, error: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true }, testError: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
   expect(await getMailAccountHealth()).toBe(false);
   smtp.state.rejectSender = false;
   form.set("smtpKey", "wrong");
-  expect(await saveEmailAccount(form)).toEqual({ ok: false, error: "Brevo did not accept that login and key. Check both and try again." });
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true }, testError: "Brevo did not accept that login and key. Check both and try again." });
   expect(smtp.messages).toHaveLength(2);
   form.set("smtpKey", smtpKey);
   expect(await saveEmailAccount(form)).toMatchObject({ ok: true });
   expect(await getMailAccountHealth()).toBe(true);
 });
 
-test("joining a property sends only its current staff email and remains successful during SMTP failure", async () => {
+test("joining a property excludes the joiner?s retained email case-insensitively and survives SMTP failure", async () => {
   await withProperty(101, () => saveMailAccount(smtpAccount, staffId));
   await database.ownerPool.query(`INSERT INTO staff(user_id,email,property_id) VALUES
     ('00000000-0000-4000-8000-000000000011','first@example.test',101),
     ('00000000-0000-4000-8000-000000000012','second@example.test',101),
-    ('00000000-0000-4000-8000-000000000013','outside@example.test',1)`);
+    ('00000000-0000-4000-8000-000000000013','outside@example.test',1),
+    ('00000000-0000-4000-8000-000000000016','JOINER@example.test',101)`);
   const form = new FormData();
   form.set("propertyId", "101");
   verifiedUser("00000000-0000-4000-8000-000000000014", "joiner@example.test");
@@ -521,4 +522,34 @@ test("joining a property sends only its current staff email and remains successf
   await expect(joinProperty("", form)).rejects.toThrow("/staff/setup");
   expect((await database.ownerPool.query("SELECT property_id FROM staff WHERE email='another@example.test'")).rows).toEqual([{ property_id: 101 }]);
   expect(smtp.messages).toHaveLength(2);
+});
+
+test("staff credential and sender refusals never page Slack, but SMTP outages page once", async () => {
+  await database.ownerPool.query("INSERT INTO staff(user_id,email,property_id) VALUES ($1,$2,1)", [staffId, "staff@example.test"]);
+  verifiedUser(staffId, "staff@example.test");
+  const form = new FormData();
+  form.set("login", login);
+  form.set("address", address);
+  form.set("smtpKey", "wrong");
+  await saveEmailAccount(form);
+  expect(await sendStaffTestEmail()).toMatchObject({ ok: false, error: "Brevo did not accept that login and key. Check both and try again." });
+  form.set("smtpKey", smtpKey);
+  smtp.state.rejectSender = true;
+  await saveEmailAccount(form);
+  expect(await sendStaffTestEmail()).toMatchObject({ ok: false, error: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
+  await flushIncidents();
+  expect(slack.messages).toEqual([]);
+  expect(await getMailAccountHealth()).toBe(false);
+  smtp.state.rejectSender = false;
+  const transport = vi.spyOn(nodemailer, "createTransport").mockImplementationOnce(() => {
+    throw Object.assign(new Error("Connection refused"), { code: "ECONNECTION" });
+  });
+  try {
+    expect(await saveEmailAccount(form)).toMatchObject({ ok: true, testError: expect.any(String) });
+    await flushIncidents();
+    expect(slack.messages).toHaveLength(1);
+    incidentMessage("mail_delivery_failed");
+  } finally {
+    transport.mockRestore();
+  }
 });

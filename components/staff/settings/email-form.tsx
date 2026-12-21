@@ -15,7 +15,7 @@ export function EmailForm({ account, staffEmail, loadError, propertyName }: {
   propertyName?: string;
 }) {
   const [savedAccount, setSavedAccount] = useState(account);
-  const [saveResult, setSaveResult] = useState<ActionResult<MailAccount> | null>(null);
+  const [saveResult, setSaveResult] = useState<Awaited<ReturnType<typeof saveEmailAccount>> | null>(null);
   const [testResult, setTestResult] = useState<ActionResult | null>(null);
   const [saving, startSave] = useTransition();
   const [testing, startTest] = useTransition();
@@ -97,7 +97,9 @@ export function EmailForm({ account, staffEmail, loadError, propertyName }: {
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit">{saving ? "Saving…" : "Save email settings"}</Button>
-            {saveResult?.ok && <p role="status" className="text-sm text-success">Email settings saved. Brevo accepted the test email. Check your inbox.</p>}
+            {saveResult?.ok && (saveResult.testError
+              ? <p role="alert" className="text-sm text-destructive">Email settings saved. The test email failed. {saveResult.testError}</p>
+              : <p role="status" className="text-sm text-success">Email settings saved. Brevo accepted the test email. Check your inbox.</p>)}
           </div>
         </fieldset>
         {saveResult?.ok === false && <p role="alert" className="mt-3 text-sm text-destructive">{saveResult.error}</p>}
