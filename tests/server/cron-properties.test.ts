@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { GET } from "../../app/api/health/route";
 import { startFakeSlack } from "../e2e/local-stack";
 import { POST } from "../../app/api/cron/route";
-import { flushIncidents } from "../../lib/server/incidents";
+import * as db from "../../lib/db";
+import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { startDatabase } from "../db/harness";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
@@ -46,35 +47,78 @@ test("a property whose jobs are stuck does not hold up the scheduled jobs of the
   }
 });
 
-test("health reports a missed cron per property while staying healthy", async () => {
-  const slack = await startFakeSlack();
-  vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
-  const uptime = vi.spyOn(process, "uptime").mockReturnValue(60);
-  try {
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=NULL");
-    expect(GET().status).toBe(200);
+describe("minute job monitoring", () => {
+  let slack: Awaited<ReturnType<typeof startFakeSlack>>;
+  let clock = 1_000_000;
+
+  beforeAll(async () => {
+    slack = await startFakeSlack();
+    vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
+  });
+
+  beforeEach(async () => {
     await flushIncidents();
-    expect(slack.messages).toHaveLength(0);
-    await run();
+    resetIncidentLimits();
+    slack.messages.length = 0;
+    clock += 60_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(process, "uptime").mockReturnValue(301);
+  });
+
+  afterEach(async () => {
     await flushIncidents();
-    expect((await database.ownerPool.query("SELECT count(*)::int AS n FROM properties WHERE cron_finished_at IS NULL")).rows[0].n).toBe(0);
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=now()-interval '4 minutes' WHERE id=101");
-    expect(GET().status).toBe(200);
-    await flushIncidents();
-    expect(GET().status).toBe(200);
-    await flushIncidents();
-    const missed = slack.messages.filter(message => message.text.includes("scheduled_job_missed"));
-    expect(missed).toHaveLength(1);
-    expect(missed[0].text).toContain("Other 101");
-    uptime.mockReturnValue(301);
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=NULL WHERE id=102");
-    expect(GET().status).toBe(200);
-    await flushIncidents();
-    expect(slack.messages.filter(message => message.text.includes("scheduled_job_missed"))).toHaveLength(2);
-    expect(slack.messages.some(message => message.text.includes("Other 102") && message.text.includes("scheduled_job_missed"))).toBe(true);
-  } finally {
-    uptime.mockRestore();
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
     vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", undefined);
     await slack.stop();
-  }
+  });
+
+  const missed = () => slack.messages.filter(message => message.text.includes("scheduled_job_missed"));
+  const probe = async () => {
+    expect(GET().status).toBe(200);
+    await flushIncidents();
+  };
+
+  test("a property added since the last minute job does not trigger a missed alert", async () => {
+    await run();
+    expect((await database.ownerPool.query("SELECT count(*)::int AS n FROM properties WHERE cron_finished_at IS NULL")).rows[0].n).toBe(0);
+    await database.ownerPool.query("INSERT INTO properties(id,slug,name,timezone) VALUES (104,'new-hotel','New Hotel','America/Chicago')");
+    await probe();
+    expect(missed()).toHaveLength(0);
+  });
+
+  test("a minute job stopped for over three minutes triggers one alert for all properties", async () => {
+    await database.ownerPool.query("UPDATE properties SET cron_finished_at=now()-interval '4 minutes'");
+    await probe();
+    clock += 60_000;
+    await probe();
+    expect(missed()).toHaveLength(1);
+    expect(missed()[0].text).toContain("All properties");
+  });
+
+  test("health queries the database only once within sixty seconds", async () => {
+    await database.ownerPool.query("UPDATE properties SET cron_finished_at=now()");
+    const queries = vi.spyOn(db, "unscopedQuery");
+    await probe();
+    clock += 59_999;
+    await probe();
+    expect(queries).toHaveBeenCalledTimes(1);
+    clock += 1;
+    await probe();
+    expect(queries).toHaveBeenCalledTimes(2);
+  });
+
+  test("a job that has never finished gets five minutes after process start", async () => {
+    const uptime = vi.mocked(process.uptime);
+    uptime.mockReturnValue(240);
+    await database.ownerPool.query("UPDATE properties SET cron_finished_at=NULL");
+    await probe();
+    expect(missed()).toHaveLength(0);
+    uptime.mockReturnValue(301);
+    clock += 60_000;
+    await probe();
+    expect(missed()).toHaveLength(1);
+  });
 });

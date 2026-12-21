@@ -102,11 +102,13 @@ export function reportIncident(incident: Incident): void {
     const error = incident.error;
     const detail = errorContext(error);
     const propertyId = currentPropertyId(error);
-    const property = propertyId === undefined ? "Unknown property" : propertyNames.get(propertyId)?.name ?? `Property ${propertyId}`;
+    const property = kind === "scheduled_job_missed" ? "All properties" : propertyId === undefined ? "Unknown property" : propertyNames.get(propertyId)?.name ?? `Property ${propertyId}`;
     const record = { property, ...(propertyId !== undefined && { propertyId }), kind, severity, ...(job && { job }), errorClass: detail.errorClass, ...detail.codes,
       environment: process.env.NODE_ENV ?? "development", release: process.env.APP_RELEASE, ...ids, message };
     console.error(JSON.stringify(record));
-    const fingerprint = JSON.stringify([propertyId ?? null, kind, job, detail.errorClass, detail.codes]);
+    const fingerprint = JSON.stringify(kind === "refund_failed" && ids.refundId
+      ? [propertyId ?? null, kind, ids.refundId]
+      : [propertyId ?? null, kind, job, detail.errorClass, detail.codes]);
     trackDelivery(deliver(propertyId, fingerprint, kind, record, ids, detail, "slack"));
     if (propertyId !== undefined && MONEY_KINDS.has(kind) && process.env.ALERT_EMAIL) {
       trackDelivery(deliver(propertyId, fingerprint + ":email", kind, record, ids, detail, "email"));
@@ -129,16 +131,19 @@ export async function recordCronFinish(): Promise<void> {
 }
 
 let checkingCron = false;
+let lastCronCheckAt = -Infinity;
 export function checkCronHeartbeat(): void {
-  if (checkingCron) return;
+  const now = performance.now();
+  if (checkingCron || now - lastCronCheckAt < 60_000) return;
+  lastCronCheckAt = now;
   checkingCron = true;
   trackDelivery((async () => {
     try {
-      const stale = await unscopedQuery<{ id: number }>(
-        "SELECT id FROM properties WHERE cron_finished_at < now()-interval '3 minutes' OR (cron_finished_at IS NULL AND $1::boolean)",
+      const [heartbeat] = await unscopedQuery<{ stale: boolean }>(
+        "SELECT coalesce(max(cron_finished_at) < now()-interval '3 minutes', $1::boolean) AS stale FROM properties",
         [process.uptime() >= 300],
       );
-      for (const { id } of stale) await withProperty(id, async () => reportIncident({ kind: "scheduled_job_missed" }));
+      if (heartbeat.stale) reportIncident({ kind: "scheduled_job_missed" });
     } catch (error) {
       reportIncident({ kind: "scheduled_job_failed", error });
     } finally {
@@ -182,7 +187,7 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
       `${property} · ${record.message} (${record.severity})`,
       `*Environment:* ${record.environment} · *Release:* ${record.release ?? "unknown"}`,
       `*Kind:* ${kind}${record.job ? ` · *Job:* ${record.job}` : ""}`,
-      `*Related IDs:* ${Object.entries(ids).map(([key, value]) => `${key}=${value}`).join(", ") || "none"}`,
+      `*Related IDs:* ${Object.entries({ ...(propertyId !== undefined && { propertyId }), ...ids }).map(([key, value]) => `${key}=${value}`).join(", ") || "none"}`,
       `*Error:* ${detail.errorClass} ${Object.entries(detail.codes).map(([key, value]) => `${key}=${value}`).join(" ")}`,
     ].map(mrkdwn).join("\n");
     if (channel === "email" && email && propertyId !== undefined) {

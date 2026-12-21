@@ -59,6 +59,7 @@ let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 let declineCreation = false;
 let declineExpiry = false;
 let declineRefundListing = false;
+let declineRefundCreation = false;
 let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
@@ -104,6 +105,7 @@ const fake = createServer(async (request, response) => {
     return send(200, session);
   }
   if (request.url === "/v1/refunds" && request.method === "POST") {
+    if (declineRefundCreation) return send(400, { error: { type: "invalid_request_error", message: "guest@example.com TEST-1" } });
     const key = String(request.headers["idempotency-key"]);
     const amount = Number(form.get("amount"));
     const paymentIntent = form.get("payment_intent");
@@ -179,6 +181,7 @@ beforeEach(async () => {
   declineCreation = false;
   declineExpiry = false;
   declineRefundListing = false;
+  declineRefundCreation = false;
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
@@ -667,6 +670,33 @@ it("cron refunds a cancelled paid checkout without webhook or return exactly onc
   expect(refundsByKey.size).toBe(1);
   expect((await db.pool.query("SELECT count(*)::int AS n FROM refunds")).rows).toEqual([{ n: 1 }]);
   expect(await getPermitByToken(token)).toMatchObject({ status: "cancelled", orders: [{ status: "refund_due", refundedCents: 300 }] });
+});
+
+it("alerts once for each Stripe refund creation refused with HTTP 400", async () => {
+  const { session } = await paidOrder();
+  const orderId = session.metadata.order_id;
+  declineRefundCreation = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(refundOrder(orderId, 100, "Guest refund", staffId)).rejects.toMatchObject({
+      code: "refund_pending",
+      message: "Refund could not be confirmed. Check its status before retrying.",
+    });
+    await flushIncidents();
+  }
+  const { rows: refunds } = await db.pool.query("SELECT id, status, stripe_refund_id FROM refunds WHERE order_id=$1", [orderId]);
+  expect(refunds).toHaveLength(2);
+  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  expect(alerts).toHaveLength(2);
+  for (const refund of refunds) {
+    expect(refund).toMatchObject({ status: "failed", stripe_refund_id: null });
+    const related = alerts.filter(message => message.text.includes(refund.id));
+    expect(related).toHaveLength(1);
+    expect(related[0].text).toContain("Avant Parking");
+    expect(related[0].text).toContain("propertyId=1");
+    expect(related[0].text).toContain(orderId);
+    expect(related[0].text).not.toContain(registration.email);
+    expect(related[0].text).not.toContain(registration.plate);
+  }
 });
 
 it.each(["failed", "canceled"])("alerts when a Stripe Dashboard refund is %s", async status => {

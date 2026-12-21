@@ -25,6 +25,7 @@ export async function submitStripeRefund(stripe: Stripe, refund: StripeReservati
     const failure = error as { type?: string; statusCode?: number };
     if (failure.type === "StripeInvalidRequestError" && (failure.statusCode === 400 || failure.statusCode === 404)) {
       await query("SELECT finish_refund($1,'failed',NULL)", [refund.id]);
+      await reportFailedRefund(refund.id, undefined, error);
     }
     throw error;
   }
@@ -105,9 +106,13 @@ export async function recordStripeRefund(id: string, refund: Stripe.Refund): Pro
     : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
   await query("SELECT finish_refund($1,$2,$3)", [id, status, refund.id]);
   if (status === "failed") {
-    const [local] = await query<{ orderId: string }>("SELECT order_id FROM refunds WHERE id=$1", [id]);
-    reportIncident({ kind: "refund_failed", refundId: id, orderId: local?.orderId, stripeRefundId: refund.id });
+    await reportFailedRefund(id, refund.id);
   }
+}
+
+async function reportFailedRefund(id: string, stripeRefundId?: string, error?: unknown): Promise<void> {
+  const [local] = await query<{ orderId: string }>("SELECT order_id FROM refunds WHERE id=$1", [id]);
+  reportIncident({ kind: "refund_failed", refundId: id, orderId: local?.orderId, stripeRefundId, error });
 }
 
 export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void> {
