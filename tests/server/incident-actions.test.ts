@@ -24,7 +24,7 @@ import { AppError } from "../../lib/server/errors";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import type { GuestPermit, Settings } from "../../lib/types";
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
-const settings = { hourlyEnabled: true, hourlyRateCents: 300, hourlyDurations: [1], timezone: "America/New_York" } as Settings;
+const settings = { hourlyEnabled: true, hourlyRateCents: 300, hourlyDurations: [1], timezone: "America/New_York" , payWithinMinutes:30,lotDirections:"" } as Settings & {payWithinMinutes:number;lotDirections:string};
 beforeEach(() => {
   vi.clearAllMocks(); resetIncidentLimits();
   vi.mocked(getSettings).mockRejectedValue(new Error("private@example.test PRIVATEPLATE"));
