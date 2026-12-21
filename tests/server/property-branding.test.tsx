@@ -16,6 +16,7 @@ vi.mock("@/components/staff/settings/qr-code", () => ({ getGuestQrCode: qr }));
 vi.mock("@/components/staff/auth-forms", () => ({ SignOutButton: () => null }));
 vi.mock("@/components/staff/staff-nav", () => ({ StaffNav: () => null }));
 vi.mock("@/components/staff/settings/qr-controls", () => ({ PrintSign: () => null }));
+vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ hourlyEnabled: true, hourlyRateCents: 450, overnightEnabled: false, nightlyRateCents: 2000 }) }));
 vi.mock("next/image", () => ({ default: ({ src, alt, width, height }: { src: string | { src: string }; alt: string; width: number; height: number }) =>
   // eslint-disable-next-line @next/next/no-img-element
   <img src={typeof src === "string" ? src : src.src} alt={alt} width={width} height={height} /> }));
@@ -46,6 +47,10 @@ it("shows the property name and logo in the staff header and printed sign", asyn
   expect(qr).toHaveBeenCalledWith("hotel");
   // Guests whose phone cannot scan type the address printed under the code.
   expect(renderToStaticMarkup(await SignagePage())).toContain(">parking.example/hotel</p>");
+  // The printed sign states only the rates the property offers.
+  const sign = renderToStaticMarkup(await SignagePage());
+  expect(sign).toContain("$4.50 per hour");
+  expect(sign).not.toContain("per night");
 });
 it("links the guest header to its property and keeps the fallback accessible", () => {
   for (const hasLogo of [true, false]) {

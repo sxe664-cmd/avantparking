@@ -376,7 +376,7 @@ test('all tables have RLS, only the property scope policy, and transition functi
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(21); // 19 parking functions and the sign-up hook Supabase Auth calls
+  expect(functions).toHaveLength(22); // Includes property staff access changes.
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 

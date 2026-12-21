@@ -10,7 +10,7 @@ import { submitStripeRefund } from "./refunds";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
-const errors: Record<string, string> = { capacity_full: "Parking is full.", not_found: "Record not found.", not_extendable: "Permit cannot be extended.", stale_quote: "Permit changed; refresh and retry.", over_refund: "Refund exceeds remaining payment.", settlement_mismatch: "Payment details do not match." };
+const errors: Record<string, string> = { last_staff: "A property needs at least one staff member.", self_removal: "You cannot remove yourself.", staff_access_denied: "Your staff access has changed. Sign in again.", capacity_full: "Parking is full.", not_found: "Record not found.", not_extendable: "Permit cannot be extended.", stale_quote: "Permit changed; refresh and retry.", over_refund: "Refund exceeds remaining payment.", settlement_mismatch: "Payment details do not match." };
 async function db<T>(text: string, params: unknown[] = []): Promise<T[]> {
   try { return await query<T>(text, params); }
   catch (error) {
@@ -130,20 +130,24 @@ export async function listStaff(): Promise<StaffMember[]> {
   return query<StaffMember>("SELECT user_id, email, name FROM staff WHERE removed_at IS NULL ORDER BY lower(email), user_id");
 }
 
-export async function removeStaff(userId: string, actorId: string): Promise<void> {
-  if (userId === actorId) throw new AppError("invalid_input", "You cannot remove yourself.");
-  await query(`WITH removed AS (
-    UPDATE staff SET removed_at=now() WHERE user_id=$1 AND removed_at IS NULL RETURNING user_id, email
-  ) INSERT INTO audit_events(permit_id,actor,action,details)
-    SELECT NULL,$2,'staff_removed',jsonb_build_object('userId',user_id,'email',email) FROM removed`, [userId,actorId]);
+export async function listRemovedStaff(): Promise<StaffMember[]> {
+  return query<StaffMember>("SELECT user_id,email,name FROM staff WHERE removed_at IS NOT NULL ORDER BY lower(email),user_id");
 }
 
-// Setup calls this in the selected property's scope with the verified Auth identity.
+export async function removeStaff(userId: string, actorId: string): Promise<void> {
+  await db("SELECT change_staff_access($1,$2,false)", [userId,actorId]);
+}
+
+export async function restoreStaff(userId: string, actorId: string): Promise<void> {
+  await db("SELECT change_staff_access($1,$2,true)", [userId,actorId]);
+}
+
 export async function joinStaffProperty(user: StaffMember): Promise<StaffMember[]> {
+  const [existing] = await query<{ removedAt: string | null }>("SELECT removed_at FROM staff WHERE user_id=$1", [user.userId]);
+  if (existing?.removedAt) throw new AppError("invalid_input", "Removed by its staff. Ask them to restore your access.");
   return query<StaffMember>(`WITH joined AS (
     INSERT INTO staff(user_id,email,name) VALUES($1,$2,$3)
-    ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,name=excluded.name,removed_at=NULL
-      WHERE staff.removed_at IS NOT NULL AND staff.property_id=current_property_id()
+    ON CONFLICT(user_id) DO NOTHING
     RETURNING user_id,email,name
   ), audit AS (
     INSERT INTO audit_events(permit_id,actor,action,details)

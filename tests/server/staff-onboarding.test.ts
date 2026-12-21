@@ -54,9 +54,9 @@ describe("staff property setup", () => {
   it("initializes settings only under the member's property using its timezone", async () => {
     unscopedQuery.mockResolvedValue([member]);
     await expect(saveLot("", form({ propertyId: "3", timezone: "UTC", capacity: "42", hourlyRateCents: "3.50", nightlyRateCents: "20" })))
-      .rejects.toThrow("/staff");
+      .rejects.toThrow("/staff/setup/payments");
     expect(withProperty).toHaveBeenCalledWith(property.id, expect.any(Function));
-    expect(query).toHaveBeenCalledWith(expect.stringMatching(/SELECT id, id, \$1, \$2, \$3, timezone, \$4 FROM properties/), [42, 350, 2000, "Public lot"]);
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/SELECT id, id, \$1, \$2, \$3, timezone, \$4 FROM properties/), [42, 350, 2000, "Public lot", user.id]);
   });
 
   it("sends an existing member with configured settings straight to the dashboard", async () => {
@@ -69,7 +69,7 @@ describe("staff property setup", () => {
     unscopedQuery.mockResolvedValue([member]);
     query.mockResolvedValue([{ id: property.id }]);
     await expect(saveLot("", form({ capacity: "42", hourlyRateCents: "3.50", nightlyRateCents: "20" })))
-      .rejects.toThrow("/staff");
+      .rejects.toThrow("/staff/setup/payments");
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^SELECT id FROM settings/));
   });
 });
@@ -97,6 +97,6 @@ it("refuses zero spaces in plain words", async () => {
 });
 it("saves the lot name with its settings", async () => {
   unscopedQuery.mockResolvedValue([member]);
-  await expect(saveLot("", form({ lotName: "West lot", capacity: "7", hourlyRateCents: "3", nightlyRateCents: "20" }))).rejects.toThrow("/staff");
-  expect(query).toHaveBeenCalledWith(expect.stringContaining("lot_name"), [7, 300, 2000, "West lot"]);
+  await expect(saveLot("", form({ lotName: "West lot", capacity: "7", hourlyRateCents: "3", nightlyRateCents: "20" }))).rejects.toThrow("/staff/setup/payments");
+  expect(query).toHaveBeenCalledWith(expect.stringContaining("lot_name"), [7, 300, 2000, "West lot", user.id]);
 });

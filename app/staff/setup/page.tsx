@@ -10,10 +10,14 @@ import styles from "../staff.module.css";
 import { LotForm, PropertyForm } from "./forms";
 
 export default async function SetupPage({ searchParams }: { searchParams?: Promise<{ step?: string }> } = {}) {
-  const back = (await searchParams)?.step === "property";
+  const requested = (await searchParams)?.step;
+  const back = requested === "property";
   const user = await requireVerifiedStaffUser();
   const staff = await findStaff(user.id);
-  if (staff && await hasParkingSettings(staff.propertyId)) redirect(resumeSetupStep(true, true));
+  if (staff && await hasParkingSettings(staff.propertyId) && !back && requested !== "lot") {
+    const pending = (await cookies()).get(`setup-progress-${staff.userId}-${staff.propertyId}`)?.value;
+    redirect(pending === "payments" || pending === "email" || pending === "sign" ? setupStep(pending).href : resumeSetupStep(true, true));
+  }
   const property = staff && await setupProperty(staff.propertyId);
   if (staff && !property) throw new Error("Staff property could not be found.");
   const catalog = staff ? (property ? [property] : []) : await listSetupProperties();

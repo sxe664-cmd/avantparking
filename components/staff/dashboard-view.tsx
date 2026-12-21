@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
+import { setupPaymentsReady } from "@/app/staff/setup/actions";
+import { Button } from "@/components/ui/button";
+import { useState, useEffect } from "react";
 import { formatInTimeZone } from "date-fns-tz";
 import { dashboardHref, parseDashboardData, type DashboardData, type DashboardView } from "@/app/staff/dashboard-data";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -13,8 +15,8 @@ import { NewPermit } from "./new-permit";
 import { PermitsTable } from "./permits-table";
 import { StaffStatus } from "./staff-status";
 
-export function StaffDashboardView({ initial, settings, view }: {
-  initial: DashboardData; settings: Settings; view: DashboardView;
+export function StaffDashboardView({ initial, settings, view, paymentsReady = true }: {
+  paymentsReady?: boolean; initial: DashboardData; settings: Settings; view: DashboardView;
 }) {
   const { q, status, explicitStatus, paymentsTab } = view;
   const href = (tab = paymentsTab, permitId?: string) => dashboardHref(view, tab, permitId);
@@ -34,6 +36,12 @@ export function StaffDashboardView({ initial, settings, view }: {
   }, [redirect, responseStatus]);
 
   const { dashboard, now, permits, payments, mailHealthy } = data && data.now > initial.now ? data : initial;
+  const [canCharge, setCanCharge] = useState(paymentsReady);
+  useEffect(() => {
+    let active = true;
+    void setupPaymentsReady().then(ready => { if (active) setCanCharge(ready); }).catch(() => {});
+    return () => { active = false; };
+  }, [now]);
   const updated = formatInTimeZone(now, settings.timezone, "h:mm a");
   const { capacity, activeCount, held, available, expiringSoon, revenueTodayCents } = dashboard;
   const barTotal = Math.max(capacity, activeCount + held, 1);
@@ -49,6 +57,7 @@ export function StaffDashboardView({ initial, settings, view }: {
 
   return (
     <>
+      {!canCharge && <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm"><p>Payments are not set up yet</p><Button asChild><Link href="/staff/settings#payments-heading">Finish setup</Link></Button></div>}
       {!mailHealthy && <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm"><Link href="/staff/settings#email-heading">Guest emails are off. Connect Brevo.</Link></p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Parking dashboard</h1>

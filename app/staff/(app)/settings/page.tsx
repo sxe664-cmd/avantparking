@@ -1,5 +1,5 @@
 import { StaffList } from "@/components/staff/settings/staff-list";
-import { listStaff } from "@/lib/server/staff";
+import { listStaff, listRemovedStaff } from "@/lib/server/staff";
 import { Download, ExternalLink } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -23,7 +23,7 @@ export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount, brand, members] = await withProperty(staff.propertyId, () => Promise.all([
+  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount, brand, members, removedMembers] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
     getMailAccount().then(
@@ -38,6 +38,7 @@ export default async function SettingsPage() {
     getStripeAccount(),
     propertyBrand(),
     listStaff(),
+    listRemovedStaff(),
   ]));
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
@@ -84,7 +85,7 @@ export default async function SettingsPage() {
       } />
       <PaymentsForm account={stripeAccount} />
       <EmailForm propertyName={brand.name} account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
-      <StaffList members={members} currentUserId={staff.userId} />
+      <StaffList removedMembers={removedMembers} members={members} currentUserId={staff.userId} />
       <PasswordForm />
     </main>
   );

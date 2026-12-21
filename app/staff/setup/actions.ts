@@ -1,9 +1,14 @@
 "use server";
 
+import { AppError } from "@/lib/server/errors";
 import { joinStaffProperty } from "@/lib/server/staff";
 import { sendAccountEmail } from "@/lib/server/mail-account";
 import { cookies } from "next/headers";
-import { previousSetupStep } from "./steps";
+import { previousSetupStep, setupStep } from "./steps";
+import { withStaff } from "@/lib/server/auth";
+import { getStripeAccount } from "@/lib/server/stripe-account";
+import { savePaymentAccount } from "../(app)/settings/payment-actions";
+import { saveEmailAccount } from "../(app)/settings/mail-actions";
 import { redirect } from "next/navigation";
 import { query, withProperty } from "@/lib/db";
 import { findStaff, hasParkingSettings, requireVerifiedStaffUser, setupProperty } from "@/lib/server/auth";
@@ -32,6 +37,7 @@ export async function joinProperty(_previous: string, form: FormData): Promise<s
       } catch (error) { reportIncident({ kind: "mail_delivery_failed", error }); }
     });
   } catch (error) {
+    if (error instanceof AppError) return error.message;
     reportIncident({ kind: "staff_mutation_failed", error });
     return "You could not join this property. Try again.";
   }
@@ -42,7 +48,7 @@ export async function saveLot(_previous: string, form: FormData): Promise<string
   const user = await requireVerifiedStaffUser();
   const staff = await findStaff(user.id);
   if (!staff) redirect("/staff/setup");
-  if (await hasParkingSettings(staff.propertyId)) redirect("/staff");
+  if (await hasParkingSettings(staff.propertyId)) redirect(setupStep("payments").href);
   const read = (field: string) => {
     const value = form.get(field);
     return typeof value === "string" ? value.trim() : "";
@@ -60,16 +66,19 @@ export async function saveLot(_previous: string, form: FormData): Promise<string
 
   try {
     await withProperty(staff.propertyId, () => query(
-      `INSERT INTO settings (id, property_id, capacity, hourly_rate_cents, nightly_rate_cents, timezone, lot_name)
+      `WITH lot AS (INSERT INTO settings (id, property_id, capacity, hourly_rate_cents, nightly_rate_cents, timezone, lot_name)
        SELECT id, id, $1, $2, $3, timezone, $4 FROM properties WHERE id=current_property_id()
-       ON CONFLICT (property_id) DO NOTHING`,
-      [capacity, hourly, nightly, lotName],
+       ON CONFLICT (property_id) DO NOTHING RETURNING property_id)
+       INSERT INTO audit_events(permit_id,actor,action,details)
+       SELECT NULL,$5,'settings_saved','{}'::jsonb FROM lot`,
+      [capacity, hourly, nightly, lotName, user.id],
     ));
   } catch (error) {
     reportIncident({ kind: "settings_save_failed", error });
     return "Parking settings could not be saved. Try again.";
   }
-  redirect("/staff");
+  (await cookies()).set(`setup-progress-${user.id}-${staff.propertyId}`, "payments", { path: "/staff", httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 2592000 });
+  redirect(setupStep("payments").href);
 }
 
 export async function saveLotDraft(form: FormData): Promise<void> {
@@ -82,4 +91,44 @@ export async function saveLotDraft(form: FormData): Promise<void> {
     sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/staff/setup", maxAge: 60 * 60 * 24 * 30,
   });
   redirect(previousSetupStep("lot").href);
+}
+
+async function advanceSetup(from: "payments" | "email", to: "email" | "sign") {
+  await withStaff(async staff => {
+    const jar = await cookies();
+    const key = `setup-progress-${staff.userId}-${staff.propertyId}`;
+    if (jar.get(key)?.value === from) jar.set(key, to, { path: "/staff", httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 2592000 });
+  });
+}
+
+export async function saveSetupPayments(_previous: string, form: FormData): Promise<string> {
+  const result = await savePaymentAccount(form);
+  if (!result.ok) return result.error.startsWith("Stripe did not accept")
+    ? "Stripe did not accept that key. Copy it again from Stripe." : result.error;
+  if (!result.data?.chargesEnabled) return "Stripe needs a few more details on this account. Finish them in Stripe.";
+  await advanceSetup("payments", "email");
+  redirect(setupStep("email").href);
+}
+
+export async function saveSetupEmail(_previous: string, form: FormData): Promise<string> {
+  const result = await saveEmailAccount(form);
+  if (!result.ok) return result.error;
+  if (result.testError) return result.testError;
+  await advanceSetup("email", "sign");
+  redirect(setupStep("sign").href);
+}
+
+export async function completeSetup(): Promise<void> {
+  await withStaff(async staff => {
+    (await cookies()).set(`setup-progress-${staff.userId}-${staff.propertyId}`, "", { path: "/staff", maxAge: 0 });
+  });
+}
+
+export async function finishSetup(): Promise<void> {
+  await completeSetup();
+  redirect("/staff");
+}
+
+export async function setupPaymentsReady(): Promise<boolean> {
+  return withStaff(async () => !!(await getStripeAccount())?.chargesEnabled);
 }

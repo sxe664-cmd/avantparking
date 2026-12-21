@@ -1,3 +1,5 @@
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
+vi.mock("@/lib/server/stripe-account", () => ({ getStripeAccount: async () => null }));
 import { expect, test, vi } from "vitest";
 import StaffDashboard from "@/app/staff/(app)/page";
 import { GET } from "@/app/staff/dashboard-data/route";

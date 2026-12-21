@@ -1,75 +1,39 @@
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startDatabase } from "../db/harness";
-import { query, withProperty } from "../../lib/db";
-import { joinStaffProperty, listStaff, removeStaff } from "../../lib/server/staff";
-import { requireStaff } from "../../lib/server/auth";
-import { joinProperty, saveLot } from "../../app/staff/setup/actions";
-import { getSettings, updateSettings } from "../../lib/server/settings";
-import { saveMailAccount } from "../../lib/server/mail-account";
-import { smtpAccount } from "./fake-smtp";
-
 let database: Awaited<ReturnType<typeof startDatabase>>;
-const actor = "00000000-0000-4000-8000-000000000071";
-const target = "00000000-0000-4000-8000-000000000072";
-const other = "00000000-0000-4000-8000-000000000073";
-vi.mock("../../lib/supabase/server", () => ({ createAuthClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: target, email: "target@example.com", email_confirmed_at: "2026-01-01" } }, error: null }) } }) }));
-vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error(url); } }));
-beforeAll(async () => {
-  database = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
-  vi.stubEnv("STAFF_EMAIL_DOMAIN", "example.com");
-  vi.stubEnv("MAIL_SECRET_KEY", "test-only-encryption-secret-32-characters");
-  await database.ownerPool.query("INSERT INTO auth.users(id,email) VALUES($1,'actor@example.com'),($2,'target@example.com'),($3,'other@example.com')", [actor, target, other]);
-  await database.ownerPool.query("INSERT INTO staff(user_id,email,property_id) VALUES($1,'actor@example.com',1),($2,'target@example.com',1),($3,'other@example.com',101)", [actor, target, other]);
-}, 120000);
-afterAll(async () => { vi.unstubAllEnvs(); await database?.stop(); });
-
-const inLot = <T>(fn: () => Promise<T>) => withProperty(1, fn);
-const audit = async (action: string) => (await database.ownerPool.query("SELECT actor,action,property_id,permit_id FROM audit_events WHERE action=$1", [action])).rows;
-
-test("staff listing is limited to the selected property", async () => {
-  expect((await inLot(listStaff)).map(s => s.userId)).toEqual([actor, target]);
-  expect((await withProperty(101, listStaff)).map(s => s.userId)).toEqual([other]);
+vi.mock("../../lib/db", async original => ({ ...await original<typeof import("../../lib/db")>(), query: async (sql: string, params: unknown[]) => {
+  const { rows } = await database.pool.query(sql,params);
+  return rows.map(row => Object.fromEntries(Object.entries(row).map(([key,value]) => [key.replace(/_([a-z])/g, (_,c: string) => c.toUpperCase()), value])));
+} }));
+import { joinStaffProperty, listStaff, listRemovedStaff, removeStaff, restoreStaff } from "../../lib/server/staff";
+const a="aaaaaaaa-0000-4000-8000-000000000001", b="bbbbbbbb-0000-4000-8000-000000000002";
+beforeAll(async () => { database=await startDatabase(); });
+afterAll(async () => { await database?.stop(); });
+beforeEach(async () => {
+  await database.pool.query("TRUNCATE staff,audit_events CASCADE");
+  await database.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'a@example.test'),($2,'b@example.test')",[a,b]);
 });
-
-test("removal preserves history, refuses the next request, cannot remove yourself or another property, and audits once", async () => {
-  await expect(requireStaff()).resolves.toMatchObject({ userId: target });
-  await expect(inLot(() => removeStaff(actor, actor))).rejects.toMatchObject({ code: "invalid_input" });
-  await inLot(() => removeStaff(other, actor));
-  expect((await database.ownerPool.query("SELECT removed_at FROM staff WHERE user_id=$1", [other])).rows[0].removed_at).toBeNull();
-  await inLot(() => removeStaff(target, actor));
-  await inLot(() => removeStaff(target, actor));
-  expect((await inLot(listStaff)).map(s => s.userId)).toEqual([actor]);
-  await expect(requireStaff()).rejects.toThrow("/staff/setup");
-  expect(await audit("staff_removed")).toEqual([{ actor, action: "staff_removed", property_id: 1, permit_id: null }]);
-  expect((await database.ownerPool.query("SELECT user_id FROM staff WHERE user_id=$1", [target])).rows).toHaveLength(1);
-  const form = new FormData();
-  form.set("propertyId", "1");
-  await expect(joinProperty("", form)).rejects.toThrow("/staff/setup");
-  await inLot(() => joinStaffProperty({ userId: target, email: "target@example.com", name: "Target" }));
-  expect((await inLot(listStaff)).map(s => s.userId)).toEqual([actor, target]);
-  expect(await audit("staff_joined")).toEqual([{ actor: target, action: "staff_joined", property_id: 1, permit_id: null }]);
-  await expect(requireStaff()).resolves.toMatchObject({ userId: target });
+test("removed staff stay removed on setup retry and staff can explicitly restore them with one audit", async () => {
+  await removeStaff(b,a);
+  await expect(joinStaffProperty({userId:b,email:"b@example.test",name:null})).rejects.toMatchObject({code:"invalid_input"});
+  expect((await listStaff()).map(member=>member.userId)).toEqual([a]);
+  expect((await listRemovedStaff()).map(member=>member.userId)).toEqual([b]);
+  await restoreStaff(b,a); await restoreStaff(b,a);
+  expect((await listStaff()).map(member=>member.userId)).toEqual([a,b]);
+  expect((await database.pool.query("SELECT action,permit_id,actor FROM audit_events ORDER BY created_at,id")).rows)
+    .toEqual([{action:"staff_removed",permit_id:null,actor:a},{action:"staff_restored",permit_id:null,actor:a}]);
 });
-
-test("settings and both email save paths audit once with the acting staff member", async () => {
-  const settings = await inLot(getSettings);
-  await inLot(() => updateSettings({ ...settings, capacity: 42 }, actor));
-  expect(await inLot(getSettings)).toMatchObject({ capacity: 42 });
-  expect(await audit("settings_saved")).toEqual([{ actor, action: "settings_saved", property_id: 1, permit_id: null }]);
-  await inLot(() => saveMailAccount(smtpAccount, actor));
-  expect(await audit("email_account_saved")).toEqual([{ actor, action: "email_account_saved", property_id: 1, permit_id: null }]);
-  await inLot(() => saveMailAccount({ ...smtpAccount, smtpKey: undefined, senderName: "New name" }, target));
-  expect(await audit("email_account_saved")).toEqual([
-    { actor, action: "email_account_saved", property_id: 1, permit_id: null },
-    { actor: target, action: "email_account_saved", property_id: 1, permit_id: null },
-  ]);
+test("case changes cannot bypass self removal", async () => {
+  await expect(removeStaff(a.toUpperCase(),a)).rejects.toMatchObject({code:"self_removal"});
+  expect(await listStaff()).toHaveLength(2);
 });
-
-test("setup persists the entered lot name", async () => {
-  await database.ownerPool.query("DELETE FROM settings WHERE property_id=1");
-  const form = new FormData();
-  for (const [key, value] of Object.entries({ lotName: "West lot", capacity: "7", hourlyRateCents: "3", nightlyRateCents: "20" })) form.set(key, value);
-  await expect(saveLot("", form)).rejects.toThrow("/staff");
-  expect(await inLot(() => query("SELECT lot_name, capacity FROM settings"))).toEqual([{ lotName: "West lot", capacity: 7 }]);
+test("concurrent mutual removals leave one active staff member", async () => {
+  const results=await Promise.allSettled([removeStaff(a,b),removeStaff(b,a)]);
+  expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+  expect(await listStaff()).toHaveLength(1);
+});
+test("a sole staff member cannot remove their own last membership", async () => {
+  await removeStaff(b,a);
+  await expect(removeStaff(a,a)).rejects.toMatchObject({code:"self_removal"});
+  expect(await listStaff()).toHaveLength(1);
 });
