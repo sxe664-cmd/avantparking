@@ -54,9 +54,18 @@
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
   notify_expired bool. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
-- `mail_account` (single row id=1): login, address, sender_name, password_ciphertext, updated_by, updated_at.
-  The Brevo SMTP key is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
-  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the key. Migration `0013_brevo_sender.sql` clears the old sending account; staff must save Brevo credentials again.
+- `mail_account` (one row per configured property): login, address, sender_name, reply_to text, password_ciphertext,
+  updated_by, updated_at, delivery_failed_at timestamptz. The sender name defaults to the property name plus " Parking".
+  Reply-To defaults to the sender address. Migration `0025_property_email.sql` adds nullable `reply_to` and
+  `delivery_failed_at` columns and preserves saved credentials.
+  New SMTP keys use AES-256-GCM with a fresh IV and the property ID and sender address as authenticated data.
+  The server still reads legacy address-bound ciphertext. Saving a key writes the property-bound `v2:` format.
+  A blank key keeps the saved ciphertext and requires the same sender address.
+  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the key.
+  Saving a key or changing the SMTP login sets `delivery_failed_at` to the current time.
+  A decryption or SMTP delivery failure also sets it. SMTP acceptance clears it.
+  Delivery health updates apply only if the saved ciphertext and login still match the send.
+  A failed health update logs a warning and does not change the delivery outcome.
 - `signup_policy`: one row with boolean primary key `id=true` and nullable `email_domain`. NULL allows any email domain. Supabase Auth reads it through `hook_staff_signup(event jsonb)`, a STABLE function that returns a 403 refusal for email addresses outside the configured domain.
 - `staff` (user_id uuid pk, email, name nullable for legacy members, property_id). A confirmed, signed-in user with an allowed email can join one property. The user_id primary key prevents a second membership. The row survives Auth user deletion to preserve history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
@@ -177,6 +186,16 @@ The job also runs best-effort after a settlement. Skip (mark
 sent with last_error='skipped: stale') an `expiring` notice whose permit was extended, cancelled,
 or has already expired.
 
+Each send uses the current property's Brevo account, sender name, sender address, and Reply-To.
+Saving email settings sends a test email to the signed-in staff member. A failed test leaves the saved settings
+in place and returns the error. Staff can retry with the saved credentials. SMTP acceptance confirms health.
+Staff validation refusals, including a missing required key, do not alert Slack.
+Permanent SMTP authentication or sender refusals during staff tests do not alert Slack.
+SMTP outages during staff tests and SMTP failures during guest or joined email delivery alert Slack as `mail_delivery_failed`.
+Unreadable saved credentials or account queries alert as `mail_account_unreadable`.
+Unexpected settings save failures alert as `settings_save_failed`.
+Exhausted guest notification retries alert as `notification_gave_up`.
+
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
@@ -205,6 +224,10 @@ quote in the first property's timezone; Stripe shows the real price before payme
 Protected staff pages and actions call `requireStaff()`; the proxy refreshes the session and redirects.
 
 Staff sign up with name, work email and password of at least eight characters. The signup action checks the configured domain before calling Supabase. The Auth hook enforces the same rule for direct signup requests. The confirmation route verifies the email token before publishing a session. A confirmed user without a membership goes to `/staff/setup` to select a property. The server reads membership identity from Supabase and checks the chosen property before inserting under `withProperty`. A member cannot switch properties. Members whose property lacks settings resume lot setup before dashboard access. Setup creates settings once under the membership's property scope.
+When a new member joins a property with parking settings, the app emails the other staff at that property.
+The joined email includes the property name, the new member's email, and their name if available.
+The recipient query excludes the joiner's email case-insensitively. A repeat join sends no notice.
+Email failure does not undo membership.
 
 Staff may change their password in Settings by confirming their current password. The operator can issue a one-time recovery link with `npm run db:setup`; the recovery page verifies it on form submission and publishes a session only after password update and the staff authorization check.
 ## Server interface (`lib/server/`, types in `lib/types.ts`)
@@ -223,7 +246,7 @@ Staff may change their password in Settings by confirming their current password
   the staff authorization rules, and redirects. changePassword(previous, form) requires staff, checks the current
   password, and returns an action result without exposing provider errors.
 - `notifications.ts`: runNotificationJob(deadline, limit?) using a monotonic deadline in milliseconds
-- `mail-account.ts`: getMailAccount(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
+- `mail-account.ts`: getMailAccount(), getMailAccountHealth(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
 - Expected user errors are thrown as `AppError(code, message)`; actions return
   `{ ok: false, error, fieldErrors? }` and never leak internals.
 - Revenue today = paid order amounts with paid_at today (property timezone) minus succeeded
@@ -235,6 +258,9 @@ Staff may change their password in Settings by confirming their current password
 - `now` and `active` sort by end time ascending; other filters sort newest first. An unfiltered search covers all statuses; an explicitly chosen status is respected.
 - The permits table shares one browser timer anchored to the dashboard server timestamp. Active rows show time left, amber within the reminder window, or red elapsed overstay time. Other statuses have no countdown.
 - The dashboard reads `GET /staff/dashboard-data` (staff only, same view as the page) every 30 seconds while visible and online, and at once on visibility or connectivity recovery. It never refreshes the page. A failed read keeps the list and says it is old. Open dialogs keep what was typed. The staff error page retries once that read succeeds.
+- The dashboard data includes `mailHealthy`. It is true when the property has a saved SMTP key and
+  `delivery_failed_at` is null. The dashboard shows a warning linking to email settings when false.
+  Polling responses show or clear the warning on the open dashboard.
 - A guest permit page reads `GET /p/{token}/status`, which returns only a fingerprint of what the page shows, and reloads once when it changes. With `session_id` it also confirms that permit's own unconfirmed checkout.
 - Supabase answers 408, 429 and 5xx count as network failures, so they never end a staff session.
 
