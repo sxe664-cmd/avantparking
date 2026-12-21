@@ -6,6 +6,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup.ts",
+    "deploy": "node --require ./scripts/local-runtime.cjs --import tsx scripts/deploy.ts",
     "db:setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup-supabase.ts",
     "property:add": "node --require ./scripts/local-runtime.cjs --import tsx scripts/add-property.ts",
     "dev": "next dev",

@@ -1,11 +1,11 @@
 # Avant Parking
 
-Multi-property parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Brevo SMTP.
+Multi-property parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Amazon Lightsail, Supabase Postgres and Auth, and Brevo SMTP.
 
 - [Try it without any accounts](#try-it-without-any-accounts)
 - [How it works](#how-it-works), [Design decisions](#design-decisions) and [Folder map](#folder-map)
 - [Set up and deploy](#set-up-and-deploy), [Stripe setup walkthrough](#stripe-setup-walkthrough) and [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp)
-- [Go live](#go-live), [Day to day](#day-to-day) and [Check your changes](#check-your-changes)
+- [Go live](#go-live), [Deploy an update](#deploy-an-update), [Day to day](#day-to-day) and [Check your changes](#check-your-changes)
 - [When something goes wrong](#when-something-goes-wrong) and [Known limitations](#known-limitations)
 
 ## Try it without any accounts
@@ -23,7 +23,7 @@ This runs the app with a throwaway database and fake sign-in, payments and email
 
 ```mermaid
 flowchart LR
-  Guest["Guest phone<br/>scans the QR sign"] -->|register and pay| App["Next.js app on Vercel<br/>app/ and lib/server/"]
+  Guest["Guest phone<br/>scans the QR sign"] -->|register and pay| App["Next.js app on Lightsail<br/>app/ and lib/server/"]
   App -->|hosted Checkout| Stripe
   Stripe -->|webhook| App
   Cron["Supabase pg_cron<br/>every minute"] -->|/api/cron| App
@@ -78,23 +78,23 @@ avantparking/
 
 Do these in order:
 
-1. Create the Supabase, Stripe, Vercel and Brevo accounts ([step 1](#1-create-the-accounts)).
+1. Create the Supabase, Stripe, AWS and Brevo accounts ([step 1](#1-create-the-accounts)).
 2. Fill in `.env.local` with a Stripe **test** key ([step 2](#2-fill-in-envlocal)).
-3. Run `npm run setup` and keep the staff link it prints ([step 3](#3-run-setup)).
-4. Set your password from that link, then set capacity, rates and timezone in **Settings** ([step 4](#4-finish-in-the-browser)).
+3. Run `npm run setup` ([step 3](#3-run-setup)).
+4. Complete staff sign-up, then set capacity, rates and timezone in **Settings** ([step 4](#4-finish-in-the-browser)).
 5. Save Brevo in **Settings** and send a test email ([Email setup with Brevo](#email-setup-with-brevo-smtp)).
 6. Make test purchases with the test card and with Apple Pay on an iPhone. Check that the email arrives and that its **View your permit** button opens the permit. Then extend, cancel and refund ([step 4](#4-finish-in-the-browser)).
 7. Switch to live Stripe keys, make one small real purchase and refund it ([Go live](#go-live)).
 8. Print the QR sign ([step 4](#4-finish-in-the-browser)).
 
-Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) and Node.js 24 or newer. On Windows, use **Command Prompt** and type `copy` where these steps say `cp` (PowerShell can block `npm`).
+Use a Stripe **test** key the first time. You need [Git](https://git-scm.com), Node.js 24 or newer, Docker Desktop (with WSL 2 on Windows), AWS CLI v2 and the lightsailctl plugin. Sign in to AWS with `aws login`. On Windows, use **Command Prompt** and type `copy` where these steps say `cp` (PowerShell can block `npm`).
 
 ### 1. Create the accounts
 
 - In **Supabase**, create a project with a database password made of letters and numbers only. Unescaped symbols can break the connection URLs. Configure staff sign-up after running setup, as described below.
 - In **Stripe**, use an account that takes payments for parking only. The webhook ignores Checkout events without an order ID in their metadata. Checkout completion events with an order ID must match a parking order. Set the business name and logo so guests can recognize them at Checkout. Copy a test secret key (`sk_test_...`).
-- Create a **Vercel** account. Business use needs a paid plan.
-- In **Brevo**, verify the sender, copy the SMTP login and create an SMTP key. Disable blocking of unknown IPs for SMTP keys because Vercel's default outbound IPs can change. See [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp).
+- Create an **AWS** account with access to Lightsail. Setup creates a nano container service if one does not exist. It costs about $7 USD per month.
+- In **Brevo**, verify the sender, copy the SMTP login and create an SMTP key. Disable blocking of unknown IPs for SMTP keys. See [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp).
 
 ### 2. Fill in `.env.local`
 
@@ -116,7 +116,11 @@ cp .env.example .env.local
 | `STAFF_EMAIL_DOMAIN` | Use `avantstay.com` in production. Blank allows any address for local database setup. |
 | `STAFF_EMAIL` | Optional recovery email for an existing staff member or a legacy staff login. |
 | `SUPABASE_SECRET_KEY` | Supabase **Project Settings > API Keys**. Use a secret key (`sb_secret_...`) or the legacy `service_role` key. Required only for the optional recovery email, never deployed. |
-| `NEXT_PUBLIC_SITE_URL` | Leave empty the first time to use the Vercel address. See **Custom domain** below. |
+| `NEXT_PUBLIC_SITE_URL` | Leave empty the first time to use the Lightsail HTTPS address. See **Custom domain** below. |
+| `AWS_REGION` | Optional AWS region. Defaults to `us-east-1`. |
+| `LIGHTSAIL_SERVICE` | Optional Lightsail container service name. Defaults to `avantparking`. |
+| `SUPABASE_ACCESS_TOKEN` | Required for a live Stripe key. Create a personal access token in Supabase **Account > Access Tokens**. |
+| `SLACK_ALERT_WEBHOOK_URL` | Optional incoming Slack webhook URL for server failure alerts. |
 
 Setup fills in the other secrets itself.
 
@@ -126,9 +130,9 @@ Setup fills in the other secrets itself.
 npm run setup
 ```
 
-It checks your keys, links the Vercel project (signing you in if needed), generates the app secrets, creates the Stripe webhook, prepares the database and the reminder job, sends the settings to Vercel, and deploys. If a step fails, fix what it reports and run it again. If Vercel reports that you are not signed in, run `npx vercel@68 login` first.
+Setup checks your settings and AWS access. It creates the Lightsail container service if needed and uses its HTTPS address unless you set your own. It saves the app secrets, configures the Stripe webhook, prepares the database and schedules the minute job in Supabase. It then deploys the app. If a step fails, fix what it reports and run setup again. If AWS reports that you are not signed in, run `aws login` first.
 
-**Back up `.env.local`** somewhere private, such as a password manager, and never commit it. Setup creates `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` in Vercel once and never overwrites them, so a later run from another machine cannot break existing permit links or the saved Brevo SMTP key.
+**Back up `.env.local`** somewhere private, such as a password manager, and never commit it. Setup recovers `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` from the running Lightsail container if they are missing locally. Setup and deploy refuse changed values for these secrets.
 
 ### 4. Finish in the browser
 
@@ -142,7 +146,9 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 
 ### Custom domain
 
-Do this before printing the QR sign. Add the domain to the Vercel project, wait until Vercel shows it as valid, set `NEXT_PUBLIC_SITE_URL=https://your.domain` in `.env.local`, and run `npm run setup` again. Then update the Supabase **Site URL** and delete the old address's webhook in Stripe.
+Do this before printing the QR sign. Create and validate a [certificate in Lightsail](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-creating-container-services-certificates.html), then enable the custom domain on the container service. Add a DNS record that points the domain to the service.
+
+Set `NEXT_PUBLIC_SITE_URL=https://your.domain` in `.env.local` and run `npm run setup` again. Then update the Supabase **Site URL** and delete the old address's webhook in Stripe.
 
 ### Supabase setup walkthrough
 
@@ -167,9 +173,11 @@ npm run property:add -- desert-villa "Desert Villa" America/Phoenix
 
 Running the same command again leaves the existing property unchanged. The first staff member configures its lot after signup.
 
-### Vercel
+### Lightsail
 
-Link the project when `npm run setup` prompts you. Choose **No** if Vercel offers to pull environment variables. Unless you supply a custom HTTPS origin, setup looks for a verified production domain and prefers the stable `vercel.app` address. If no verified production domain exists yet, setup attempts an initial deployment to discover one. It then configures Stripe and Supabase, pushes the runtime values to Vercel production and deploys again.
+The deployment builds a Docker image for `linux/amd64`, pushes it to Lightsail and starts a new deployment. Docker receives the three public app settings at build time. The deployment passes server secrets to the running container. Deployment waits for the new version to become active and checks `/api/health` on both the site address and the Lightsail address.
+
+The scheduled job runs in Supabase through pg_cron and calls `/api/cron` every minute. It does not depend on the hosting provider.
 
 ## Stripe setup walkthrough
 
@@ -184,7 +192,7 @@ Link the project when `npm run setup` prompts you. Choose **No** if Vercel offer
 
 1. Create a Brevo account and verify the email address you want guests to see as the sender. Brevo may replace a free-mail sender address with its own until a sending domain is authenticated. [Brevo sender rules](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders).
 2. In Brevo, open **Settings > SMTP & API**. Copy the SMTP login, which differs from the sender address. Create and copy an **SMTP key** for the app. The settings page needs the SMTP key. Brevo's API key is a separate credential. [Brevo SMTP keys](https://help.brevo.com/hc/en-us/articles/7959631848850-Create-and-manage-your-SMTP-keys).
-3. Open **Settings > Security > Authorized IPs**. Turn off blocking of unknown IPs for SMTP keys. Vercel functions use a pool of changing outbound IP addresses by default. [Brevo authorized IPs](https://help.brevo.com/hc/en-us/articles/5740111683858-Authorize-and-block-IP-addresses-for-API-security), [Vercel outbound IPs](https://domains.vercel.com/academy/optimize-your-vercel-account/backend-egress).
+3. Open **Settings > Security > Authorized IPs**. Turn off blocking of unknown IPs for SMTP keys. [Brevo authorized IPs](https://help.brevo.com/hc/en-us/articles/5740111683858-Authorize-and-block-IP-addresses-for-API-security).
 4. Sign in to the app and open **Settings**. Fill in these four fields:
 
    | Field | What to enter |
@@ -205,8 +213,8 @@ The app sends guests permit confirmations and extension confirmations. It also s
 Review these before going live.
 
 - Have the wording in the parking [Terms](app/(guest)/terms/page.tsx), [Privacy Policy](app/(guest)/privacy/page.tsx) and [Refund Policy](app/(guest)/refunds/page.tsx) reviewed before launch.
-- There are no error alerts. Failures only appear in Vercel logs.
-- Check that your Supabase plan includes backups.
+- Check the container logs in the Lightsail console. Set `SLACK_ALERT_WEBHOOK_URL` in `.env.local` to receive server failure alerts in Slack.
+- Enable Supabase backups and wait for a completed backup, or enable Point-in-Time Recovery. Setup checks this for a live Stripe key and requires `SUPABASE_ACCESS_TOKEN`.
 
 Then:
 
@@ -215,9 +223,12 @@ Then:
 3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
 4. Make one small real purchase and refund it from the staff dashboard.
 
+## Deploy an update
+
+Run `git pull` and `npm ci`. Run `npm run db:rehearse` before deployment. It applies the new migrations in a transaction, checks that every row is kept and that properties stay separate, then rolls back. If the rehearsal passes, run `npm run db:setup` when there are pending migrations, then run `npm run deploy`. For changes to the site address or Stripe webhook settings, rerun `npm run setup`.
+
 ## Day to day
 
-- To deploy an update, run `git pull` and `npm ci`, then `npm run db:rehearse`. It applies the new migrations to your database inside a transaction, checks that every row is kept and that properties stay separate, then undoes everything. If every line says PASS, run `npm run setup`.
 - Staff create accounts at `/staff/signup`, confirm their work email, and select their property.
 - To remove a staff member, delete their user in Supabase.
 - Staff can change their password in **Settings**. If they forget it, set `STAFF_EMAIL` to their email, `STAFF_PROPERTY` to their property slug and `SUPABASE_SECRET_KEY` to the setup key, then rerun `npm run db:setup` for a new one-time link.
@@ -235,7 +246,7 @@ This runs the type check, the lint rules and the tests. GitHub runs the same com
 
 Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
 
-Vitest runs unit and server tests alongside a separate database project; a test file joins it by importing `tests/db/harness`. `npm run check:all` runs `npm run check` and the browser tests, as CI does. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
+Vitest runs unit and server tests alongside a separate database project; a test file joins it by importing `tests/db/harness`. `npm run check:all` runs `npm run check` and the browser tests, as CI does. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free. Run `npm run e2e:standalone` to build and test the standalone app. GitHub also builds the Docker image and runs the browser tests against the container.
 
 The custom lint rules in `eslint.config.mjs` protect the conventions listed in `AGENTS.md`, such as updating open screens without refreshing, using the server clock in components, one wording home for guest errors, and one Supabase client.
 
@@ -245,7 +256,7 @@ The custom lint rules in `eslint.config.mjs` protect the conventions listed in `
 | --- | --- | --- |
 | Brevo reports `525 5.7.1 Unauthorized IP address`. | Brevo blocks unknown IPs for SMTP keys, and the sending IP is outside its allowed list. | In Brevo, open **Settings > Security > Authorized IPs** and turn off blocking of unknown IPs for SMTP keys. [Brevo SMTP troubleshooting](https://help.brevo.com/hc/en-us/articles/115000188150-Troubleshooting-Issues-with-Brevo-SMTP). |
 | Brevo accepts the test email, but it does not arrive. | The sender may be unverified. Brevo can also rewrite the From address, so the message may appear under a different sender. | Check **Transactional > Logs** for the delivery status and sender. Verify the sender in Brevo. [Brevo transactional logs](https://help.brevo.com/hc/en-us/articles/360021533839-Manage-your-transactional-logs-and-email-previews), [Brevo sender rules](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders). |
-| Stripe shows webhook failures, but the permit is Active. | The guest's return page or the scheduled job may have settled the payment. | Open the failed delivery in Stripe, check the endpoint URL and signing secret, and check Vercel logs for processing errors. Verify a webhook delivery returns 200. |
+| Stripe shows webhook failures, but the permit is Active. | The guest's return page or the scheduled job may have settled the payment. | Open the failed delivery in Stripe, check the endpoint URL and signing secret, and check the Lightsail container logs for processing errors. Verify a webhook delivery returns 200. |
 | A guest sees an Internal Server Error or an origin problem after the site address changes. | Next.js can reject a form when the browser origin and the host received by the server differ. If `NEXT_PUBLIC_SITE_URL` still has the old address, Checkout return links and the QR sign still point there. | Follow [Custom domain](#custom-domain). Set `NEXT_PUBLIC_SITE_URL` to the new HTTPS address, redeploy with `npm run setup` and update the Supabase Site URL. [Next.js origin checks](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverActions). |
 | The guest sees a prompt that the extension price or time changed. | The latest quote has a different total or an expiry more than two minutes from the one on the form. | Review the updated expiry and total, then select **Confirm updated quote**. |
 | Setup cannot connect to Supabase. | The direct address may require IPv6. The pooler address may be wrong, or unescaped password symbols may break the URL. | Copy the transaction pooler address to `DATABASE_URL` and the session pooler address to `DATABASE_URL_DIRECT`. Use a database password made of letters and numbers, then rerun setup. [Supabase connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres). |

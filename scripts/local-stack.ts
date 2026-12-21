@@ -296,7 +296,10 @@ async function runLocalStack() {
   await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [recoveryStaffId, recoveryStaffEmail]);
   await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseUrl, site }));
   const emails: unknown[] = [];
-  await writeFile('artifacts/emails.json', '[]');
+  // One write at a time, so two emails arriving together never interleave in the file. Readers retry a half-written file.
+  let emailsSaved = Promise.resolve();
+  const saveEmails = () => (emailsSaved = emailsSaved.then(() => writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2))));
+  await saveEmails();
   const stripe = createFakeStripeServer(site + '/api/stripe/webhook', webhookSecret, async response => {
     await writeFile('artifacts/last-webhook.json', JSON.stringify({ status: response.status, body: await response.text() }));
   });
@@ -314,7 +317,7 @@ async function runLocalStack() {
         emails.push({ subject: message.subject, text: message.text, html: message.html || '',
           to: session.envelope.rcptTo.map(recipient => recipient.address),
           idempotencyKey: message.messageId, id: randomUUID() });
-        await writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2));
+        await saveEmails();
         callback();
       }).catch(callback);
     },
