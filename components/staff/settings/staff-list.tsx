@@ -15,7 +15,7 @@ export function StaffList({ members, removedMembers, currentUserId }: { members:
     <p className="text-sm text-muted-foreground">These people have access to this property.</p>
     {error && <p role="alert">{error}</p>}
     <ul className="divide-y">{active.map(member => <li key={member.userId} className="space-y-3 py-3">
-      <div className="flex items-center justify-between gap-3"><div><p className="font-medium">{member.name || member.email}{member.userId === currentUserId ? " (you)" : ""}</p><p className="text-sm text-muted-foreground">{member.email}</p></div>
+      <div className="flex items-center justify-between gap-3"><div className="min-w-0 break-words"><p className="font-medium">{member.name || member.email}{member.userId === currentUserId ? " (you)" : ""}</p>{member.name && member.name !== member.email && <p className="text-sm text-muted-foreground">{member.email}</p>}</div>
         {member.userId !== currentUserId && confirm !== member.userId && <Button variant="outline" disabled={pending} onClick={() => { setConfirm(member.userId); setError(""); }}>Remove</Button>}
       </div>
       {confirm === member.userId && <div className="space-y-2"><p>Remove {member.name || member.email}? They will lose access to this property.</p><div className="flex gap-2">
@@ -29,7 +29,7 @@ export function StaffList({ members, removedMembers, currentUserId }: { members:
     </li>)}</ul>
     {removed.length > 0 && <div><h3 className="font-medium">Removed staff</h3>
       <ul className="divide-y">{removed.map(member => <li key={member.userId} className="flex items-center justify-between gap-3 py-3">
-        <div><p>{member.name || member.email}</p><p className="text-sm text-muted-foreground">{member.email}</p></div>
+        <div className="min-w-0 break-words"><p>{member.name || member.email}</p>{member.name && member.name !== member.email && <p className="text-sm text-muted-foreground">{member.email}</p>}</div>
         <Button variant="outline" disabled={pending} onClick={() => startTransition(async () => {
           setError("");
           const result = await restoreStaffMember(member.userId);

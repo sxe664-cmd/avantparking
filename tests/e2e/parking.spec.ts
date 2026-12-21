@@ -673,7 +673,7 @@ test('a second property address shows its own brand and rates and books its own 
   await expect(appAlert(page)).toContainText('Stripe did not accept that key. Copy the secret key from your Stripe dashboard and try again.');
   await page.getByLabel('Stripe secret key', { exact: true }).fill(fakeStripe.keys[2]);
   await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
-  await expect(page.getByText('Can take payments', { exact: true })).toBeVisible();
+  await expect(page.getByText('Test mode · Taking payments', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Stripe secret key', { exact: true })).toHaveValue('');
   expect(await page.content()).not.toContain(fakeStripe.keys[2]);
   await page.reload();
