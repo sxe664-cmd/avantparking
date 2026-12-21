@@ -130,7 +130,7 @@ test("a Stripe account cannot be connected to two properties, even with direct S
 
 test("any Stripe order permanently blocks an account switch but permits key rotation",async()=>{
  await save();
- await query("SELECT * FROM reserve_permit('101','SWITCH1','Ford','Blue','switch@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes')");
+ await query("SELECT * FROM reserve_permit('101','SWITCH1','Ford','Blue','switch@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2026-12-21')");
  accountId="acct_new";
  await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"This property already takes payments through another Stripe account. Contact support to switch."});
  expect(await getStripeAccount()).toMatchObject({stripeAccountId:"acct_convergence"});
@@ -151,7 +151,7 @@ test("a paused lot rechecks readiness and repairs a disabled endpoint after five
 
 test.each(["pending", "paid", "void", "refund_due"])("a %s Stripe order permanently locks the account",async status=>{
  await save();
- await query("SELECT * FROM reserve_permit('101','LOCK1','Ford','Blue','lock@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes')");
+ await query("SELECT * FROM reserve_permit('101','LOCK1','Ford','Blue','lock@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2026-12-21')");
  await query("UPDATE orders SET status=$1,stripe_session_closed_at=now()",[status]);
  accountId="acct_new";
  await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"This property already takes payments through another Stripe account. Contact support to switch."});

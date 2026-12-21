@@ -1,3 +1,4 @@
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 import { afterEach, expect, test, vi } from "vitest";
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -10,7 +11,7 @@ afterEach(async () => { await flushIncidents(); });
 
 function form() {
   const data = new FormData();
-  for (const [key, value] of Object.entries({ plate: "ABC123", make: "Toyota", email: "guest@example.test", mode: "hourly", quantity: "60" })) data.set(key, value);
+  for (const [key, value] of Object.entries({ accepted: "true", termsVersion: TERMS_VERSION, plate: "ABC123", make: "Toyota", email: "guest@example.test", mode: "hourly", quantity: "60" })) data.set(key, value);
   return data;
 }
 

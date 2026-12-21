@@ -34,7 +34,7 @@ beforeEach(async () => {
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
 async function reserve(plate = 'ABC1', email = 'guest@example.com', dbConnection: Pick<typeof db.pool, 'query'> = db.pool) {
-  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',60,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
+  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',60,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes','2026-12-21')`, [plate, email])).rows[0];
 }
 async function session(order: string) {
   const id = `cs_${order}`;
@@ -49,7 +49,7 @@ async function settle(order: string, id = `cs_${order}`, amount = 300) {
 test('guest reservations require plate and make and accept missing room and color', async () => {
   const reserveGuest = (plate: string | null, make: string | null, room: string | null, color: string | null) =>
     db.pool.query(`SELECT * FROM reserve_guest_permit($1,$2,$3,$4,'guest@example.com','hourly',
-      60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2025550127')`,
+      60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2025550127','2026-12-21')`,
     [room, plate, make, color]);
 
   await expect(reserveGuest(null, 'Toyota', null, '')).rejects.toMatchObject({ code: '23514' });
@@ -69,7 +69,7 @@ test('guest reservations require plate and make and accept missing room and colo
 });
 test('a guest reservation needs no phone number, and one that is given must still be valid', async () => {
   const reserveGuest = (phone: string | null) => db.pool.query(`SELECT * FROM reserve_guest_permit(NULL,'ABC1234','Toyota',NULL,'guest@example.com','hourly',
-    60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',$1)`, [phone]);
+    60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',$1,'2026-12-21')`, [phone]);
   await expect(reserveGuest('call me')).rejects.toThrow('invalid_phone');
   const { rows: [{ permit_id }] } = await reserveGuest(null);
   expect((await db.pool.query('SELECT phone FROM permits WHERE id=$1', [permit_id])).rows).toEqual([{ phone: null }]);

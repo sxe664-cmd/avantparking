@@ -71,7 +71,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@avantstay.com', password='test-password') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill(password); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'outsider@example.test' ? /reason=unauthorized/ : `${urls.app}/staff`); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/sense28'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/sense28'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 // The local stack rewrites this file in place, so a read can land mid-write; read again until it parses.
 async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> {
@@ -140,21 +140,23 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await expect(page.getByRole('textbox')).toHaveCount(3);
   expect((await plate.boundingBox())?.y).toBe((await make.boundingBox())?.y);
   await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
-  const policyNotice = page.getByText('By continuing, you agree to the Terms, Privacy Policy and Refund Policy.', { exact: true });
-  const policies = [
-    { href: '/sense28/terms', label: 'Terms', title: 'Parking Terms' },
-    { href: '/sense28/privacy', label: 'Privacy Policy', title: 'Privacy Policy' },
-    { href: '/sense28/refunds', label: 'Refund Policy', title: 'Refund Policy' },
-  ];
-  await expect(policyNotice).toBeVisible();
-  // The policies are linked from the payment notice only, not again under "Need a hand?".
+  const terms = page.getByRole('checkbox', { name: 'I agree to the terms' });
+  const payButton = page.getByRole('button', { name: /Continue to payment/ });
+  await expect(payButton).toBeDisabled();
+  const termsLink = page.getByRole('link', { name: 'terms', exact: true });
+  await expect(termsLink).toHaveAttribute('href', '/sense28/terms');
+  await expect(termsLink).toHaveAttribute('target', '_blank');
+  const popupOpened = page.waitForEvent('popup');
+  await termsLink.click();
+  const popup = await popupOpened;
+  await expect(popup.getByRole('heading', { name: 'Parking Terms', exact: true })).toBeVisible();
+  await popup.close();
+  await terms.check();
+  await expect(payButton).toBeEnabled();
+  await terms.uncheck();
+  await expect(payButton).toBeDisabled();
   await expect(page.locator('footer')).toContainText('Need a hand?');
   await expect(page.locator('footer').getByRole('link')).toHaveCount(0);
-  for (const { href, label } of policies) {
-    const link = policyNotice.getByRole('link', { name: label, exact: true });
-    await expect(link).toHaveAttribute('href', href);
-    await expect(link).toHaveAttribute('target', '_blank');
-  }
   const dial = page.getByRole('slider', { name: 'Parking duration' });
   await dial.scrollIntoViewIfNeeded();
   const box = (await dial.boundingBox())!;
@@ -177,7 +179,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await capture(page,'guest-overnight');
   await expect(dial).toHaveCount(0);
   await page.locator('form').evaluate(form=>form.setAttribute('novalidate',''));
-  await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(appAlert(page)).toBeVisible(); await capture(page,'guest-validation-overnight');
+  await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(appAlert(page)).toBeVisible(); await capture(page,'guest-validation-overnight');
   await overnight.press('ArrowLeft');
   await expect(hourly).toBeChecked();
   await expect(dial).toBeVisible();
@@ -206,17 +208,10 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await expect(permitPage.getByText(amount, { exact: true }).first()).toBeVisible();
   await expect(permitPage.getByText('Your parking is confirmed.', { exact: false })).toBeVisible();
   await expect(permitPage.getByRole('heading', { name: 'Extend your parking' })).toBeVisible();
+  await expect(permitPage.getByRole('checkbox', { name: 'I agree to the terms' })).toHaveCount(0);
   await capture(permitPage, 'permit-from-email');
   await guest.close();
-  await expect(policyNotice).toBeVisible();
-  // The policies are linked from the payment notice only, not again under "Need a hand?".
-  await expect(page.locator('footer')).toContainText('Need a hand?');
-  await expect(page.locator('footer').getByRole('link')).toHaveCount(0);
-  for (const { href, label } of policies) {
-    const link = policyNotice.getByRole('link', { name: label, exact: true });
-    await expect(link).toHaveAttribute('href', href);
-    await expect(link).toHaveAttribute('target', '_blank');
-  }
+  await expect(page.getByRole('checkbox', { name: 'I agree to the terms' })).toHaveCount(0);
   const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
   await dial.press('ArrowRight');
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
@@ -248,7 +243,7 @@ test('cancel and decline never activate; capacity full; tampered token 404',asyn
   await page.getByRole('button',{name:'Release my space'}).click(); await expect(page.getByText('Payment not completed',{exact:true})).toBeVisible();
   expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('void');
   const original=(await pool.query('select capacity from settings')).rows[0].capacity;
-  try { await pool.query('update settings set capacity=1'); await page.goto('/sense28'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
+  try { await pool.query('update settings set capacity=1'); await page.goto('/sense28'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
   const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
 });
 
@@ -448,6 +443,7 @@ test('a second booking for a car that already has parking says why', async ({ pa
   await page.getByLabel('Vehicle make').fill('Toyota');
   await page.getByLabel('Email address').fill('e2etwice@example.test');
  
+  await page.getByRole('checkbox', { name: 'I agree to the terms' }).check();
   await page.getByRole('button', { name: /Continue to payment/ }).click();
   await expect(page.getByText(/This car already has parking/)).toBeVisible();
 });
@@ -681,6 +677,7 @@ test('a second property address shows its own brand and rates and books its own 
   await page.getByLabel('License plate').fill('SECONDLT');
   await page.getByLabel('Vehicle make').fill('Toyota');
   await page.getByLabel('Email address').fill('secondlot@example.test');
+  await page.getByRole('checkbox', { name: 'I agree to the terms' }).check();
   await page.getByRole('button', { name: /Continue to payment/ }).click();
   await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/'));
   const sessionId = new URL(page.url()).pathname.split('/').pop();

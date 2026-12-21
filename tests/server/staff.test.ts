@@ -65,7 +65,7 @@ test('cancellation expires every voided Stripe checkout, including a pending ext
   vi.stubGlobal('fetch',transport);
   const pending = await create('PENDING');
   await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[pending.id]);
-  await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id='cs_initial' WHERE permit_id=$1",[pending.id]);
+  await database.pool.query("UPDATE orders SET terms_version='2026-12-21',terms_accepted_at=now(),method='stripe',status='pending',stripe_session_id='cs_initial' WHERE permit_id=$1",[pending.id]);
   const active = await create('ACTIVE');
   const { rows:[extension] } = await database.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '30 minutes')",[active.id,active.endsAt,new Date(Date.parse(active.endsAt)+3600000).toISOString()]);
   await database.pool.query("UPDATE orders SET stripe_session_id='cs_replaced' WHERE id=$1",[extension.order_id]);
@@ -95,7 +95,7 @@ test.each(['unreachable','unconfigured','complete','expired','no session'])(
     vi.stubGlobal('fetch',transport);
     const permit = await create();
     await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[permit.id]);
-    await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id=$2 WHERE permit_id=$1",[permit.id,state==='no session' ? null : 'cs_terminal']);
+    await database.pool.query("UPDATE orders SET terms_version='2026-12-21',terms_accepted_at=now(),method='stripe',status='pending',stripe_session_id=$2 WHERE permit_id=$1",[permit.id,state==='no session' ? null : 'cs_terminal']);
     await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
     await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
     const detail = (await getPermitDetail(permit.id))!;
@@ -153,7 +153,7 @@ test('revenue subtracts only succeeded refunds of paid orders, including refunds
 });
 test('capacity counts distinct permits and clamps available when capacity is reduced', async () => {
   await create();
-  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes')");
+  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes','2026-12-21')");
   expect(await getDashboard()).toMatchObject({activeCount:1,held:1,available:18,expiringSoon:1});
   await database.pool.query('UPDATE settings SET capacity=1');
   expect((await getDashboard()).available).toBe(0);

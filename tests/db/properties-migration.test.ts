@@ -25,9 +25,9 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         await client.query(`INSERT INTO mail_account(id,login,address,sender_name,password_ciphertext,updated_by)
           VALUES (1,'smtp@example.com','parking@example.com','Sense28 Parking','AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',$1)`, [staffId]);
 
-        const reserve = async (plate: string) => (await client.query<{ permit_id: string; order_id: string }>(`
+        const reserve = async (plate: string, migrated = false) => (await client.query<{ permit_id: string; order_id: string }>(`
           SELECT * FROM reserve_guest_permit(NULL,$1,'Toyota',NULL,'guest@example.com','hourly',
-            60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',NULL)`, [plate])).rows[0];
+            60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',NULL${migrated ? ",'2026-12-21'" : ''})`, [plate])).rows[0];
         const settle = async (orderId: string) => {
           const session = `cs_${orderId}`;
           await client.query('UPDATE orders SET stripe_session_id=$2 WHERE id=$1', [orderId, session]);
@@ -45,7 +45,7 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         // Canonical JSON text preserves every old column, including full timestamp precision.
         // Columns added later (property_id; staff name from 0022) are left out of the comparison.
         const snapshot = async (table: string, migrated = false) => (await client.query<{ data: string }>(`
-          SELECT (${migrated ? "to_jsonb(t)-'property_id'-'name'-'reply_to'-'delivery_failed_at'-'lot_name'-'removed_at'" : 'to_jsonb(t)'}-'property_name')::text AS data
+          SELECT (${migrated ? "to_jsonb(t)-'property_id'-'name'-'reply_to'-'delivery_failed_at'-'lot_name'-'removed_at'-'terms_version'-'terms_accepted_at'" : 'to_jsonb(t)'}-'property_name')::text AS data
           FROM ${table} t ORDER BY data`)).rows;
         const before = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
         for (const table of tables) {
@@ -72,7 +72,7 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
 
         // After migration, parking functions run only as the app's role, like the app itself.
         await client.query('SET ROLE parking_app');
-        const booking = await reserve('NEW123');
+        const booking = await reserve('NEW123', true);
         await client.query('RESET ROLE');
         expect((await client.query('SELECT property_id,status FROM permits WHERE id=$1', [booking.permit_id])).rows)
           .toEqual([{ property_id: 1, status: 'pending' }]);

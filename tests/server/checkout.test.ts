@@ -1,3 +1,4 @@
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { getStripe } from "../../lib/server/stripe";
@@ -935,6 +936,8 @@ it("a property without a key gets a plain refusal and no incident", async () => 
     await expect(startCheckout(registration)).rejects.toMatchObject({ code: "payments_not_configured", message: "This lot is not taking payments yet." });
     const { rows: [property] } = await db.pool.query("SELECT slug FROM properties WHERE id=1");
     const form = new FormData();
+    form.set("accepted", "true");
+    form.set("termsVersion", TERMS_VERSION);
     for (const [name, value] of Object.entries(registration)) form.set(name, String(value));
     const quoted = await registerAction(property.slug, { ok: true }, form);
     const updated = quoted.updatedQuote!;

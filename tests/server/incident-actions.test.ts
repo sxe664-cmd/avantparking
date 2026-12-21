@@ -1,3 +1,4 @@
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 ﻿import { beforeEach, afterEach, expect, test, vi } from "vitest";
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -31,7 +32,7 @@ beforeEach(() => {
   vi.mocked(checkout.getPermitByToken).mockResolvedValue({ endsAt: "2027-01-01T00:00:00Z" } as GuestPermit);
 });
 afterEach(async () => { await flushIncidents(); });
-function form() { const f = new FormData(); for (const [k,v] of Object.entries({plate:"ABC123",make:"Toyota",email:"guest@example.test",mode:"hourly",quantity:"60",login:"smtp-login",address:"sender@example.test",senderName:"Hotel",smtpKey:"test-key"})) f.set(k,v); return f; }
+function form() { const f = new FormData(); for (const [k,v] of Object.entries({accepted:"true",termsVersion:TERMS_VERSION,plate:"ABC123",make:"Toyota",email:"guest@example.test",mode:"hourly",quantity:"60",login:"smtp-login",address:"sender@example.test",senderName:"Hotel",smtpKey:"test-key"})) f.set(k,v); return f; }
 test.each(["register", "extend", "resume", "release"])("unexpected %s failure reports through the real action", async action => {
   vi.mocked(checkout.resumeCheckout).mockRejectedValue(new Error());
   vi.mocked(checkout.releaseHold).mockRejectedValue(new Error());
