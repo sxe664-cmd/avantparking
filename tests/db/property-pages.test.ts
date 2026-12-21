@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { RESERVED_SLUGS } from '../../lib/property-slug';
 import { query } from '../../lib/db';
 import { listLiveProperties, propertyBrand, propertyLogo, withPropertySlug } from '../../lib/server/property-scope';
+import { listSetupProperties, setupProperty } from '../../lib/server/auth';
 import { runMigration } from '../../scripts/setup-supabase';
 import { seedOtherProperties, startDatabase } from './harness';
 
@@ -31,6 +32,13 @@ test('the root lists only properties with a saved lot, with their logo flag', as
   expect(live.some(property => property.slug === 'not-set-up')).toBe(false);
   expect(live.filter(property => property.hasLogo).map(property => property.slug)).toEqual(
     (await db.ownerPool.query('SELECT slug FROM properties WHERE id=101')).rows.map(row => row.slug));
+});
+
+test('the property picker and setup header read each property\'s logo flag', async () => {
+  const flags = Object.fromEntries((await listSetupProperties()).map(property => [property.id, property.hasLogo]));
+  expect(flags[101]).toBe(true);
+  expect(flags[102]).toBe(false);
+  expect((await setupProperty(101))?.hasLogo).toBe(true);
 });
 
 test('SQL and TypeScript reserve exactly the same addresses', async () => {
