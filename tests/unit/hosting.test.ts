@@ -22,6 +22,14 @@ describe('shared hosting validation', () => {
     expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site })).toEqual([]);
   });
 
+  it.each(['https://parking.example.com\\x\\..', 'https://parking.example.com\\', 'https://parking.example.com/x/..', 'https://parking.example.com%2f', 'https://parking.example.com:443/x', 'https://user@parking.example.com', 'https://parking.example.com\t'])('refuses %j, which only looks like a bare origin', site => {
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site }, { siteRequired: true }).join(' ')).toContain('NEXT_PUBLIC_SITE_URL');
+  });
+
+  it.each(['https://parking.example.com', 'https://parking.example.com/', 'https://parking.example.com:8443', 'https://Parking.Example.COM'])('accepts the bare origin %s', site => {
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site }, { siteRequired: true })).toEqual([]);
+  });
+
   it('accepts an uppercase public hostname as a bare origin', () => {
     expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: 'https://Parking.Example.COM' }, { siteRequired: true })).toEqual([]);
   });

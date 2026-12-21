@@ -35,8 +35,8 @@ export function localAddress(hostname: string) {
 export function origin(value: string) {
   if (!URL.canParse(value) || /[?#]/.test(value)) return undefined;
   const url = new URL(value);
-  // The raw text must be only a scheme and host (and port): no path, even one that normalizes away like /x/..
-  if (/^https?:\/\/[^/?#@]+\/?$/i.test(value) && !url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
+  // The raw text must be only a scheme, host and port, from host characters alone: a path such as /x/.. or \x\.. normalizes away.
+  if (/^https?:\/\/[a-z0-9.\-]+(:\d+)?\/?$|^https?:\/\/\[[0-9a-f:.]+\](:\d+)?\/?$/i.test(value) && !url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
 }
 
 function postgresUrl(value: string) {
