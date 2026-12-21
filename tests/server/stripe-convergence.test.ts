@@ -267,11 +267,14 @@ test("same-account key rotation keeps payments open with readiness and account e
   expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
   expect(await webhook()).toEqual(endpoint);
   await expect(startCheckout({plate:"ROTATE1",make:"Ford",email:"rotate@example.com",mode:"hourly",quantity:60})).resolves.toMatchObject({url:"https://checkout.example/session"});
+  const restricted=()=>Response.json({id:accountId,charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}});
+  // The background check started before the save's own Stripe check: its late answer lands while the save is still running.
+  jobResponse.resolve(restricted());
+  await job;
+  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
   finishRegistration.resolve();
   await expect(rotation).resolves.toMatchObject({chargesEnabled:true});
-  const restricted=()=>Response.json({id:accountId,charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}});
-  jobResponse.resolve(restricted()); eventResponse.resolve(restricted());
-  await job; expect((await update).status).toBe(200);
+  eventResponse.resolve(restricted()); expect((await update).status).toBe(200);
   expect(await getStripeAccount()).toMatchObject({chargesEnabled:true,detailsReason:null});
   expect(await webhook()).toEqual(endpoint);
   expect(creates).toBe(1);
@@ -283,4 +286,16 @@ test("same-account key rotation keeps payments open with readiness and account e
   eventResponse.resolve(Response.json({id:accountId,charges_enabled:true}));
   await Promise.allSettled([job,update,rotation]);
  }
+});
+
+test("moving the same Stripe account from a test key to a live key replaces its webhook",async()=>{
+ // Live keys are never sent to a test server address; fetch is already faked for every request here.
+ vi.stubEnv("STRIPE_API_BASE","");
+ await saveStripeAccount({secretKey:"sk_test_golive"},"00000000-0000-0000-0000-000000000001");
+ expect(creates).toBe(1);
+ await saveStripeAccount({secretKey:"sk_live_golive"},"00000000-0000-0000-0000-000000000001");
+ // Test and live mode keep separate webhooks: the live key registers its own and the test-mode one is deleted with the test key.
+ expect(creates).toBe(2);
+ expect(calls.find(c=>c.method==="DELETE")?.authorization).toBe("Bearer sk_test_golive");
+ expect(await getStripeAccount()).toMatchObject({livemode:true});
 });
