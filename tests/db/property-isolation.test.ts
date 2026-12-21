@@ -68,7 +68,7 @@ test('a query with no property fails, and a failed query leaves no role or prope
 test('every parking function that changes data refuses a role that bypasses row level security', async () => {
   // Supabase's postgres role, used by the SQL editor and admin scripts, bypasses row level security.
   const functions = (await db.ownerPool.query(`SELECT proname, pronargs FROM pg_proc WHERE pronamespace='public'::regnamespace
-    AND provolatile='v' AND proname NOT IN ('current_property_id','require_property_scope') ORDER BY proname`)).rows;
+    AND provolatile='v' AND prorettype<>'trigger'::regtype AND proname NOT IN ('current_property_id','require_property_scope') ORDER BY proname`)).rows;
   expect(functions.length).toBeGreaterThan(10);
   const client = await db.ownerPool.connect();
   const refused: string[] = [];

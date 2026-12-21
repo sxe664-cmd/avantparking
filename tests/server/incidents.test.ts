@@ -101,3 +101,10 @@ function failedWebhookRequest() {
     "stripe-signature": new Stripe("sk_test_signer").webhooks.generateTestHeaderString({payload,secret:"synthetic-hook"}),
   }});
 }
+
+
+test("Stripe account job failures keep their job label", async () => {
+ reportIncident({kind:"scheduled_job_failed",job:"stripe_account",error:new Error("failed")});
+ await flushIncidents();
+ expect(JSON.stringify([slack.messages,log.mock.calls])).toContain('stripe_account');
+});

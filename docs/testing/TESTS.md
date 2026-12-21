@@ -101,3 +101,5 @@ Mutation checks used `npx vitest run --configLoader runner` with the three files
 All five selected tests failed with their safeguards removed. The safeguards were restored before the final targeted run.
 
 Guest refusal is also checked by tests/server/stripe.test.ts, 'guests cannot start checkout after webhook registration fails'. The saved paused account returns payments_not_configured before creating a payment.
+
+- `tests/server/stripe-convergence.test.ts` covers account ownership, checkout and refund switch guards, key rotation, stale events, and five-minute endpoint repair. `tests/server/stripe-cron-label.test.ts` and `tests/server/incidents.test.ts` cover Stripe cron failure labels.

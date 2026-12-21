@@ -293,3 +293,5 @@ Expected guest refusals and repeated account restriction events do not alert.
 Setup seeds property 1 from `STRIPE_SECRET_KEY` only when no key is saved. The same key is a no-op.
 A different environment key stops setup and directs staff to Settings. Going live requires saving
 the live key in Settings and waiting for payments to be enabled.
+
+Stripe account IDs are unique across properties. A different account cannot replace one with an open checkout or unfinished refund. Same-account key rotation is allowed. Account events retrieve current readiness. The minute job retrieves readiness and the saved webhook every five minutes while paused, or six hours while enabled. Deleted or disabled endpoints are replaced. Stripe job failures use `stripe_account`.

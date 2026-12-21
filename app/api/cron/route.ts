@@ -19,7 +19,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const jobs = ["checkout", "refund", "notification", "recent_refund"] as const;
+  const jobs = ["checkout", "refund", "notification", "recent_refund", "stripe_account"] as const;
   let failures = 0;
   let propertyIds: number[];
   try { propertyIds = await listPropertyIds(); } catch (error) {

@@ -28,7 +28,7 @@ afterAll(async () => { await db?.stop(); vi.unstubAllEnvs(); });
 beforeEach(async () => {
   vi.stubEnv("STRIPE_API_BASE", "http://127.0.0.1:4321/v1");
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
-  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "we_test", charges_enabled: true, secret: "whsec_registered_test", deleted: true })));
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (_url, init) => Response.json({ id: new Headers(init?.headers).get("authorization")?.includes("target") || new Headers(init?.headers).get("authorization")?.match(/second|property_two/) ? "acct_second" : "we_test", charges_enabled: true, secret: "whsec_registered_test", deleted: true })));
   await db.ownerPool.query("DELETE FROM stripe_accounts; DELETE FROM audit_events WHERE action='stripe_account_saved'");
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -39,7 +39,7 @@ test("properties send their own key, rotate cached clients and keep status free 
   const fake = createServer((request, response) => {
     requests.push({ authorization: request.headers.authorization, url: request.url });
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(request.url?.includes("webhook_endpoints") ? { id: "we_test", charges_enabled: true, secret: "whsec_registered_test", deleted: true } : { id: "cs_example", charges_enabled: true }));
+    response.end(JSON.stringify(request.url === "/v1/account" ? {id: request.headers.authorization?.match(/second|property_two/) ? "acct_second" : "acct_first", charges_enabled:true} : request.url?.includes("webhook_endpoints") ? { id: "we_test", charges_enabled: true, secret: "whsec_registered_test", deleted: true } : { id: "cs_example", charges_enabled: true }));
   });
   fake.listen(0, "127.0.0.1");
   await once(fake, "listening");

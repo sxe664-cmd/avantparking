@@ -10,6 +10,8 @@ vi.mock("../../lib/server/checkout", () => ({ settleCheckoutSession: vi.fn() }))
 let db: Awaited<ReturnType<typeof startDatabase>>;
 let calls: {url: string; method: string; body: URLSearchParams; key: string | null}[];
 let enabled = true;
+let accountId = "acct_convergence";
+let endpointDisabled = false;
 let replayDeleted = false;
 let creates = 0;
 let webhookFails = false;
@@ -26,17 +28,17 @@ afterAll(async () => { await db.stop(); vi.unstubAllEnvs(); vi.unstubAllGlobals(
 beforeEach(async () => {
  await db.ownerPool.query("DELETE FROM stripe_accounts");
  webhookFails=false; vi.mocked(getMailAccount).mockResolvedValue(null); vi.mocked(sendAccountEmail).mockClear();
- calls=[]; enabled=true; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
+ calls=[]; enabled=true; accountId="acct_convergence"; endpointDisabled=false; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
   const request={url:String(url),method:init?.method ?? "GET",body:new URLSearchParams(String(init?.body ?? "")),key:new Headers(init?.headers).get("idempotency-key")}; calls.push(request);
-  if (request.url.endsWith("/account")) return Response.json({id:"acct_convergence",charges_enabled:enabled,requirements:{disabled_reason:enabled ? null : "requirements.past_due"}});
+  if (request.url.endsWith("/account")) return Response.json({id:accountId,charges_enabled:enabled,requirements:{disabled_reason:enabled ? null : "requirements.past_due"}});
   if (request.method === "POST" && request.url.endsWith("/webhook_endpoints")) {
    if (webhookFails) return Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503});
    creates++; return Response.json({id:replayDeleted && creates===1 ? "we_deleted" : "we_current",secret:"whsec_convergence"});
   }
   if (request.url.endsWith("/we_deleted")) return Response.json({error:{type:"invalid_request_error",code:"resource_missing",message:"No endpoint"}},{status:404});
-  return Response.json({id:"we_current",url:"https://parking.example/api/stripe/webhook/sense28",enabled_events:["account.updated"]});
+  return Response.json({id:"we_current",status:endpointDisabled ? "disabled" : "enabled",url:"https://parking.example/api/stripe/webhook/sense28",enabled_events:["account.updated"]});
  }));
 });
 const save=()=>saveStripeAccount({secretKey:"sk_test_convergence"},"00000000-0000-0000-0000-000000000001");
@@ -51,6 +53,7 @@ test("foreign property checkouts acknowledge without effects",async()=>{
 test("account updates persist readiness and report only the restriction transition",async()=>{
  await save();
  expect(calls.find(c=>c.method==="POST" && c.url.endsWith("/webhook_endpoints"))!.body.toString()).toContain("account.updated");
+ enabled=false;
  const account={id:"acct_convergence",charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}};
  expect((await event("account.updated",account)).status).toBe(200);
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:false,detailsReason:"requirements.past_due"});
@@ -102,4 +105,54 @@ test("changed keys notify every property staff member and email failure cannot b
  vi.mocked(sendAccountEmail).mockClear(); await save(); expect(sendAccountEmail).not.toHaveBeenCalled();
  await saveStripeAccount({secretKey:"sk_test_changed"},"00000000-0000-0000-0000-000000000001");
  expect(sendAccountEmail).toHaveBeenCalledTimes(2);
+});
+
+
+test("an older restricted account event cannot close a working lot",async()=>{
+ await save();
+ await event("account.updated",{id:"acct_convergence",charges_enabled:false});
+ expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
+ expect(reportIncident).not.toHaveBeenCalled();
+});
+
+test("a Stripe account cannot be connected to two properties, even with direct SQL",async()=>{
+ await db.ownerPool.query("INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id) VALUES(101,'unused',false,'acct_foreign')");
+ accountId="acct_foreign";
+ await expect(save()).rejects.toMatchObject({code:"invalid_input",message:"This Stripe account is already connected to Other 101. Each property needs its own Stripe account."});
+ expect(await getStripeAccount()).toBeNull();
+ expect(reportIncident).not.toHaveBeenCalled();
+ await expect(db.ownerPool.query("INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id) VALUES(1,'unused',false,'acct_foreign')")).rejects.toMatchObject({code:"23505"});
+});
+
+test("an open guest checkout blocks an account switch but permits key rotation",async()=>{
+ await save();
+ await query("SELECT * FROM reserve_permit('101','SWITCH1','Ford','Blue','switch@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes')");
+ accountId="acct_new";
+ await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"A guest payment or refund is still in progress. Try again in a few minutes."});
+ expect(await getStripeAccount()).toMatchObject({stripeAccountId:"acct_convergence"});
+ accountId="acct_convergence";
+ await expect(saveStripeAccount({secretKey:"sk_test_rotated"},"00000000-0000-0000-0000-000000000001")).resolves.toMatchObject({chargesEnabled:true});
+ await query("UPDATE orders SET status='void',stripe_session_closed_at=now() WHERE status='pending'");
+});
+
+test("a paused lot rechecks readiness and repairs a disabled endpoint after five minutes",async()=>{
+ enabled=false; await save();
+ await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '5 minutes 1 second'");
+ enabled=true; endpointDisabled=true; calls=[];
+ await runStripeAccountJob(Infinity);
+ expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
+ expect(calls.some(c=>c.method==='POST' && c.url.endsWith('/webhook_endpoints'))).toBe(true);
+});
+
+
+test("a pending refund blocks an account switch until it finishes",async()=>{
+ await save();
+ await query("INSERT INTO staff(user_id,email) VALUES('00000000-0000-0000-0000-000000000001','refund@example.com') ON CONFLICT DO NOTHING");
+ const [permit]=await query<{id:string}>("SELECT create_staff_permit('101','REFUND1','Ford','Blue','refund@example.com','hourly','manual',60,300,now(),now()+interval '1 hour',300,'00000000-0000-0000-0000-000000000001') AS id");
+ await query("UPDATE orders SET method='stripe',stripe_payment_intent_id='pi_pending' WHERE permit_id=$1",[permit.id]);
+ const [refund]=await query<{id:string}>("SELECT request_refund(id,100,'Test','00000000-0000-0000-0000-000000000001') AS id FROM orders WHERE permit_id=$1",[permit.id]);
+ accountId="acct_new";
+ await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"A guest payment or refund is still in progress. Try again in a few minutes."});
+ await query("SELECT finish_refund($1,'succeeded','re_finished')",[refund.id]);
+ await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).resolves.toMatchObject({stripeAccountId:"acct_new"});
 });

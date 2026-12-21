@@ -23,7 +23,7 @@ export type Kind = "stripe_account_restricted" | "guest_checkout_failed" | "paym
   | "settings_save_failed" | "database_connection_failed" | "checkout_expiry_failed"
   | "checkout_missing" | "mail_delivery_failed" | "notification_job_failed"
   | "notification_gave_up" | "mail_account_unreadable" | "unexpected_request_error";
-export type Job = "checkout" | "refund" | "notification" | "recent_refund";
+export type Job = "checkout" | "refund" | "notification" | "recent_refund" | "stripe_account";
 
 type Context = { error?: unknown; job?: Job; orderId?: string; refundId?: string; permitId?: string;
   stripeSessionId?: string; stripeRefundId?: string; paymentIntentId?: string; notificationId?: string };
@@ -44,7 +44,7 @@ export const APP_ERROR_CODES = new Set(["checkout_pending", "checkout_replaced",
   "mail_not_configured", "mail_password_required", "mail_send_failed", "not_extendable", "not_found", "payment_unavailable",
   "payment_unpaid", "property_not_found", "refund_failed", "refund_pending"]);
 const SMTP_COMMANDS =new Set(["CONN", "EHLO", "HELO", "AUTH PLAIN", "AUTH LOGIN", "MAIL FROM", "RCPT TO", "DATA", "API"]);
-const JOBS = new Set<string>(["checkout", "refund", "notification", "recent_refund"]);
+const JOBS = new Set<string>(["checkout", "refund", "notification", "recent_refund", "stripe_account"]);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const STRIPE_ID = /^(cs_(test_|live_)?|pi_|re_)[A-Za-z0-9]{20,}$/;
 

@@ -1,5 +1,6 @@
 import { refreshStripeReadiness } from "@/lib/server/stripe-account";
 import Stripe from "stripe";
+import { getStripe } from "@/lib/server/stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
 import { reconcileStripeRefund } from "@/lib/server/refunds";
@@ -21,7 +22,7 @@ export async function receiveWebhook(request: Request, secret: string): Promise<
       }
     }
     if (event.type === "account.updated") {
-      await refreshStripeReadiness(event.data.object);
+      await refreshStripeReadiness(await (await getStripe()).accounts.retrieve(null));
     } else if (event.type === "checkout.session.completed") {
       const session = event.data.object;
       if (session.metadata?.order_id) {
