@@ -159,7 +159,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
   the return page, which first verifies the permit token and checks that the stored session
   belongs to one of the permit’s orders.
 - If a replaced guest checkout cannot expire because it completed and was paid, release the new hold before settling the paid checkout. Extension retries recheck replaced sessions that are still recorded as unclosed. Refuse the new checkout with `already_has_parking` for initial bookings or `already_extended` for extensions only when the old permit is active and unexpired. Otherwise return `checkout_replaced` and reconcile any refund.
-- Webhook `/api/stripe/webhook`: verifies signature on the raw body. Handles
+- Webhook `/api/stripe/webhook/<slug>` verifies the property signature on the raw body. The legacy `/api/stripe/webhook` is for property 1. Handles
   `checkout.session.completed` (settle), `checkout.session.expired` (void), and `refund.created`, `refund.updated`,
   `refund.failed`, and `charge.refund.updated` (reconcile staff, automatic, or Stripe Dashboard refunds).
   Checkout events without metadata.order_id are ignored with 200. Non-2xx on processing errors for our sessions.
@@ -252,3 +252,44 @@ neutral borders, near-black primary button, restrained status colors, minimal sh
 No gradients, glass, hero sections, decoration, nested cards, or dashboard sidebar. Compact top
 navigation for staff. Touch targets at least 44px on guest screens. Capacity visuals describe
 authorized permits, never physical occupancy.
+
+
+## Property Stripe accounts
+
+`stripe_accounts` has one row per `property_id`, with property-scoped row level security.
+Columns are `property_id`, `secret_key_ciphertext`, `livemode`, `stripe_account_id`,
+`charges_enabled`, `details_reason`, `webhook_endpoint_id`, `webhook_secret_ciphertext`,
+`webhook_url`, `readiness_checked_at`, `updated_at` and `updated_by`.
+Encryption uses AES-256-GCM and a key derived from `MAIL_SECRET_KEY`. Secret keys bind to
+`stripe:{property_id}:secret-key`; webhook secrets bind to `stripe:{property_id}:webhook-secret`.
+Staff status responses exclude ciphertexts and plaintext secrets.
+
+Settings has a Payments section for saving test or live secret and restricted keys. It shows
+the saved mode and whether guests can pay. Before replacement, it warns that earlier payments
+through a different account must be refunded in that account's Stripe dashboard.
+Each changed key emails every staff member of that property through its saved Brevo account.
+The email identifies who changed it, the mode and the refund warning.
+No Brevo account means no email. Delivery failure does not block saving.
+
+A save pauses payments with `charges_enabled=false` and `details_reason='Webhook not registered yet'`
+until webhook registration succeeds. Registration failure leaves that paused status visible in Settings.
+The minute job retries missing webhooks and changed website addresses, then checks readiness.
+It also checks Stripe readiness every six hours. Account update events refresh readiness.
+Readiness cannot enable charges without a saved webhook endpoint and signing secret.
+Guest checkout and extension refuse payments while charges are disabled.
+
+Each property's webhook is `/api/stripe/webhook/<slug>`. It uses that property's saved signing
+secret for account updates, checkout completion and expiry, and refund events.
+The legacy `/api/stripe/webhook` route belongs only to property 1 and uses `STRIPE_WEBHOOK_SECRET`.
+Keep it while older Stripe endpoints deliver there. Delete the legacy endpoint in Stripe once
+the property's slug endpoint receives events, then remove the legacy route and secret configuration.
+
+Stripe failures enter the incident reporter for Slack delivery. Unexpected checkout failures,
+settlement failures, webhook processing failures, settings saves and webhook registration failures,
+failed scheduled jobs, missing checkout sessions and checkout expiry failures are reported.
+An account changing from charges enabled to restricted is reported once per transition.
+Expected guest refusals and repeated account restriction events do not alert.
+
+Setup seeds property 1 from `STRIPE_SECRET_KEY` only when no key is saved. The same key is a no-op.
+A different environment key stops setup and directs staff to Settings. Going live requires saving
+the live key in Settings and waiting for payments to be enabled.

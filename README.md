@@ -220,7 +220,7 @@ Then:
 
 1. Test permits stay in the database. Active test permits use spaces, and test payments count as revenue. For a clean start, create a new Supabase project and configure the staff sign-up hook as above. Put the new project's values in `.env.local` and rerun setup. Set the Supabase Site URL, parking settings and Brevo credentials again as in step 4. Pause or delete the old project. If you keep the same project, cancel every test permit and finish every test refund **before** switching keys.
 2. Activate your Stripe account.
-3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
+3. Open staff **Settings > Payments**, paste your live key (`sk_live_...` or `rk_live_...`), and save. Wait for **Can take payments**. Settings registers the live webhook. Do not replace `STRIPE_SECRET_KEY` to switch accounts. Setup refuses a different key when property 1 already has one.
 4. Make one small real purchase and refund it from the staff dashboard.
 
 ## Deploy an update

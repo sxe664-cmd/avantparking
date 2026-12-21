@@ -86,7 +86,7 @@ test("setup copies the environment key once without overwriting it", async () =>
   expect(first).toHaveLength(1);
   expect(first[0]).toMatchObject({charges_enabled:true, details_reason:null, stripe_account_id:"we_test"});
   const retry = await db.ownerPool.connect();
-  try { await seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" }); } finally { retry.release(); }
+  try { await seedStripeAccount(retry, env); await expect(seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" })).rejects.toThrow("Property 1 already has a Stripe key. To change it, paste the new key in Settings."); } finally { retry.release(); }
   expect((await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows).toEqual(first);
   const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example", charges_enabled: true, secret: "whsec_registered_test" }));
   vi.stubGlobal("fetch", fetchStripe);
@@ -260,7 +260,7 @@ test("retry after endpoint persistence failure reuses the Stripe endpoint", asyn
     return Response.json({id:endpoints.get(key),secret:"whsec_retry"});
   }));
   await db.ownerPool.query("CREATE FUNCTION fail_webhook_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.webhook_endpoint_id IS NOT NULL THEN RAISE EXCEPTION 'simulated crash'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_webhook_save BEFORE UPDATE ON stripe_accounts FOR EACH ROW EXECUTE FUNCTION fail_webhook_save()");
-  try { await expect(saveStripeAccount({secretKey:"sk_test_retry"},staffId)).rejects.toThrow("simulated crash"); }
+  try { expect(await saveStripeAccount({secretKey:"sk_test_retry"},staffId)).toMatchObject({chargesEnabled:false,detailsReason:"Webhook not registered yet"}); }
   finally { await db.ownerPool.query("DROP TRIGGER fail_webhook_save ON stripe_accounts; DROP FUNCTION fail_webhook_save()"); }
   await saveStripeAccount({secretKey:"sk_test_retry"},staffId);
   expect(endpoints.size).toBe(1);
@@ -314,4 +314,23 @@ test("concurrent saves of the same key keep their shared idempotent endpoint", a
   await first;
   expect(await readStripeWebhookSecret()).toBe("whsec_shared");
   expect(deleted).toEqual([]);
+});
+
+
+test("Settings warns about earlier account refunds before saving and explains webhook repair", () => {
+  const html = renderToStaticMarkup(createElement(PaymentsForm, { account: {propertyId:1,livemode:false,stripeAccountId:"acct_old",chargesEnabled:false,detailsReason:"Webhook not registered yet",updatedAt:"2026-01-01"} }));
+  expect(html).toContain("refunds of earlier payments");
+  expect(html).toContain("earlier account&#x27;s Stripe dashboard");
+  expect(html).toContain("Payments are paused");
+  expect(html).toContain("retry automatically within a minute");
+});
+
+
+test("guests cannot start checkout after webhook registration fails", async () => {
+  const { startCheckout } = await import("../../lib/server/checkout");
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async url => String(url).endsWith("/account")
+    ? Response.json({id:"acct_paused",charges_enabled:true})
+    : Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503})));
+  await saveStripeAccount({secretKey:"sk_test_paused"},staffId);
+  await expect(startCheckout({plate:"TEST1",make:"Toyota",email:"guest@example.com",mode:"hourly",quantity:60})).rejects.toMatchObject({code:"payments_not_configured"});
 });

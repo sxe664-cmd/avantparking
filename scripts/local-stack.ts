@@ -216,6 +216,8 @@ export function createFakeStripeServer(
       if (req.method === 'POST' && key && idempotency.has(key)) return json(res, idempotency.get(key));
       const save = (value: unknown) => { if (key) idempotency.set(key, value); json(res, value); };
       if (path === '/v1/checkout/sessions' && req.method === 'POST') {
+        if (account === fakeStripe.restrictedKey) return json(res, { error: { type: 'invalid_request_error',
+          message: 'Your account cannot currently make live charges.', code: 'account_invalid' } }, 400);
         const form = new URLSearchParams(await body(req));
         const id = `cs_test_${randomUUID()}`;
         const orderId = form.get('metadata[order_id]');

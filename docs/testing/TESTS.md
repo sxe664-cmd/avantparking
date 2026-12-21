@@ -85,3 +85,19 @@ Property separation (merge 2): `tests/db/property-scoping.test.ts` checks the st
 
 - `tests/server/cron-properties.test.ts`: with property 1's settings row locked, so its scheduled jobs are stuck, property 101's due notification is still tried within 3 seconds. The cron runs up to three properties at a time; the earlier one-at-a-time loop fails this test.
 - `npm run e2e:standalone` builds the production server (`output: "standalone"`) and runs the full browser suite against it. The `container` job in `.github/workflows/check.yml` builds the Docker image and runs the browser suite against the container. `/api/health` answers 200 without touching the database, for the host's health check.
+
+
+## Stripe key replacement
+
+| Behavior | Test | Mutation evidence |
+| --- | --- | --- |
+| Webhook failure saves a paused account; the minute job repairs it | `tests/server/stripe-convergence.test.ts`, `webhook failure pauses payments until the minute job repairs the connection` | Restoring provider readiness before registration failed the test with enabled payments instead of paused. Restored. |
+| Setup refuses a different saved key and keeps the same key unchanged | `tests/server/stripe.test.ts`, `setup copies the environment key once without overwriting it` | Removing the key comparison made the refusal assertion fail. Restored. |
+| Changed keys notify each property staff member; failed sends do not block saving; unchanged keys do not resend | `tests/server/stripe-convergence.test.ts`, `changed keys notify every property staff member and email failure cannot block saving` | Disabling notification sends produced no recipients and failed. Restored. |
+| Staff see the earlier-account refund warning before save and an explanation of webhook repair | `tests/server/stripe.test.ts`, `Settings warns about earlier account refunds before saving and explains webhook repair` | Removing the visible refund note failed the rendered-text assertion. Restored. |
+| Restricted fake accounts cannot create checkout sessions | `tests/server/stripe-restricted-fake.test.ts`, `fake restricted account cannot create checkout sessions` | Removing the restriction returned 200 instead of 400 and failed. Restored. |
+
+Mutation checks used `npx vitest run --configLoader runner` with the three files above and a test-name filter.
+All five selected tests failed with their safeguards removed. The safeguards were restored before the final targeted run.
+
+Guest refusal is also checked by tests/server/stripe.test.ts, 'guests cannot start checkout after webhook registration fails'. The saved paused account returns payments_not_configured before creating a payment.
