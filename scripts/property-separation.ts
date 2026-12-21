@@ -73,14 +73,14 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
         AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id' AND a.attnum=ANY(c.conkey))
       ORDER BY 1`)) problems.push(`link ${link.conname} does not include property_id`);
 
-  for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace AND prosecdef ORDER BY 1`)) {
+  for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace AND prosecdef AND NOT ${extensionMember('pg_proc', 'pg_proc.oid')} ORDER BY 1`)) {
     problems.push(`${fn.proname} runs with its owner's rights`);
   }
-  for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace AND prosrc ~* '\\mid\\s*=\\s*1\\M' ORDER BY 1`)) {
+  for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace AND prosrc ~* '\\mid\\s*=\\s*1\\M' AND NOT ${extensionMember('pg_proc', 'pg_proc.oid')} ORDER BY 1`)) {
     problems.push(`${fn.proname} reads a fixed row by id 1`);
   }
   for (const fn of await rows(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
-      AND NOT has_function_privilege('${APP_ROLE}', oid, 'EXECUTE') ORDER BY 1`)) {
+      AND NOT has_function_privilege('${APP_ROLE}', oid, 'EXECUTE') AND NOT ${extensionMember('pg_proc', 'pg_proc.oid')} ORDER BY 1`)) {
     problems.push(`${APP_ROLE} cannot run ${fn.proname}`);
   }
   const scope = await rows(`SELECT trim(regexp_replace(prosrc, '\\s+', ' ', 'g')) AS source, provolatile

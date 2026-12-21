@@ -124,7 +124,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(() => {
-    console.error('Rehearsal failed before it could finish. Check database access. No credentials logged; nothing was changed.');
+    console.error('Rehearsal failed before it could finish. Check database access. No credentials logged; every change was rolled back, though property ID numbers may have advanced.');
     process.exitCode = 1;
   });
 }
