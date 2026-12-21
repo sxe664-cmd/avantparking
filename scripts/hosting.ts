@@ -64,7 +64,8 @@ export function serviceOrigin(service: ContainerService | undefined): string | u
  * Input that holds secrets goes through a file argument the caller writes, never the command line.
  */
 export const runAws: Aws = args => new Promise((resolve, reject) => {
-  const child = spawn('aws', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+  // Callers parse JSON, so a profile or AWS_DEFAULT_OUTPUT set to text or yaml must not change the format.
+  const child = spawn('aws', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false, env: { ...process.env, AWS_DEFAULT_OUTPUT: 'json' } });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
