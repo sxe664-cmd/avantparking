@@ -37,6 +37,9 @@ test('logo files use magic bytes rather than extensions and enforce the size lim
       writeFileSync(file, bytes);
       expect(parse().logo).toEqual({ bytes, type });
     }
+    // RIFF and WEBP with the high bit set on every byte: a text decode would read them as RIFF/WEBP.
+    writeFileSync(file, Buffer.from('d2c9c6c631323334d7c5c2d0', 'hex'));
+    expect(parse).toThrow('PNG, JPEG or WebP');
     writeFileSync(file, '<svg/>');
     expect(parse).toThrow('PNG, JPEG or WebP');
     writeFileSync(file, Buffer.from([137,80,78]));

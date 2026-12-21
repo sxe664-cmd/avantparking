@@ -17,6 +17,7 @@ import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 type Reservation = { orderId: string; replacedSessionIds: string[] };
 // The only list of failure wording guests see. A code missing here shows a generic message.
 export const expectedReservationErrors: Record<string, string> = {
+  property_not_found: "This parking page doesn’t exist. Scan the parking sign at your lot, or ask the front desk.",
   already_extended: "Your previous payment already added time. Refresh your permit to see the new end time before paying again.",
   checkout_replaced: "This checkout is no longer available. Please try again.",
   checkout_pending: "Checkout is still opening. Try again in a moment.",

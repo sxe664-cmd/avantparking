@@ -194,7 +194,9 @@ Missing configuration must produce a clear error, never a fake success.
 `/<slug>` guest registration for one property; its sign's QR code encodes `NEXT_PUBLIC_SITE_URL + "/<slug>"`.
 `/<slug>/terms`, `/<slug>/privacy` and `/<slug>/refunds` name that property as the operator. `/<slug>/logo` serves its logo.
 `/`, `/terms`, `/privacy` and `/refunds` redirect to the only property when there is one, otherwise ask the guest to scan the sign.
-The registration action takes the slug bound by the page and resolves it again on the server.
+The guest picks the property by its address. The registration action takes the slug bound by the page and resolves it
+again on the server; a guest who sends another slug gets exactly what visiting that address gives, because the quote,
+lot and payment all run in that property's scope. A wrong or reserved address is an expected refusal, not an alert.
 `/p/[token]` permit status and extension; the token finds the property, and its links go back to `/<slug>`. `/api/stripe/webhook`, `/api/cron`.
 `/staff/login`, `/staff/signup`, `/staff/confirm?token_hash=…`, and `/staff/set-password?token_hash=…` are public. The dashboard at `/staff`,
 `/staff/settings`, and `/staff/signage` (print) require staff access.
