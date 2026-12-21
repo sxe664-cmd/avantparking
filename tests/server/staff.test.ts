@@ -12,6 +12,8 @@ beforeAll(async () => { database = await startDatabase(); },120000);
 afterAll(async () => { if (database) await database.stop(); },30000);
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
+  vi.stubEnv('NEXT_PUBLIC_SITE_URL','https://parking.example');
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({id:'we_staff',secret:'whsec_staff',deleted:true}))); 
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await seedOtherProperties(database.ownerPool);
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
@@ -179,3 +181,4 @@ test('refund bound prevents overspending and vehicle correction has before/after
   await cancelPermit(p.id,'Left',staff); await cancelPermit(p.id,'Left',staff);
   expect((await getPermitDetail(p.id))!.audit.filter(a=>a.action==='cancel')).toHaveLength(1);
 });
+

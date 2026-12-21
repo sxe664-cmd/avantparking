@@ -34,6 +34,7 @@ const fake = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk.toString();
   const form = new URLSearchParams(body);
+  if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_invariants", secret: "whsec_invariants" });
   const url = new URL(request.url!, 'http://localhost');
   const write = request.method === 'POST';
   if (fault === 'before') return fail();
@@ -273,3 +274,4 @@ it('judges 240 reproducible messy payment sequences and shrinks each violation c
   console.log('PAYMENT FAILING SEEDS', JSON.stringify(failures.map(f => ({ seed: f.seed, errors: f.errors }))));
   expect(failures.length, `PAYMENT VIOLATIONS (all seeds and actions): ${JSON.stringify(failures)}`).toBe(0);
 }, 240_000);
+

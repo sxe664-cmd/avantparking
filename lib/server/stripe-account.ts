@@ -1,4 +1,6 @@
 import "server-only";
+import { createHash } from "node:crypto";
+import { getStripe } from "./stripe";
 import { accountEncryptionKey, encryptAccountSecret, decryptAccountSecret } from "./account-cipher";
 import { query } from "../db";
 import { AppError } from "./errors";
@@ -29,6 +31,12 @@ export async function saveStripeAccount(input: {
     throw new AppError("configuration_error", "Enter a Stripe secret or restricted key for test or live payments.");
   }
   const [{ propertyId }] = await query<{ propertyId: number }>("SELECT current_property_id() AS property_id");
+  const [previous] = await query<{ webhookEndpointId: string | null; secretKeyCiphertext: string }>(
+    "SELECT webhook_endpoint_id,secret_key_ciphertext FROM stripe_accounts WHERE property_id=current_property_id()",
+  );
+  const oldKey = previous ? decryptAccountSecret(previous.secretKeyCiphertext, `stripe:${propertyId}:secret-key`, encryptionKey()) : null;
+  const replacing = oldKey !== input.secretKey;
+  const oldStripe = replacing && previous?.webhookEndpointId ? await getStripe() : null;
   const ciphertext = encryptAccountSecret(input.secretKey, `stripe:${propertyId}:secret-key`, encryptionKey());
   const [account] = await query<StripeAccountStatus>(`WITH saved AS (
     INSERT INTO stripe_accounts(secret_key_ciphertext, livemode, stripe_account_id, charges_enabled, details_reason, updated_by)
@@ -36,13 +44,16 @@ export async function saveStripeAccount(input: {
     ON CONFLICT (property_id) DO UPDATE SET secret_key_ciphertext=excluded.secret_key_ciphertext,
       livemode=excluded.livemode, stripe_account_id=excluded.stripe_account_id,
       charges_enabled=excluded.charges_enabled, details_reason=excluded.details_reason,
-      webhook_endpoint_id=NULL, webhook_secret_ciphertext=NULL, updated_at=now(), updated_by=excluded.updated_by
+      webhook_endpoint_id=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_endpoint_id END,
+      webhook_secret_ciphertext=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_secret_ciphertext END, updated_at=now(), updated_by=excluded.updated_by
     RETURNING property_id, livemode, stripe_account_id, charges_enabled, details_reason, updated_at
   ), audited AS (
     INSERT INTO audit_events(property_id, permit_id, actor, action)
     SELECT property_id, NULL, $6::text, 'stripe_account_saved' FROM saved
   ) SELECT * FROM saved`, [ciphertext, /^(sk|rk)_live_/.test(input.secretKey), input.stripeAccountId ?? null,
-    input.chargesEnabled ?? false, input.detailsReason ?? null, staffId]);
+    input.chargesEnabled ?? false, input.detailsReason ?? null, staffId, replacing ? null : previous?.secretKeyCiphertext]);
+  await ensureStripeWebhookEndpoint();
+  if (oldStripe && previous?.webhookEndpointId) await oldStripe.webhookEndpoints.del(previous.webhookEndpointId);
   return account;
 }
 
@@ -60,3 +71,36 @@ export async function readStripeCredential(): Promise<{ propertyId: number; key:
     throw new AppError("configuration_error", "The saved payment key could not be read. Save it again in Settings.");
   }
 }
+
+export async function readStripeWebhookSecret(): Promise<string | null> {
+  const [account] = await query<{ propertyId: number; webhookSecretCiphertext: string | null }>(
+    "SELECT property_id, webhook_secret_ciphertext FROM stripe_accounts WHERE property_id=current_property_id()",
+  );
+  return account?.webhookSecretCiphertext
+    ? decryptAccountSecret(account.webhookSecretCiphertext, `stripe:${account.propertyId}:webhook-secret`, encryptionKey()) : null;
+}
+
+export async function ensureStripeWebhookEndpoint(): Promise<void> {
+  const [account] = await query<{ propertyId: number; webhookEndpointId: string | null; webhookSecretCiphertext: string | null; secretKeyCiphertext: string; slug: string }>(
+    "SELECT a.property_id,a.webhook_endpoint_id,a.webhook_secret_ciphertext,a.secret_key_ciphertext,p.slug FROM stripe_accounts a JOIN properties p ON p.id=a.property_id WHERE a.property_id=current_property_id()",
+  );
+  if (!account) throw new AppError("payments_not_configured", "payments_not_configured");
+  if (account.webhookEndpointId && account.webhookSecretCiphertext) return;
+  const site = process.env.NEXT_PUBLIC_SITE_URL;
+  if (!site || !URL.canParse(site) || !["http:", "https:"].includes(new URL(site).protocol)) {
+    throw new AppError("configuration_error", "Set the website address before saving payment settings.");
+  }
+  const stripe = await getStripe();
+  const endpoint = await stripe.webhookEndpoints.create({
+    url: `${new URL(site).origin}/api/stripe/webhook/${account.slug}`,
+    enabled_events: ["checkout.session.completed", "checkout.session.expired", "refund.created", "refund.updated", "refund.failed", "charge.refund.updated"],
+  }, { idempotencyKey: `webhook:${account.propertyId}:${createHash("sha256").update(account.secretKeyCiphertext).digest("hex")}` });
+  if (!endpoint.secret) throw new AppError("configuration_error", "Stripe did not return a webhook signing secret.");
+  await query("UPDATE stripe_accounts SET webhook_endpoint_id=$1,webhook_secret_ciphertext=$2 WHERE property_id=current_property_id()", [
+    endpoint.id, encryptAccountSecret(endpoint.secret, `stripe:${account.propertyId}:webhook-secret`, encryptionKey()),
+  ]);
+}
+
+
+
+

@@ -72,6 +72,8 @@ const fake = createServer(async (request, response) => {
   let body = "";
   for await (const part of request) body += part.toString();
   const form = new URLSearchParams(body);
+  if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_checkout", secret: "whsec_checkout_registered" });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "DELETE") return send(200, { deleted: true });
   if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
     if (declineCreation) return send(400, { error: { type: "invalid_request_error", message: "Synthetic creation failure" } });
     const id = "cs_test_" + String(sessions.size + 1).padStart(24, "0");
@@ -819,4 +821,35 @@ it("Stripe initialization failure on a known checkout still reports a webhook in
     expect(slack.messages).toHaveLength(1);
     expect(slack.messages[0].text).toContain("stripe_webhook_failed");
   } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
+});
+
+
+it("property webhook settles its own paid order and rejects another property's secret and order", async () => {
+  const { POST: propertyWebhook } = await import("@/app/api/stripe/webhook/[property]/route");
+  const { accountEncryptionKey, encryptAccountSecret } = await import("@/lib/server/account-cipher");
+  const secret = "whsec_other_property";
+  await database.withProperty(101, () => saveStripeAccount({ secretKey: "sk_test_second_property" }, staffId));
+  await db.ownerPool.query("UPDATE stripe_accounts SET webhook_secret_ciphertext=$1 WHERE property_id=101", [
+    encryptAccountSecret(secret, "stripe:101:webhook-secret", accountEncryptionKey(process.env.MAIL_SECRET_KEY!)),
+  ]);
+  await db.ownerPool.query("UPDATE settings SET capacity=10 WHERE property_id=101");
+  const { session: first } = await open();
+  const second = await database.withProperty(101, async () => {
+    const result = await startCheckout({ ...registration, plate: "SECOND" });
+    return [...sessions.values()].find(s => s.url === result.url)!;
+  });
+  for (const session of [first, second]) { session.status = "complete"; session.payment_status = "paid"; }
+  const send = (session: SyntheticSession, signingSecret: string, slug = "other-101") => {
+    const payload = JSON.stringify({ type: "checkout.session.completed", data: { object: session } });
+    return propertyWebhook(new Request(`http://localhost/api/stripe/webhook/${slug}`, { method: "POST", body: payload,
+      headers: { "stripe-signature": signer.webhooks.generateTestHeaderString({ payload, secret: signingSecret }) } }),
+    { params: Promise.resolve({ property: slug }) });
+  };
+  expect((await send(second, webhookSecret)).status).toBe(400);
+  expect((await send(first, secret)).status).toBe(500);
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [first.metadata.order_id])).rows[0].status).toBe("pending");
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [second.metadata.order_id])).rows[0].status).toBe("pending");
+  expect((await send(second, secret)).status).toBe(200);
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [second.metadata.order_id])).rows[0].status).toBe("paid");
+  expect((await send(second, secret, "missing-property")).status).toBe(404);
 });

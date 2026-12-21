@@ -19,16 +19,19 @@ beforeAll(async () => {
 afterAll(async () => { await db?.stop(); vi.unstubAllEnvs(); });
 beforeEach(async () => {
   vi.stubEnv("STRIPE_API_BASE", "http://127.0.0.1:4321/v1");
+  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "we_test", secret: "whsec_registered_test", deleted: true })));
   await db.ownerPool.query("DELETE FROM stripe_accounts; DELETE FROM audit_events WHERE action='stripe_account_saved'");
 });
 afterEach(() => vi.unstubAllGlobals());
 
 test("properties send their own key, rotate cached clients and keep status free of keys", async () => {
+  vi.unstubAllGlobals();
   const requests: { authorization?: string; url?: string }[] = [];
   const fake = createServer((request, response) => {
     requests.push({ authorization: request.headers.authorization, url: request.url });
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ id: "cs_example" }));
+    response.end(JSON.stringify(request.url?.includes("webhook_endpoints") ? { id: "we_test", secret: "whsec_registered_test", deleted: true } : { id: "cs_example" }));
   });
   fake.listen(0, "127.0.0.1");
   await once(fake, "listening");
@@ -47,7 +50,7 @@ test("properties send their own key, rotate cached clients and keep status free 
         expect(JSON.stringify(await getStripeAccount())).not.toContain(key);
       });
     }
-    expect(requests).toHaveLength(3);
+    expect(requests.filter(r => r.url?.includes("checkout/sessions"))).toHaveLength(3);
   } finally { await new Promise<void>((resolve, reject) => fake.close(error => error ? reject(error) : resolve())); }
 
 });
@@ -76,7 +79,7 @@ test("setup copies the environment key once without overwriting it", async () =>
   const retry = await db.ownerPool.connect();
   try { await seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" }); } finally { retry.release(); }
   expect((await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows).toEqual(first);
-  const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example" }));
+  const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example", secret: "whsec_registered_test" }));
   vi.stubGlobal("fetch", fetchStripe);
   await (await getStripe()).checkout.sessions.retrieve("cs_example");
   expect(new Headers(fetchStripe.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer sk_test_seeded");
@@ -86,19 +89,18 @@ test("setup copies the environment key once without overwriting it", async () =>
 
 test.each(["sk_test_synthetic", "rk_test_synthetic", "sk_live_synthetic", "rk_live_synthetic"])("key %s uses the real Stripe API by default", async secretKey => {
   vi.stubEnv("STRIPE_API_BASE", "");
-  const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example" }));
+  const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example", secret: "whsec_registered_test" }));
   vi.stubGlobal("fetch", fetchStripe);
   await saveStripeAccount({ secretKey }, staffId);
   await (await getStripe()).checkout.sessions.retrieve("cs_example");
-  expect(String(fetchStripe.mock.calls[0][0])).toBe("https://api.stripe.com/v1/checkout/sessions/cs_example");
+  expect(String(fetchStripe.mock.calls.at(-1)![0])).toBe("https://api.stripe.com/v1/checkout/sessions/cs_example");
   expect(new Headers(fetchStripe.mock.calls[0][1]?.headers).get("authorization")).toBe(`Bearer ${secretKey}`);
 });
 
 test.each(["sk_live_synthetic", "rk_live_synthetic"])("live key %s cannot use an API override", async secretKey => {
   const fetchStripe = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", fetchStripe);
-  await saveStripeAccount({ secretKey }, staffId);
-  await expect(getStripe()).rejects.toMatchObject({ code: "configuration_error" });
+  await expect(saveStripeAccount({ secretKey }, staffId)).rejects.toMatchObject({ code: "configuration_error" });
   expect(fetchStripe).not.toHaveBeenCalled();
 });
 
@@ -121,3 +123,33 @@ test("saving a key atomically writes a property audit event", async () => {
   expect((await db.pool.query("SELECT permit_id,actor,action,details FROM audit_events WHERE action='stripe_account_saved'")).rows)
     .toEqual([{permit_id:null,actor:staffId,action:"stripe_account_saved",details:{}}]);
 });
+
+
+test("endpoint registration binds its encrypted secret and replaces the old account endpoint", async () => {
+  const { ensureStripeWebhookEndpoint, readStripeWebhookSecret } = await import("../../lib/server/stripe-account");
+  const { accountEncryptionKey, decryptAccountSecret } = await import("../../lib/server/account-cipher");
+  const requests: { url: string; method?: string; authorization: string | null; body: string }[] = [];
+  const endpoints = new Set<string>();
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    requests.push({ url: String(url), method: init?.method, authorization: new Headers(init?.headers).get("authorization"), body: String(init?.body ?? "") });
+    if (init?.method === "DELETE") { endpoints.delete(String(url).split("/").at(-1)!); return Response.json({ deleted: true }); }
+    const id = `we_${requests.length}`; endpoints.add(id);
+    return Response.json({ id, secret: "whsec_bound_property" });
+  }));
+  await withProperty(101, async () => {
+    await saveStripeAccount({ secretKey: "sk_test_old_endpoint" }, staffId);
+    await ensureStripeWebhookEndpoint();
+    expect(requests).toHaveLength(1);
+    expect(new URLSearchParams(requests[0].body).get("url")).toBe("https://parking.example/api/stripe/webhook/other-101");
+    expect(await readStripeWebhookSecret()).toBe("whsec_bound_property");
+    const { rows: [saved] } = await db.ownerPool.query("SELECT webhook_endpoint_id,webhook_secret_ciphertext FROM stripe_accounts WHERE property_id=101");
+    expect(saved.webhook_endpoint_id).toBe("we_1");
+    expect(saved.webhook_secret_ciphertext).not.toContain("whsec_bound_property");
+    expect(() => decryptAccountSecret(saved.webhook_secret_ciphertext, "stripe:1:webhook-secret", accountEncryptionKey(process.env.MAIL_SECRET_KEY!))).toThrow();
+    await saveStripeAccount({ secretKey: "sk_test_new_endpoint" }, staffId);
+    expect(endpoints.size).toBe(1);
+    expect(requests.at(-1)).toMatchObject({ method: "DELETE", authorization: "Bearer sk_test_old_endpoint" });
+    expect(requests.at(-1)!.url).toContain("/webhook_endpoints/we_1");
+  });
+});
+

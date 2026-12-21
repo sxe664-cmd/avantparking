@@ -189,6 +189,8 @@ export function createFakeStripeServer(
   // so a call made with another property's key fails here as it would at Stripe.
   const sessionKeys = new Map<string, string>();
   const refundKeys = new Map<string, string>();
+  // The webhook endpoint each key registered. A key with none uses the legacy address and secret.
+  const endpoints = new Map<string, { id: string; url: string; secret: string }>();
   const missing = (res: ServerResponse) => json(res, { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such object' } }, 404);
   const idempotency = new Map<string, unknown>();
   const refunds = new Map<string, { id: string; created: number; payment_intent: string | null }>();
@@ -217,6 +219,18 @@ export function createFakeStripeServer(
         sessions.set(id, session);
         sessionKeys.set(id, account);
         return save(session);
+      }
+      if (path === '/v1/webhook_endpoints' && req.method === 'POST') {
+        const form = new URLSearchParams(await body(req));
+        const endpoint = { id: `we_${randomUUID()}`, url: String(form.get('url')), secret: `whsec_${randomUUID()}` };
+        endpoints.set(account, endpoint);
+        return save({ ...endpoint, object: 'webhook_endpoint', status: 'enabled', enabled_events: form.getAll('enabled_events[]') });
+      }
+      if (path.startsWith('/v1/webhook_endpoints/') && req.method === 'DELETE') {
+        const id = path.split('/').at(-1);
+        if (endpoints.get(account)?.id !== id) return missing(res);
+        endpoints.delete(account);
+        return json(res, { id, object: 'webhook_endpoint', deleted: true });
       }
       if (path.startsWith('/__test/session-key/') && req.method === 'GET') {
         return json(res, { key: sessionKeys.get(path.slice('/__test/session-key/'.length)) ?? null });
@@ -269,8 +283,9 @@ export function createFakeStripeServer(
             session.payment_status = 'paid';
             session.payment_intent = `pi_${randomUUID()}`;
             session.url = null;
-            const { payload, signature } = buildFakeStripeWebhook(session, webhookSecret);
-            const response = await fetch(webhookUrl, {
+            const endpoint = endpoints.get(sessionKeys.get(String(session.id)) ?? '') ?? { url: webhookUrl, secret: webhookSecret };
+            const { payload, signature } = buildFakeStripeWebhook(session, endpoint.secret);
+            const response = await fetch(endpoint.url, {
               method: 'POST', body: payload,
               headers: { 'content-type': 'application/json', 'stripe-signature': signature },
             });

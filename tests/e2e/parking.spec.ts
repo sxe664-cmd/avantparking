@@ -634,8 +634,13 @@ test('a second property address shows its own brand and rates and books its own 
   await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes)
     VALUES(2,2,12,1234,1950,ARRAY[1,2,4],ARRAY[1,2,3],'11:00','America/New_York',30)
     ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
-  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode) VALUES(2,$1,false) ON CONFLICT(property_id) DO NOTHING`,
-    [encryptAccountSecret(fakeStripe.keys[2], 'stripe:2:secret-key', accountEncryptionKey(fakeStripe.accountSecret))]);
+  // Register property 2's webhook the way saving its key does, so its payment settles at its own address.
+  const endpoint = await (await fetch(`${urls.stripe}/v1/webhook_endpoints`, { method: 'POST', headers: { authorization: `Bearer ${fakeStripe.keys[2]}` },
+    body: new URLSearchParams({ url: `${urls.app}/api/stripe/webhook/signup-property` }) })).json() as { id: string; secret: string };
+  const secretKey = accountEncryptionKey(fakeStripe.accountSecret);
+  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,webhook_endpoint_id,webhook_secret_ciphertext) VALUES(2,$1,false,$2,$3)
+    ON CONFLICT(property_id) DO UPDATE SET webhook_endpoint_id=excluded.webhook_endpoint_id, webhook_secret_ciphertext=excluded.webhook_secret_ciphertext`,
+    [encryptAccountSecret(fakeStripe.keys[2], 'stripe:2:secret-key', secretKey), endpoint.id, encryptAccountSecret(endpoint.secret, 'stripe:2:webhook-secret', secretKey)]);
   await page.goto('/signup-property');
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Continue to payment/ })).toContainText('$12.34');
