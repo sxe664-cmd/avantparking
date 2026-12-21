@@ -11,6 +11,7 @@ import type { GuestPermit, Order, ParkingMode, Permit, Quote, RegistrationInput,
 import { extensionSchema, registrationSchema } from "../validation";
 import { AppError } from "./errors";
 import { scheduleNotifications } from "./notifications";
+import { getStripeAccount } from "./stripe-account";
 import { getSettings } from "./settings";
 import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
@@ -34,7 +35,10 @@ export const expectedReservationErrors: Record<string, string> = {
   stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
 };
 
-async function checkoutStripe(): Promise<Stripe> {
+async function checkoutStripe(requireCharges = false): Promise<Stripe> {
+  if (requireCharges && !(await getStripeAccount())?.chargesEnabled) {
+    throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
+  }
   try { return await getStripe(); }
   catch (error) {
     if (error instanceof AppError && error.code === "payments_not_configured") {
@@ -145,6 +149,9 @@ async function openCheckout(
       WHERE id=$1 AND status='pending' AND hold_expires_at>now() RETURNING id
     `, [orderId, session.id]);
     if (!saved.length) throw new AppError("checkout_replaced", expectedReservationErrors.checkout_replaced);
+    if (!(await getStripeAccount())?.chargesEnabled) {
+      throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
+    }
     return { url: session.url };
   } catch (error) {
     if (session) {
@@ -162,7 +169,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
   const { plate, make, email, mode, quantity } = parsed.data;
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, new Date());
-  const stripe = (await checkoutStripe());
+  const stripe = (await checkoutStripe(true));
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
@@ -211,7 +218,7 @@ export async function startExtension(token: string, quantity: number, mode: Park
   }
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, permit.endsAt);
-  const stripe = (await checkoutStripe());
+  const stripe = (await checkoutStripe(true));
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation>(
@@ -285,6 +292,9 @@ export async function resumeCheckout(token: string): Promise<{ url: string }> {
     return { url: siteOrigin() + "/p/" + token };
   }
   if (session.status === "open" && session.url && order.holdExpiresAt && Date.parse(order.holdExpiresAt) > Date.now()) {
+    if (!(await getStripeAccount())?.chargesEnabled) {
+      throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
+    }
     return { url: session.url };
   }
   if (session.status === "expired") await query("SELECT void_order($1)", [order.id]);

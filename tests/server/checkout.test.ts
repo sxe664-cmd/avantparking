@@ -72,6 +72,7 @@ const fake = createServer(async (request, response) => {
   let body = "";
   for await (const part of request) body += part.toString();
   const form = new URLSearchParams(body);
+  if (request.url === "/v1/account") return send(200, { id: "acct_checkout", charges_enabled: true });
   if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_checkout", secret: "whsec_checkout_registered" });
   if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "DELETE") return send(200, { deleted: true });
   if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
@@ -852,4 +853,16 @@ it("property webhook settles its own paid order and rejects another property's s
   expect((await send(second, secret)).status).toBe(200);
   expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [second.metadata.order_id])).rows[0].status).toBe("paid");
   expect((await send(second, secret, "missing-property")).status).toBe(404);
+});
+
+it("disabled Stripe charges refuse checkout before creating a hold without incidents", async () => {
+  await db.pool.query("UPDATE stripe_accounts SET charges_enabled=false");
+  resetIncidentLimits();
+  const log = vi.spyOn(console, "error");
+  try {
+    await expect(startCheckout(registration)).rejects.toMatchObject({code:"payments_not_configured",message:"This lot is not taking payments yet."});
+    expect((await db.pool.query("SELECT * FROM orders")).rows).toEqual([]);
+    await flushIncidents();
+    expect(log).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); await db.pool.query("UPDATE stripe_accounts SET charges_enabled=true"); }
 });

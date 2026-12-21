@@ -34,6 +34,7 @@ const fake = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk.toString();
   const form = new URLSearchParams(body);
+  if (request.url === "/v1/account") return send(200, { id: "acct_invariants", charges_enabled: true });
   if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_invariants", secret: "whsec_invariants" });
   const url = new URL(request.url!, 'http://localhost');
   const write = request.method === 'POST';

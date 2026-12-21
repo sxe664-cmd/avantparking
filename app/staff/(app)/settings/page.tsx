@@ -1,6 +1,8 @@
 import { Download, ExternalLink } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { PaymentsForm } from "@/components/staff/settings/payments-form";
+import { getStripeAccount } from "@/lib/server/stripe-account";
 import { EmailForm } from "@/components/staff/settings/email-form";
 import { PasswordForm } from "@/components/staff/settings/password-form";
 import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
@@ -18,7 +20,7 @@ export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, { mailAccount, mailLoadError }] = await withProperty(staff.propertyId, () => Promise.all([
+  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
     getMailAccount().then(
@@ -30,6 +32,7 @@ export default async function SettingsPage() {
           : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.",
       }),
     ),
+    getStripeAccount(),
   ]));
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
@@ -74,6 +77,7 @@ export default async function SettingsPage() {
           )}
         </section>
       } />
+      <PaymentsForm account={stripeAccount} />
       <EmailForm account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
       <PasswordForm />
     </main>

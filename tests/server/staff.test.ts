@@ -13,7 +13,7 @@ afterAll(async () => { if (database) await database.stop(); },30000);
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
   vi.stubEnv('NEXT_PUBLIC_SITE_URL','https://parking.example');
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({id:'we_staff',secret:'whsec_staff',deleted:true}))); 
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({id:'we_staff',charges_enabled:true,secret:'whsec_staff',deleted:true}))); 
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await seedOtherProperties(database.ownerPool);
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
@@ -85,7 +85,7 @@ test.each(['unreachable','unconfigured','complete','expired','no session'])(
   'cancellation succeeds with Stripe %s and remains idempotent', async (state) => {
     vi.stubEnv('MAIL_SECRET_KEY','staff payment encryption secret for tests');
     await database.pool.query('DELETE FROM stripe_accounts');
-    if (state!=='unconfigured') await saveStripeAccount({secretKey:`sk_test_staff_cancel_${state}`},staff);
+    if (state!=='unconfigured') await saveStripeAccount({secretKey:`sk_test_staff_cancel_${state.replaceAll(' ', '_')}`},staff);
     vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
     vi.spyOn(console,'error').mockImplementation(()=>{});
     const transport = vi.fn<typeof fetch>().mockImplementation(async () => {

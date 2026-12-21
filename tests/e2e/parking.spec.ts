@@ -6,7 +6,6 @@ import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
 import { fakeMail, fakeStripe, recoveryStaffEmail, urls } from './local-stack';
-import { accountEncryptionKey, encryptAccountSecret } from '../../lib/server/account-cipher';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
 function appAlert(page: Page) {
@@ -31,6 +30,7 @@ const test = base.extend<{ browserErrors: void }>({
   }, { auto: true }],
 });
 
+const signupPassword = `signup-${randomUUID()}`;
 let pool: Pool;
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
@@ -551,7 +551,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await pool.query(`INSERT INTO properties(id, slug, name, timezone) VALUES(2, 'signup-property', 'Signup Property', 'America/New_York')`);
   await pool.query(`INSERT INTO permits(property_id, plate, make, email, mode, status, source, starts_at, ends_at)
     VALUES(1, 'FIRSTLOT', 'Toyota', 'firstlot@example.test', 'hourly', 'active', 'manual', now(), now() + interval '1 hour')`);
-  const password = `signup-${randomUUID()}`;
+  const password = signupPassword;
 
   async function signUp(email: string) {
     await page.goto('/staff/signup');
@@ -634,13 +634,20 @@ test('a second property address shows its own brand and rates and books its own 
   await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes)
     VALUES(2,2,12,1234,1950,ARRAY[1,2,4],ARRAY[1,2,3],'11:00','America/New_York',30)
     ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
-  // Register property 2's webhook the way saving its key does, so its payment settles at its own address.
-  const endpoint = await (await fetch(`${urls.stripe}/v1/webhook_endpoints`, { method: 'POST', headers: { authorization: `Bearer ${fakeStripe.keys[2]}` },
-    body: new URLSearchParams({ url: `${urls.app}/api/stripe/webhook/signup-property` }) })).json() as { id: string; secret: string };
-  const secretKey = accountEncryptionKey(fakeStripe.accountSecret);
-  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,webhook_endpoint_id,webhook_secret_ciphertext) VALUES(2,$1,false,$2,$3)
-    ON CONFLICT(property_id) DO UPDATE SET webhook_endpoint_id=excluded.webhook_endpoint_id, webhook_secret_ciphertext=excluded.webhook_secret_ciphertext`,
-    [encryptAccountSecret(fakeStripe.keys[2], 'stripe:2:secret-key', secretKey), endpoint.id, encryptAccountSecret(endpoint.secret, 'stripe:2:webhook-secret', secretKey)]);
+  await login(page, 'signup-second@avantstay.com', signupPassword);
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await waitForHydration(page);
+  await page.getByLabel('Stripe secret key', { exact: true }).fill('sk_test_wrong_key');
+  await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
+  await expect(appAlert(page)).toContainText('Stripe did not accept that key. Copy the secret key from your Stripe dashboard and try again.');
+  await page.getByLabel('Stripe secret key', { exact: true }).fill(fakeStripe.keys[2]);
+  await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
+  await expect(page.getByText('Can take payments', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Stripe secret key', { exact: true })).toHaveValue('');
+  expect(await page.content()).not.toContain(fakeStripe.keys[2]);
+  await page.reload();
+  expect(await page.content()).not.toContain(fakeStripe.keys[2]);
+  expect(await (await page.request.get('/staff/settings')).text()).not.toContain(fakeStripe.keys[2]);
   await page.goto('/signup-property');
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Continue to payment/ })).toContainText('$12.34');
@@ -651,11 +658,32 @@ test('a second property address shows its own brand and rates and books its own 
   await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/'));
   const sessionId = new URL(page.url()).pathname.split('/').pop();
   expect(await (await fetch(`${urls.stripe}/__test/session-key/${sessionId}`)).json()).toEqual({ key: fakeStripe.keys[2] });
-  await pay(page);
+  // Stay off the return page until the webhook has settled the payment.
+  const paid = await page.request.post(page.url(), { form: { action: 'pay' }, maxRedirects: 0 });
+  expect(paid.status()).toBe(303);
+  expect(await (await page.request.get(`${urls.stripe}/__test/webhook-deliveries`)).json()).toContainEqual({
+    url: `${urls.app}/api/stripe/webhook/signup-property`, eventType: 'checkout.session.completed', sessionId, status: 200,
+  });
+  expect((await pool.query("SELECT status FROM orders WHERE stripe_session_id=$1", [sessionId])).rows).toEqual([{ status: 'paid' }]);
+  await page.goto(paid.headers().location);
+  await expect(page.getByText('Active', { exact: true })).toBeVisible();
   expect((await pool.query("SELECT property_id FROM permits WHERE plate='SECONDLT'")).rows).toEqual([{ property_id: 2 }]);
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
   await page.goto('/sense28');
   await expect(page.getByRole('navigation', { name: 'Your parking' })).toHaveCount(0);
   await page.goto('/signup-property');
   await expect(page.getByRole('navigation', { name: 'Your parking' })).toContainText('SECONDLT');
+});
+
+
+test('a property with restricted Stripe payments cannot take guest payments', async ({ page }) => {
+  await login(page, 'signup-second@avantstay.com', signupPassword);
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await waitForHydration(page);
+  await page.getByLabel('Stripe secret key', { exact: true }).fill(fakeStripe.restrictedKey);
+  await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
+  await expect(page.getByText('Payment settings saved.', { exact: true })).toBeVisible();
+  await page.goto('/signup-property');
+  await expect(page.getByText('This lot is not taking payments yet.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Continue to payment/ })).toHaveCount(0);
 });
