@@ -176,7 +176,7 @@ test("valid test key saves verified readiness, renders safe settings and returns
   expect(result).toMatchObject({ok:true, data:{livemode:false,chargesEnabled:true,stripeAccountId:"acct_verified"}});
   expect(JSON.stringify(result)).not.toContain(key);
   const html = renderToStaticMarkup(createElement(PaymentsForm, {account: await getStripeAccount()}));
-  expect(html).toContain("Test mode"); expect(html).toContain("Can take payments");
+  expect(html).toContain("Test mode"); expect(html).toContain("Taking payments");
   expect(html).toContain('type="password"'); expect(html).not.toContain(key);
 });
 
@@ -206,9 +206,9 @@ test("saving property two leaves property one's entire account row unchanged", a
   expect(await withProperty(101, getStripeAccount)).toMatchObject({propertyId:101});
 });
 
-test("live readiness renders Live mode without rendering a saved key", () => {
+test("live readiness renders Live without rendering a saved key", () => {
   const html = renderToStaticMarkup(createElement(PaymentsForm, {account:{propertyId:1,livemode:true,stripeAccountId:"acct_live",chargesEnabled:true,detailsReason:null,updatedAt:"2026-12-21T00:00:00Z"}}));
-  expect(html).toContain("Live mode"); expect(html).toContain("Can take payments");
+  expect(html).toContain("Live"); expect(html).toContain("Taking payments");
   expect(html).not.toContain("Test mode");
 });
 
@@ -322,8 +322,8 @@ test("Settings explains the permanent account rule and webhook repair", () => {
   const html = renderToStaticMarkup(createElement(PaymentsForm, { account: {propertyId:1,livemode:false,stripeAccountId:"acct_old",chargesEnabled:false,detailsReason:"Webhook not registered yet",updatedAt:"2026-01-01"} }));
   expect(html).toContain("After the first Stripe order");
   expect(html).toContain("Contact support to switch accounts.");
-  expect(html).toContain("Payments are paused");
-  expect(html).toContain("retry automatically within five minutes");
+  expect(html).toContain("Not taking payments");
+  expect(html).toContain("We retry within five minutes");
 });
 
 

@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type FormEvent } from "react";
 import { savePaymentAccount } from "@/app/staff/(app)/settings/payment-actions";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,15 +29,17 @@ export function PaymentsForm({ account }: { account: StripeAccountStatus | null 
   }
   return <section aria-labelledby="payments-heading" className="space-y-5 rounded-xl border bg-card p-5 sm:p-6">
     <h2 id="payments-heading" className="text-lg font-semibold">Payments</h2>
-    <div role="status" className="space-y-1 text-sm">
-      {saved && <p>{saved.livemode ? "Live mode" : "Test mode"}</p>}
-      <p>{saved?.chargesEnabled ? "Can take payments" : saved
-        ? saved.detailsReason === "Webhook not registered yet"
-          ? "Payments are paused while the payment connection is completed. We will retry automatically within five minutes."
+    <div role="status">
+      <Badge className={`max-w-full whitespace-normal text-sm ${saved?.chargesEnabled
+        ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
+        {saved?.chargesEnabled ? `${saved.livemode ? "Live" : "Test mode"} \u00b7 Taking payments` : `Not taking payments: ${!saved
+          ? "Connect your Stripe account."
+          : saved.detailsReason === "Webhook not registered yet"
+          ? "Completing the payment connection. We retry within five minutes."
           : saved.detailsReason === "requirements.pending_verification"
-          ? "Stripe is reviewing your account. Check your Stripe dashboard for updates."
-          : "Stripe has not enabled payments. Open your Stripe dashboard and complete the account requirements."
-        : "Connect your Stripe account to take payments."}</p>
+          ? "Stripe is reviewing your account. Check your Stripe dashboard."
+          : "Complete the account requirements in your Stripe dashboard."}`}
+      </Badge>
     </div>
     <form method="post" onSubmit={submit} className="space-y-4">
       <fieldset disabled={saving} className="space-y-4">

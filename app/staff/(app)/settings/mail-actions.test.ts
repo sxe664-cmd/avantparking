@@ -100,14 +100,14 @@ describe("email settings actions", () => {
     expect(html).toContain('type="password"');
     expect(html).toContain('autoComplete="new-password"');
     for (const [href, label] of [
-      ["https://app.brevo.com/settings/keys/smtp", "Find your SMTP login and key in Brevo"],
+      ["https://app.brevo.com/settings/keys/smtp", "Brevo SMTP keys"],
     ]) {
       const link = html.match(new RegExp(`<a[^>]*>${label}</a>`))?.[0];
       expect(link).toContain(`href="${href}"`);
       expect(link).toContain('target="_blank"');
       expect(link).toContain('rel="noopener noreferrer"');
     }
-    expect(html).toContain("To verify your sender address, open Senders, Domains &amp; Dedicated IPs in Brevo.");
+    expect(html).toContain("Verify your sender email in Brevo before sending.");
   });
 
   it("offers a test for a saved account and leaves the password empty", () => {

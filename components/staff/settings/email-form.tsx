@@ -96,12 +96,8 @@ export function EmailForm({ account, staffEmail, loadError, propertyName }: {
             <p id="mail-key-error" className="text-sm text-destructive">{errors?.smtpKey?.[0]}</p>
           </div>
           <p className="text-sm text-muted-foreground">
-            Find the login and create an SMTP key in Brevo &gt; Settings &gt; SMTP &amp; API.
-            Verify the sender in Brevo and turn off blocking of unknown IPs for SMTP keys in Settings &gt; Security &gt; Authorized IPs.
-            <br />
-            <a href="https://app.brevo.com/settings/keys/smtp" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Find your SMTP login and key in Brevo</a>
-            <br />
-            To verify your sender address, open Senders, Domains &amp; Dedicated IPs in Brevo.
+            Get your login and key from <a href="https://app.brevo.com/settings/keys/smtp" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Brevo SMTP keys</a>.
+            {" "}Verify your sender email in Brevo before sending.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit">{saving ? "Saving…" : "Save email settings"}</Button>
