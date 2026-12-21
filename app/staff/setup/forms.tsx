@@ -13,14 +13,16 @@ export function PropertyForm({ properties }: { properties: (SetupProperty & { re
   const [error, action, pending] = useActionState(joinProperty, "");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
-  const matching = properties.filter(property => `${property.name} ${property.slug}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const matching = properties
+    .filter(property => `${property.name} ${property.slug}`.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a, b) => Number(Boolean(a.ready)) - Number(Boolean(b.ready)) || a.name.localeCompare(b.name));
   return (
     <form action={action} className="grid gap-4">
       <div className="grid gap-2">
         <Label htmlFor="property-search">Search properties</Label>
         <Input id="property-search" type="search" value={search} onChange={event => setSearch(event.target.value)} />
       </div>
-      <div className="grid max-h-72 gap-2 overflow-y-auto" role="group" aria-label="Properties">
+      <div className="grid gap-2" role="group" aria-label="Properties">
         {matching.map(property => (
           <label key={property.id} className="flex cursor-pointer items-center gap-3 rounded-md border p-3 has-checked:border-primary">
             <input type="radio" name="propertyId" value={property.id} checked={selected === property.id} onChange={() => setSelected(property.id)} />

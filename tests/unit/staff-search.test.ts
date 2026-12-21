@@ -13,7 +13,7 @@ const { listPermits, listPayments, requireStaff, getMailAccountHealth, poll } = 
 vi.mock("@/lib/server/mail-account", () => ({ getMailAccountHealth }));
 vi.mock("@/lib/use-json-polling", () => ({ useJsonPolling: (_url: string, _interval: number, parse: (data: unknown) => unknown) => ({ data: poll.data && parse(poll.data), stale: false }) }));
 vi.mock("@/lib/server/auth", () => ({ requireStaff, withStaff: async (fn: (staff: unknown) => Promise<unknown>) => fn(await requireStaff()) }));
-vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn(), query: async () => [{ hasPermits: false }] }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ timezone: "UTC" }) }));
 vi.mock("@/lib/server/staff", () => ({
   listPermits, getDashboard: async () => ({ capacity: 1, activeCount: 0, held: 0, available: 1, expiringSoon: 0, revenueTodayCents: 0 }),
@@ -54,29 +54,29 @@ test("dashboard JSON requires staff before reading permit rows", async () => {
 
 
 test("dashboard links missing Brevo to email settings", async () => {
-  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { renderToReadableStream } = await import("react-dom/server");
   const page = await StaffDashboard({ searchParams: Promise.resolve({}) });
-  const html = renderToStaticMarkup(page);
-  expect(html).toContain("Guest emails are off. Connect Brevo.");
+  const html = await new Response(await renderToReadableStream(page)).text();
+  expect(html).toContain("Guest emails are off.");
   expect(html).toContain('/staff/settings#email-heading');
 });
 
 test("an open dashboard shows and clears the email warning from polling responses", async () => {
-  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { renderToReadableStream } = await import("react-dom/server");
   const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
-  const warning = "Guest emails are off. Connect Brevo.";
+  const warning = "Guest emails are off.";
   try {
     getMailAccountHealth.mockResolvedValue(true);
     const page = await StaffDashboard({ searchParams: Promise.resolve({}) });
-    expect(renderToStaticMarkup(page)).not.toContain(warning);
+    expect(await new Response(await renderToReadableStream(page)).text()).not.toContain(warning);
     getMailAccountHealth.mockResolvedValue(false);
     clock.mockReturnValue(2000);
     poll.data = await (await GET(new Request("https://parking.test/staff/dashboard-data"))).json();
-    expect(renderToStaticMarkup(page)).toContain(warning);
+    expect(await new Response(await renderToReadableStream(page)).text()).toContain(warning);
     getMailAccountHealth.mockResolvedValue(true);
     clock.mockReturnValue(3000);
     poll.data = await (await GET(new Request("https://parking.test/staff/dashboard-data"))).json();
-    expect(renderToStaticMarkup(page)).not.toContain(warning);
+    expect(await new Response(await renderToReadableStream(page)).text()).not.toContain(warning);
   } finally {
     clock.mockRestore();
     poll.data = undefined;

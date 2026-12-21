@@ -121,3 +121,10 @@ export async function finishSetup(): Promise<void> {
 export async function setupPaymentsReady(): Promise<boolean> {
   return withStaff(async () => !!(await getStripeAccount())?.chargesEnabled);
 }
+
+export async function setupHasPermits(): Promise<boolean> {
+  return withStaff(async () => {
+    const [row] = await query<{ hasPermits: boolean }>("SELECT EXISTS (SELECT 1 FROM permits) AS has_permits");
+    return row.hasPermits;
+  });
+}
