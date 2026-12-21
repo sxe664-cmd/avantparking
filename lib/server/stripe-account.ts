@@ -32,7 +32,7 @@ export async function saveStripeAccount(input: {
   secretKey: string;
 }, staffId: string): Promise<StripeAccountStatus> {
   const secretKey = input.secretKey.trim();
-  const checkedAt = new Date();
+  let checkedAt = new Date();
   let verified: Stripe.Account;
   try { verified = await verifyStripeAccount(secretKey, { STRIPE_API_BASE: process.env.STRIPE_API_BASE }); }
   catch (error) {
@@ -43,12 +43,12 @@ export async function saveStripeAccount(input: {
     throw error;
   }
   const [{ propertyId }] = await query<{ propertyId: number }>("SELECT current_property_id() AS property_id");
-  const [previous] = await query<{ webhookEndpointId: string | null; secretKeyCiphertext: string }>(
-    "SELECT webhook_endpoint_id,secret_key_ciphertext FROM stripe_accounts WHERE property_id=current_property_id()",
+  const [previous] = await query<{ stripeAccountId: string | null; webhookEndpointId: string | null; secretKeyCiphertext: string }>(
+    "SELECT stripe_account_id,webhook_endpoint_id,secret_key_ciphertext FROM stripe_accounts WHERE property_id=current_property_id()",
   );
   const oldKey = previous ? decryptAccountSecret(previous.secretKeyCiphertext, `stripe:${propertyId}:secret-key`, encryptionKey()) : null;
   const replacing = oldKey !== secretKey;
-  const oldStripe = replacing && previous?.webhookEndpointId ? stripeAccountClient(oldKey!, { STRIPE_API_BASE: process.env.STRIPE_API_BASE }) : null;
+  const oldStripe = previous?.stripeAccountId !== verified.id && previous?.webhookEndpointId ? stripeAccountClient(oldKey!, { STRIPE_API_BASE: process.env.STRIPE_API_BASE }) : null;
   const ciphertext = encryptAccountSecret(secretKey, `stripe:${propertyId}:secret-key`, encryptionKey());
   let account: StripeAccountStatus;
   try {
@@ -57,16 +57,19 @@ export async function saveStripeAccount(input: {
     VALUES ($1,$2,$3,$4,$5,$6)
     ON CONFLICT (property_id) DO UPDATE SET secret_key_ciphertext=excluded.secret_key_ciphertext,
       livemode=excluded.livemode, stripe_account_id=excluded.stripe_account_id,
-      charges_enabled=CASE WHEN stripe_accounts.readiness_checked_at IS NULL OR stripe_accounts.readiness_checked_at < $8 THEN excluded.charges_enabled ELSE stripe_accounts.charges_enabled END,
-      details_reason=CASE WHEN stripe_accounts.readiness_checked_at IS NULL OR stripe_accounts.readiness_checked_at < $8 THEN excluded.details_reason ELSE stripe_accounts.details_reason END,
-      webhook_endpoint_id=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_endpoint_id END,
-      webhook_secret_ciphertext=CASE WHEN stripe_accounts.secret_key_ciphertext=$7 THEN stripe_accounts.webhook_secret_ciphertext END, updated_at=now(), updated_by=excluded.updated_by
+      charges_enabled=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.charges_enabled ELSE excluded.charges_enabled END,
+      details_reason=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.details_reason ELSE excluded.details_reason END,
+      readiness_checked_at=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.readiness_checked_at END,
+      webhook_endpoint_id=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.webhook_endpoint_id END,
+      webhook_secret_ciphertext=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.webhook_secret_ciphertext END,
+      webhook_url=CASE WHEN stripe_accounts.stripe_account_id=excluded.stripe_account_id THEN stripe_accounts.webhook_url END,
+      updated_at=now(), updated_by=excluded.updated_by
     RETURNING property_id, livemode, stripe_account_id, charges_enabled, details_reason, updated_at
   ), audited AS (
     INSERT INTO audit_events(property_id, permit_id, actor, action)
     SELECT property_id, NULL, $6::text, 'stripe_account_saved' FROM saved
   ) SELECT * FROM saved`, [ciphertext, /^(sk|rk)_live_/.test(secretKey), verified.id,
-    false, "Webhook not registered yet", staffId, replacing ? null : previous?.secretKeyCiphertext, checkedAt]);
+    false, "Webhook not registered yet", staffId]);
   } catch (error) {
     const failure = error as { code?: string; message?: string; constraint?: string };
     if (failure.code === "23505" && failure.constraint === "stripe_accounts_account_unique") {
@@ -82,7 +85,8 @@ export async function saveStripeAccount(input: {
   }
   try {
     await ensureStripeWebhookEndpoint();
-    await refreshStripeReadiness(verified, checkedAt);
+    checkedAt = new Date();
+    await refreshStripeReadiness(await verifyStripeAccount(secretKey, { STRIPE_API_BASE: process.env.STRIPE_API_BASE }), checkedAt);
   } catch (error) {
     await recordStripeReadinessFailure(checkedAt);
     reportIncident({ kind: "settings_save_failed", error });

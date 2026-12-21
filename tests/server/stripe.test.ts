@@ -140,9 +140,9 @@ test("endpoint registration binds its encrypted secret and replaces the old acco
   const requests: { url: string; method?: string; authorization: string | null; body: string }[] = [];
   const endpoints = new Set<string>();
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
-    if (String(url).endsWith("/v1/account")) return Response.json({ id: "acct_test", charges_enabled: true });
+    if (String(url).endsWith("/v1/account")) return Response.json({ id: new Headers(init?.headers).get("authorization") === "Bearer sk_test_old_endpoint" ? "acct_old" : "acct_new", charges_enabled: true });
     requests.push({ url: String(url), method: init?.method, authorization: new Headers(init?.headers).get("authorization"), body: String(init?.body ?? "") });
-    if (init?.method === "GET") return Response.json({id:"we_1",url:"https://parking.example/api/stripe/webhook/other-101"});
+    if (init?.method === "GET") return Response.json({id:String(url).split("/").at(-1),url:"https://parking.example/api/stripe/webhook/other-101"});
     if (init?.method === "DELETE") { endpoints.delete(String(url).split("/").at(-1)!); return Response.json({ deleted: true }); }
     const id = `we_${requests.length}`; endpoints.add(id);
     return Response.json({ id, secret: "whsec_bound_property" });

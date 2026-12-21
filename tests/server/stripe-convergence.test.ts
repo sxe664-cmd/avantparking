@@ -2,25 +2,27 @@ import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import Stripe from "stripe";
 import { startDatabase } from "../db/harness";
 import { query, useTestProperty } from "../../lib/db";
+import * as database from "../../lib/db";
+import { startCheckout } from "../../lib/server/checkout";
 import { saveStripeAccount, runStripeAccountJob, getStripeAccount, ensureStripeWebhookEndpoint } from "../../lib/server/stripe-account";
 import { receiveWebhook } from "../../app/api/stripe/webhook/handler";
 import { reportIncident } from "../../lib/server/incidents";
 vi.mock("../../lib/server/incidents", () => ({ reportIncident: vi.fn() }));
-vi.mock("../../lib/server/checkout", () => ({ settleCheckoutSession: vi.fn() }));
 let db: Awaited<ReturnType<typeof startDatabase>>;
-let calls: {url: string; method: string; body: URLSearchParams; key: string | null}[];
+let calls: {url: string; method: string; body: URLSearchParams; key: string | null; authorization: string | null}[];
 let enabled = true;
 let accountId = "acct_convergence";
 let endpointDisabled = false;
 let replayDeleted = false;
 let creates = 0;
 let webhookFails = false;
-vi.mock("../../lib/server/mail-account", () => ({ getMailAccount: vi.fn().mockResolvedValue(null), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
+vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ...await importOriginal(), getMailAccount: vi.fn().mockResolvedValue(null), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
 import { getMailAccount, sendAccountEmail } from "../../lib/server/mail-account";
 beforeAll(async () => {
  db = await startDatabase();
  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
  vi.stubEnv("MAIL_SECRET_KEY", "stripe convergence isolated test secret");
+ vi.stubEnv("PERMIT_LINK_SECRET", "stripe convergence permit secret");
  vi.stubEnv("STRIPE_API_BASE", "http://127.0.0.1:4321/v1");
  useTestProperty(1);
 });
@@ -31,8 +33,9 @@ beforeEach(async () => {
  calls=[]; enabled=true; accountId="acct_convergence"; endpointDisabled=false; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
-  const request={url:String(url),method:init?.method ?? "GET",body:new URLSearchParams(String(init?.body ?? "")),key:new Headers(init?.headers).get("idempotency-key")}; calls.push(request);
+  const request={url:String(url),method:init?.method ?? "GET",body:new URLSearchParams(String(init?.body ?? "")),key:new Headers(init?.headers).get("idempotency-key"),authorization:new Headers(init?.headers).get("authorization")}; calls.push(request);
   if (request.url.endsWith("/account")) return Response.json({id:accountId,charges_enabled:enabled,requirements:{disabled_reason:enabled ? null : "requirements.past_due"}});
+  if (request.method === "POST" && request.url.endsWith("/checkout/sessions")) return Response.json({id:"cs_convergence",url:"https://checkout.example/session"});
   if (request.method === "POST" && request.url.endsWith("/webhook_endpoints")) {
    if (webhookFails) return Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503});
    creates++; return Response.json({id:replayDeleted && creates===1 ? "we_deleted" : "we_current",secret:"whsec_convergence"});
@@ -201,20 +204,83 @@ test("a failed readiness check waits five minutes before retrying",async()=>{
 });
 
 
-test("the account switch waits for checkout's settings lock and sees its first order",async()=>{
+test("first guest checkout uses the account kept when its order commits",async()=>{
  await save();
- const checkout=await db.pool.connect();
+ const before=Promise.withResolvers<void>(), reserveNow=Promise.withResolvers<void>();
+ const committed=Promise.withResolvers<void>(), openNow=Promise.withResolvers<void>();
+ const realQuery=database.query;
+ const spy=vi.spyOn(database,"query").mockImplementation(async(sql,params)=>{
+  if(!sql.includes("FROM reserve_guest_permit")) return realQuery(sql,params);
+  before.resolve(); await reserveNow.promise;
+  const rows=await realQuery(sql,params);
+  committed.resolve(); await openNow.promise;
+  return rows;
+ });
+ const checkout=startCheckout({plate:"RACE1",make:"Ford",email:"race@example.com",mode:"hourly",quantity:60});
  try {
-  await checkout.query("BEGIN");
-  await checkout.query("SELECT 1 FROM settings FOR UPDATE");
-  let finished=false;
-  const switchAccount=query("UPDATE stripe_accounts SET stripe_account_id='acct_new'")
-   .then(()=>{finished=true;return null;},error=>{finished=true;return error;});
-  await new Promise(resolve=>setTimeout(resolve,25));
-  expect(finished).toBe(false);
-  await checkout.query("SELECT * FROM reserve_permit('101','RACE1','Ford','Blue','race@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes')");
-  await checkout.query("COMMIT");
-  expect(await switchAccount).toMatchObject({message:"stripe_account_locked"});
-  expect(await getStripeAccount()).toMatchObject({stripeAccountId:"acct_convergence"});
- } finally {await checkout.query("ROLLBACK");checkout.release();}
+  await Promise.race([before.promise,checkout]);
+  accountId="acct_new";
+  await saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001");
+  reserveNow.resolve();
+  await Promise.race([committed.promise,checkout]);
+  expect(await query("SELECT id FROM orders")).toHaveLength(1);
+  accountId="acct_convergence";
+  await expect(save()).rejects.toMatchObject({code:"invalid_input"});
+  expect(await getStripeAccount()).toMatchObject({stripeAccountId:"acct_new"});
+  openNow.resolve();
+  await expect(checkout).resolves.toMatchObject({url:"https://checkout.example/session"});
+  expect(calls.find(c=>c.url.endsWith("/checkout/sessions"))?.authorization).toBe("Bearer sk_test_new");
+ } finally {reserveNow.resolve();openNow.resolve();await checkout.catch(()=>{});spy.mockRestore();}
+});
+
+test("same-account key rotation keeps payments open with readiness and account events in flight",async()=>{
+ await saveStripeAccount({secretKey:"sk_test_rotation_original"},"00000000-0000-0000-0000-000000000001");
+ const webhook=()=>query("SELECT webhook_endpoint_id,webhook_secret_ciphertext,webhook_url FROM stripe_accounts");
+ const endpoint=await webhook();
+ await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ const original=globalThis.fetch;
+ const jobStarted=Promise.withResolvers<void>(), jobResponse=Promise.withResolvers<Response>();
+ const eventStarted=Promise.withResolvers<void>(), eventResponse=Promise.withResolvers<Response>();
+ const registering=Promise.withResolvers<void>(), finishRegistration=Promise.withResolvers<void>();
+ let rotatedReads=0;
+ vi.stubGlobal("fetch",vi.fn<typeof fetch>(async(url,init)=>{
+  const key=new Headers(init?.headers).get("authorization");
+  if(String(url).endsWith("/account") && key==="Bearer sk_test_rotation_original"){
+   jobStarted.resolve();return jobResponse.promise;
+  }
+  if(String(url).endsWith("/account") && key==="Bearer sk_test_rotated" && ++rotatedReads===2){
+   eventStarted.resolve();return eventResponse.promise;
+  }
+  if(String(url).includes("/webhook_endpoints") && key==="Bearer sk_test_rotated"){
+   registering.resolve(); await finishRegistration.promise;
+  }
+  return original(url,init);
+ }));
+ const job=runStripeAccountJob(Infinity);
+ await Promise.race([jobStarted.promise,job]);
+ const rotation=saveStripeAccount({secretKey:"sk_test_rotated"},"00000000-0000-0000-0000-000000000001");
+ let update: Promise<Response> | undefined;
+ try {
+  await Promise.race([registering.promise,rotation]);
+  update=event("account.updated",{id:accountId});
+  await Promise.race([eventStarted.promise,update]);
+  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
+  expect(await webhook()).toEqual(endpoint);
+  await expect(startCheckout({plate:"ROTATE1",make:"Ford",email:"rotate@example.com",mode:"hourly",quantity:60})).resolves.toMatchObject({url:"https://checkout.example/session"});
+  finishRegistration.resolve();
+  await expect(rotation).resolves.toMatchObject({chargesEnabled:true});
+  const restricted=()=>Response.json({id:accountId,charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}});
+  jobResponse.resolve(restricted()); eventResponse.resolve(restricted());
+  await job; expect((await update).status).toBe(200);
+  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true,detailsReason:null});
+  expect(await webhook()).toEqual(endpoint);
+  expect(creates).toBe(1);
+  expect(calls.some(c=>c.method==="DELETE")).toBe(false);
+  expect(reportIncident).not.toHaveBeenCalled();
+ } finally {
+  finishRegistration.resolve();
+  jobResponse.resolve(Response.json({id:accountId,charges_enabled:true}));
+  eventResponse.resolve(Response.json({id:accountId,charges_enabled:true}));
+  await Promise.allSettled([job,update,rotation]);
+ }
 });

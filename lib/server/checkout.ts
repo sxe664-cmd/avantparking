@@ -35,10 +35,13 @@ export const expectedReservationErrors: Record<string, string> = {
   stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
 };
 
-async function checkoutStripe(requireCharges = false): Promise<Stripe> {
-  if (requireCharges && !(await getStripeAccount())?.chargesEnabled) {
+async function requireCheckoutCharges(): Promise<void> {
+  if (!(await getStripeAccount())?.chargesEnabled) {
     throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
   }
+}
+
+async function checkoutStripe(): Promise<Stripe> {
   try { return await getStripe(); }
   catch (error) {
     if (error instanceof AppError && error.code === "payments_not_configured") {
@@ -91,12 +94,15 @@ async function reserve<T extends Reservation>(sql: string, params: unknown[]): P
 }
 
 async function openCheckout(
-  stripe: Stripe, origin: string, reservation: Reservation, permit: Pick<Permit, "id" | "email">,
+  origin: string, reservation: Reservation, permit: Pick<Permit, "id" | "email">,
   settings: Settings, priced: Quote, expiresAt: number, initial = false,
 ): Promise<{ url: string }> {
   const { orderId, replacedSessionIds } = reservation;
+  let stripe: Stripe | undefined;
   let session: Stripe.Checkout.Session | undefined;
   try {
+    await requireCheckoutCharges();
+    stripe = await checkoutStripe();
     for (const id of replacedSessionIds) {
       let replaced: Stripe.Checkout.Session | undefined;
       try {
@@ -149,12 +155,10 @@ async function openCheckout(
       WHERE id=$1 AND status='pending' AND hold_expires_at>now() RETURNING id
     `, [orderId, session.id]);
     if (!saved.length) throw new AppError("checkout_replaced", expectedReservationErrors.checkout_replaced);
-    if (!(await getStripeAccount())?.chargesEnabled) {
-      throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
-    }
+    await requireCheckoutCharges();
     return { url: session.url };
   } catch (error) {
-    if (session) {
+    if (session && stripe) {
       await stripe.checkout.sessions.expire(session.id)
         .catch((failure) => reportIncident({ kind: "checkout_expiry_failed", error: failure, stripeSessionId: session!.id, orderId }));
     }
@@ -169,7 +173,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
   const { plate, make, email, mode, quantity } = parsed.data;
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, new Date());
-  const stripe = (await checkoutStripe(true));
+  await requireCheckoutCharges();
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
@@ -178,7 +182,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
     [plate, make, email, mode, quantity, priced.unitRateCents,
       priced.amountCents, priced.startsAt, priced.endsAt, holdUntil],
   );
-  const { url } = await openCheckout(stripe, origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt, true);
+  const { url } = await openCheckout(origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt, true);
   return { url, token: createPermitToken(reservation.permitId) };
 }
 
@@ -218,14 +222,14 @@ export async function startExtension(token: string, quantity: number, mode: Park
   }
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, permit.endsAt);
-  const stripe = (await checkoutStripe(true));
+  await requireCheckoutCharges();
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation>(
     "SELECT * FROM reserve_extension($1,$2,$3,$4,$5,$6,$7,$8)",
     [permit.id, quantity, mode, priced.unitRateCents, priced.amountCents, permit.endsAt, priced.endsAt, holdUntil],
   );
-  return openCheckout(stripe, origin, reservation, permit, settings, priced, expiresAt);
+  return openCheckout(origin, reservation, permit, settings, priced, expiresAt);
 }
 
 async function settle(stripe: Stripe, session: Stripe.Checkout.Session, deadline = Infinity): Promise<SettlementOutcome> {
