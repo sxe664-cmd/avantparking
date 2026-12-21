@@ -185,15 +185,21 @@ export function createFakeStripeServer(
   onWebhookResponse?: (response: Response) => Promise<void>,
 ) {
   const sessions = new Map<string, Record<string, unknown>>();
-  // Which secret key opened each checkout, so a browser test can prove a property paid through its own Stripe account.
+  // Each secret key is its own Stripe account: a session or refund is visible only to the key that created it,
+  // so a call made with another property's key fails here as it would at Stripe.
   const sessionKeys = new Map<string, string>();
+  const refundKeys = new Map<string, string>();
+  const missing = (res: ServerResponse) => json(res, { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such object' } }, 404);
   const idempotency = new Map<string, unknown>();
   const refunds = new Map<string, { id: string; created: number; payment_intent: string | null }>();
   return createServer(async (req, res) => {
     try {
       const origin = `http://localhost:${req.socket.localPort}`;
       const { pathname: path, searchParams } = new URL(req.url!, origin);
-      const key = String(req.headers['idempotency-key'] ?? '');
+      const account = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+      const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+      // Stripe keeps idempotency keys per account.
+      const key = idempotencyKey && `${account}:${idempotencyKey}`;
       if (req.method === 'POST' && key && idempotency.has(key)) return json(res, idempotency.get(key));
       const save = (value: unknown) => { if (key) idempotency.set(key, value); json(res, value); };
       if (path === '/v1/checkout/sessions' && req.method === 'POST') {
@@ -209,15 +215,16 @@ export function createFakeStripeServer(
           url: `${origin}/checkout/${id}`,
         };
         sessions.set(id, session);
-        sessionKeys.set(id, String(req.headers.authorization ?? '').replace(/^Bearer /, ''));
+        sessionKeys.set(id, account);
         return save(session);
       }
       if (path.startsWith('/__test/session-key/') && req.method === 'GET') {
         return json(res, { key: sessionKeys.get(path.slice('/__test/session-key/'.length)) ?? null });
       }
       if (path.startsWith('/v1/checkout/sessions/')) {
-        const session = sessions.get(path.split('/')[4]);
-        if (!session) return json(res, { error: { message: 'No fake session' } }, 404);
+        const sessionId = path.split('/')[4];
+        const session = sessions.get(sessionId);
+        if (!session || sessionKeys.get(sessionId) !== account) return missing(res);
         if (path.endsWith('/expire')) {
           if (session.status !== 'open') {
             return json(res, { error: { message: 'Checkout Session is no longer open', type: 'invalid_request_error' } }, 400);
@@ -231,7 +238,7 @@ export function createFakeStripeServer(
         const paymentIntent = searchParams.get('payment_intent');
         const createdSince = Number(searchParams.get('created[gte]'));
         const limit = Number(searchParams.get('limit') ?? 10);
-        const matching = [...refunds.values()].reverse().filter(refund =>
+        const matching = [...refunds.values()].reverse().filter(refund => refundKeys.get(refund.id) === account &&
           refund.created >= createdSince && (!paymentIntent || refund.payment_intent === paymentIntent));
         const cursor = searchParams.get('starting_after');
         const remaining = matching.slice(matching.findIndex(refund => refund.id === cursor) + 1);
@@ -240,6 +247,8 @@ export function createFakeStripeServer(
       if (path === '/v1/refunds') {
         const form = new URLSearchParams(await body(req));
         const refundId = form.get('metadata[parking_refund_id]');
+        const paidWith = [...sessions].find(([, session]) => session.payment_intent === form.get('payment_intent'))?.[0];
+        if (!paidWith || sessionKeys.get(paidWith) !== account) return missing(res);
         const refund = {
           id: `re_${randomUUID()}`, object: 'refund', status: 'succeeded', currency: 'usd',
           created: Math.floor(Date.now() / 1_000), amount: Number(form.get('amount')),
@@ -247,6 +256,7 @@ export function createFakeStripeServer(
           metadata: refundId === null ? {} : { parking_refund_id: refundId },
         };
         refunds.set(refund.id, refund);
+        refundKeys.set(refund.id, account);
         return save(refund);
       }
       if (path.startsWith('/v1/refunds/')) return json(res, refunds.get(path.split('/').at(-1)!));
