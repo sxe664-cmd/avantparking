@@ -109,3 +109,5 @@ Guest refusal is also checked by tests/server/stripe.test.ts, 'guests cannot sta
 - `tests/server/stripe-convergence.test.ts` covers account ownership, checkout and refund switch guards, key rotation, stale events, and five-minute endpoint repair. `tests/server/stripe-cron-label.test.ts` and `tests/server/incidents.test.ts` cover Stripe cron failure labels.
 
 Stripe account safety in `tests/server/stripe-convergence.test.ts` covers permanent account locking for all Stripe order statuses, same-account key rotation, pre-order account changes, reverse-order concurrent readiness fetches, restriction alerts, and five-minute retry timing after a failed check.
+
+Monitoring gaps: checkout tests cover failed and canceled Stripe refunds through the webhook and fake Slack; cron-properties tests cover persisted finish, startup grace, missed-run alerts and HTTP 200; notification tests cover the five money incident kinds through fake Slack and SMTP, repeat suppression, and absent Brevo or Slack configuration.

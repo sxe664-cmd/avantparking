@@ -2,6 +2,7 @@ import "server-only";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import type { Refund, RefundStatus } from "../types";
+import { reportIncident } from "./incidents";
 import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
 type StripeReservation = Pick<Refund, "id" | "amountCents" | "staffId"> & { stripeIdempotencyKey?: string | null };
@@ -103,6 +104,10 @@ export async function recordStripeRefund(id: string, refund: Stripe.Refund): Pro
   const status: RefundStatus = refund.status === "succeeded" ? "succeeded"
     : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
   await query("SELECT finish_refund($1,$2,$3)", [id, status, refund.id]);
+  if (status === "failed") {
+    const [local] = await query<{ orderId: string }>("SELECT order_id FROM refunds WHERE id=$1", [id]);
+    reportIncident({ kind: "refund_failed", refundId: id, orderId: local?.orderId, stripeRefundId: refund.id });
+  }
 }
 
 export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void> {
@@ -125,5 +130,9 @@ export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void
       WHERE o.stripe_payment_intent_id=$1 AND r.status='pending'
         AND r.stripe_refund_id IS NULL AND r.stripe_idempotency_key IS NOT NULL
     )`, [paymentIntentId, refund.id, refund.amount, status, refund.created ? new Date(refund.created * 1_000) : null]);
+    if (status === "failed") {
+      const [local] = await query<{ id: string; orderId: string }>("SELECT id, order_id FROM refunds WHERE stripe_refund_id=$1", [refund.id]);
+      if (local) reportIncident({ kind: "refund_failed", refundId: local.id, orderId: local.orderId, stripeRefundId: refund.id });
+    }
   }
 }

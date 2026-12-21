@@ -669,6 +669,24 @@ it("cron refunds a cancelled paid checkout without webhook or return exactly onc
   expect(await getPermitByToken(token)).toMatchObject({ status: "cancelled", orders: [{ status: "refund_due", refundedCents: 300 }] });
 });
 
+it.each(["failed", "canceled"])("alerts when a Stripe Dashboard refund is %s", async status => {
+  const { session } = await paidOrder();
+  const remoteId = "re_123456789012345678901234";
+  const refund = { id: remoteId, amount: 100, payment_intent: session.payment_intent, metadata: {}, status };
+  const { rows: [property] } = await db.pool.query("SELECT name FROM properties");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await deliver(refund, { type: "refund.updated" })).status).toBe(200);
+    await flushIncidents();
+  }
+  const { rows: [local] } = await db.pool.query("SELECT id,order_id FROM refunds WHERE stripe_refund_id=$1", [remoteId]);
+  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].text).toContain(property.name);
+  expect(alerts[0].text).toContain(local.id);
+  expect(alerts[0].text).toContain(local.order_id);
+  expect(alerts[0].text).toContain(remoteId);
+});
+
 it("concurrent Dashboard refund deliveries record one refund", async () => {
   const { session, token } = await paidOrder();
   const refund = { id: "re_dashboard_race", amount: 100, payment_intent: session.payment_intent, metadata: {}, status: "succeeded" };

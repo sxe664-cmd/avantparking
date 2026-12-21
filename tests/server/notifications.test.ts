@@ -1,6 +1,6 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { withProperty } from "../../lib/db";
-import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { flushIncidents, resetIncidentLimits, reportIncident } from "../../lib/server/incidents";
 import { startFakeSlack } from "../e2e/local-stack";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
@@ -646,5 +646,50 @@ test("a guest email accepted by SMTP is marked sent even when its health write f
   } finally {
     warn.mockRestore();
     await database.ownerPool.query("DROP TRIGGER reject_mail_health ON mail_account; DROP FUNCTION reject_mail_health()");
+  }
+});
+
+test("payment alerts reach the property's Slack and Brevo once per cause", async () => {
+  vi.stubEnv("ALERT_EMAIL", "developer@example.test");
+  try {
+    await saveMailAccount(smtpAccount, staffId);
+    const { rows: [property] } = await database.pool.query("SELECT name FROM properties");
+    const kinds = ["payment_settlement_failed", "stripe_webhook_failed", "refund_failed", "stripe_account_restricted", "checkout_missing"] as const;
+    for (const kind of kinds) {
+      const incident = { kind, error: new Error("private-guest@example.test PRIVATEPLATE 4242424242424242") };
+      reportIncident(incident);
+      await flushIncidents();
+      reportIncident(incident);
+      await flushIncidents();
+    }
+    reportIncident({ kind: "scheduled_job_failed" });
+    await flushIncidents();
+    expect(smtp.messages).toHaveLength(kinds.length);
+    for (const kind of kinds) {
+      const messages = smtp.messages.filter(message => message.subject?.includes(kind));
+      expect(messages).toHaveLength(1);
+      expect(messages[0].text).toContain(property.name);
+      expect(messages[0].text).toContain(kind);
+      expect(JSON.stringify(messages[0])).not.toMatch(/private-guest|PRIVATEPLATE|4242424242424242/);
+      expect(slack.messages.filter(message => message.text.includes(kind))).toHaveLength(1);
+    }
+  } finally { vi.stubEnv("ALERT_EMAIL", undefined); }
+});
+
+test("payment alert email works without Slack and skips an absent Brevo account", async () => {
+  vi.stubEnv("ALERT_EMAIL", "developer@example.test");
+  vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", undefined);
+  try {
+    reportIncident({ kind: "refund_failed" });
+    await flushIncidents();
+    expect(smtp.messages).toHaveLength(0);
+    await saveMailAccount(smtpAccount, staffId);
+    reportIncident({ kind: "checkout_missing" });
+    await flushIncidents();
+    expect(smtp.messages).toHaveLength(1);
+    expect(smtp.messages[0].text).toContain("checkout_missing");
+  } finally {
+    vi.stubEnv("ALERT_EMAIL", undefined);
+    vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
   }
 });

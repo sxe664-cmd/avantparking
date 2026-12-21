@@ -1,5 +1,5 @@
 import "server-only";
-import { currentPropertyId, unscopedQuery } from "../db";
+import { currentPropertyId, unscopedQuery, withProperty } from "../db";
 import { AppError } from "./errors";
 
 const definitions = {
@@ -7,6 +7,8 @@ const definitions = {
   guest_checkout_failed: ["error", "Guest checkout request failed"],
   payment_settlement_failed: ["error", "Payment return settlement failed"],
   stripe_webhook_failed: ["error", "Stripe webhook processing failed"],
+  refund_failed: ["error", "Stripe refund failed"],
+  scheduled_job_missed: ["error", "Parking scheduled job did not run"],
   scheduled_job_failed: ["error", "Parking scheduled job failed"],
   staff_mutation_failed: ["error", "Staff change failed"],
   settings_save_failed: ["error", "Settings could not be saved"],
@@ -20,7 +22,7 @@ const definitions = {
   mail_account_unreadable: ["error", "Saved mail account could not be read"],
 } as const satisfies Record<Kind, readonly ["error" | "warning", string]>;
 export type Kind = "stripe_account_restricted" | "guest_checkout_failed" | "payment_settlement_failed" | "stripe_webhook_failed" | "scheduled_job_failed" | "staff_mutation_failed"
-  | "settings_save_failed" | "database_connection_failed" | "checkout_expiry_failed"
+  | "refund_failed" | "scheduled_job_missed" | "settings_save_failed" | "database_connection_failed" | "checkout_expiry_failed"
   | "checkout_missing" | "mail_delivery_failed" | "notification_job_failed"
   | "notification_gave_up" | "mail_account_unreadable" | "unexpected_request_error";
 export type Job = "checkout" | "refund" | "notification" | "recent_refund" | "stripe_account";
@@ -77,6 +79,7 @@ const propertyNames = new Map<number, { name: string; expires: number }>();
 const fallbackLimits = new Map<string, number>();
 const activeDeliveries = new Set<string>();
 const pendingDeliveries = new Set<Promise<void>>();
+const MONEY_KINDS = new Set<Kind>(["payment_settlement_failed", "stripe_webhook_failed", "refund_failed", "stripe_account_restricted", "checkout_missing"]);
 const WINDOW_MS = 30 * 60_000;
 
 export function resetIncidentLimits(): void { fallbackLimits.clear(); }
@@ -104,16 +107,51 @@ export function reportIncident(incident: Incident): void {
       environment: process.env.NODE_ENV ?? "development", release: process.env.APP_RELEASE, ...ids, message };
     console.error(JSON.stringify(record));
     const fingerprint = JSON.stringify([propertyId ?? null, kind, job, detail.errorClass, detail.codes]);
-    const delivery = deliver(propertyId, fingerprint, kind, record, ids, detail).catch(() => {});
-    pendingDeliveries.add(delivery);
-    void delivery.then(() => pendingDeliveries.delete(delivery));
+    trackDelivery(deliver(propertyId, fingerprint, kind, record, ids, detail, "slack"));
+    if (propertyId !== undefined && MONEY_KINDS.has(kind) && process.env.ALERT_EMAIL) {
+      trackDelivery(deliver(propertyId, fingerprint + ":email", kind, record, ids, detail, "email"));
+    }
   } catch { /* Reporting never escapes into application control flow. */ }
 }
 
+function trackDelivery(work: Promise<void>): void {
+  const delivery = work.catch(() => {});
+  pendingDeliveries.add(delivery);
+  void delivery.then(() => pendingDeliveries.delete(delivery));
+}
+
+export async function recordCronFinish(): Promise<void> {
+  try {
+    await unscopedQuery("UPDATE properties SET cron_finished_at=now()");
+  } catch (error) {
+    reportIncident({ kind: "scheduled_job_failed", error });
+  }
+}
+
+let checkingCron = false;
+export function checkCronHeartbeat(): void {
+  if (checkingCron) return;
+  checkingCron = true;
+  trackDelivery((async () => {
+    try {
+      const stale = await unscopedQuery<{ id: number }>(
+        "SELECT id FROM properties WHERE cron_finished_at < now()-interval '3 minutes' OR (cron_finished_at IS NULL AND $1::boolean)",
+        [process.uptime() >= 300],
+      );
+      for (const { id } of stale) await withProperty(id, async () => reportIncident({ kind: "scheduled_job_missed" }));
+    } catch (error) {
+      reportIncident({ kind: "scheduled_job_failed", error });
+    } finally {
+      checkingCron = false;
+    }
+  })());
+}
+
 async function deliver(propertyId: number | undefined, fingerprint: string, kind: Kind, record: Record<string, unknown>,
-  ids: Record<string, string>, detail: ReturnType<typeof errorContext>): Promise<void> {
+  ids: Record<string, string>, detail: ReturnType<typeof errorContext>, channel: "slack" | "email"): Promise<void> {
   const webhook = process.env.SLACK_ALERT_WEBHOOK_URL;
-  if (!webhook) return;
+  const email = process.env.ALERT_EMAIL;
+  if (channel === "slack" ? !webhook : !email || propertyId === undefined) return;
   if ((fallbackLimits.get(fingerprint) ?? 0) > Date.now() || activeDeliveries.has(fingerprint)) return;
   activeDeliveries.add(fingerprint);
   let claimed = false;
@@ -147,16 +185,23 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
       `*Related IDs:* ${Object.entries(ids).map(([key, value]) => `${key}=${value}`).join(", ") || "none"}`,
       `*Error:* ${detail.errorClass} ${Object.entries(detail.codes).map(([key, value]) => `${key}=${value}`).join(" ")}`,
     ].map(mrkdwn).join("\n");
-    const signal = AbortSignal.timeout(3_000);
-    // Race also bounds transports that ignore AbortSignal.
-    const response = await Promise.race([
-      fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal }),
-      new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Alert timeout")), { once: true })),
-    ]);
-    if (!response.ok) throw new Error("Slack rejected alert");
+    if (channel === "email" && email && propertyId !== undefined) {
+      const { sendAccountEmail } = await import("./mail-account");
+      await withProperty(propertyId, () => sendAccountEmail({
+        to: email, subject: `Avant Parking: ${property} - ${kind}`, text,
+      }));
+    } else if (webhook) {
+      const signal = AbortSignal.timeout(3_000);
+      // Race also bounds transports that ignore AbortSignal.
+      const response = await Promise.race([
+        fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal }),
+        new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Alert timeout")), { once: true })),
+      ]);
+      if (!response.ok) throw new Error("Slack rejected alert");
+    }
     for (const [key, expires] of fallbackLimits) if (expires <= Date.now()) fallbackLimits.delete(key);
     fallbackLimits.set(fingerprint, Date.now() + WINDOW_MS);
-  } catch {
+  } catch (error) {
     fallbackLimits.delete(fingerprint);
     if (claimed) {
       try {
@@ -164,6 +209,7 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
           [propertyId, kind, fingerprint]);
       } catch { /* Slack and database both down: the next occurrence after the window posts. */ }
     }
+    if (channel === "email" && error instanceof AppError && error.code === "mail_not_configured") return;
     console.error(JSON.stringify({ property: record.property, kind: "incident_delivery_failed", message: "Incident alert delivery failed" }));
   } finally { activeDeliveries.delete(fingerprint); }
 }

@@ -6,7 +6,7 @@ vi.mock("../../lib/server/refunds",()=>({runRefundJob:async()=>{}}));
 vi.mock("../../lib/server/notifications",()=>({runNotificationJob:async()=>{}}));
 vi.mock("../../lib/server/refund-reconciliation",()=>({runRecentRefundJob:async()=>{}}));
 vi.mock("../../lib/server/stripe-account",()=>({runStripeAccountJob:async()=>{throw new Error("unavailable")}}));
-vi.mock("../../lib/server/incidents",()=>({reportIncident:vi.fn()}));
+vi.mock("../../lib/server/incidents",()=>({reportIncident:vi.fn(),recordCronFinish:vi.fn()}));
 import { POST } from "../../app/api/cron/route";
 import { reportIncident } from "../../lib/server/incidents";
 test("cron labels a failed Stripe account step",async()=>{
