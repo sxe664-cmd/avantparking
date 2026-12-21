@@ -317,7 +317,12 @@ Expected guest refusals and repeated account restriction events do not alert.
 Failed and canceled Stripe refunds, including refused refund creation, report the property, order and refund IDs. Payment settlement,
 webhook, refund, restricted account and missing checkout incidents also go to optional ALERT_EMAIL
 through the property's Brevo account. Slack and email each use the same per-property, per-cause
-30-minute repeat limit, with distinct refunds limited individually by refund ID. Email is skipped if the recipient or Brevo account is absent.
+30-minute repeat limit for recurring incidents. A refund entering failed status creates a durable
+alert obligation identified by its refund ID. Each configured channel records successful delivery
+in incident_alert_limits and the minute job retries outstanding deliveries. Historical delivered
+refund alerts and failures covered by a later successful replacement are considered handled.
+Email is skipped if the recipient or Brevo account is absent. A provider accepting a message
+while its response is lost can cause a duplicate after recovery.
 Every authorized cron run records its completion on each property. Health checks query the latest
 finish across all properties at most once per minute per process and report one scheduled_job_missed
 incident if it is older than three minutes, or if no finish exists after five minutes of process

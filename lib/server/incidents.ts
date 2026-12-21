@@ -79,6 +79,7 @@ const propertyNames = new Map<number, { name: string; expires: number }>();
 const fallbackLimits = new Map<string, number>();
 const activeDeliveries = new Set<string>();
 const pendingDeliveries = new Set<Promise<void>>();
+const unconfirmedRefundAlerts = new Set<string>();
 const MONEY_KINDS = new Set<Kind>(["payment_settlement_failed", "stripe_webhook_failed", "refund_failed", "stripe_account_restricted", "checkout_missing"]);
 const WINDOW_MS = 30 * 60_000;
 
@@ -122,6 +123,31 @@ function trackDelivery(work: Promise<void>): void {
   void delivery.then(() => pendingDeliveries.delete(delivery));
 }
 
+// The failed refund is the durable outbox entry. Each configured channel has its own receipt.
+export async function retryRefundAlerts(): Promise<void> {
+  const propertyId = currentPropertyId();
+  const slack = Boolean(process.env.SLACK_ALERT_WEBHOOK_URL);
+  const email = Boolean(process.env.ALERT_EMAIL);
+  if (propertyId === undefined || (!slack && !email)) return;
+  const refunds = await unscopedQuery<{ id: string; orderId: string; stripeRefundId: string | null }>(`
+    SELECT r.id,r.order_id,r.stripe_refund_id FROM refunds r
+    JOIN LATERAL (
+      SELECT min(coalesce(l.last_posted_at,to_timestamp(0))) AS last_attempt
+      FROM (VALUES ('', $2::boolean), (':email', $3::boolean)) channel(suffix,enabled)
+      LEFT JOIN incident_alert_limits l ON l.property_id=r.property_id AND l.kind='refund_failed'
+        AND l.fingerprint=format('[%s,"refund_failed","%s"]%s',r.property_id,r.id,channel.suffix)
+      WHERE channel.enabled AND (channel.suffix='' OR EXISTS (SELECT 1 FROM mail_account m WHERE m.property_id=r.property_id))
+        AND l.delivered_at IS NULL
+    ) due ON due.last_attempt IS NOT NULL
+    WHERE r.property_id=$1 AND r.status='failed'
+    ORDER BY due.last_attempt,r.created_at,r.id LIMIT 10
+  `, [propertyId, slack, email]);
+  for (const refund of refunds) {
+    reportIncident({ kind: "refund_failed", refundId: refund.id, orderId: refund.orderId,
+      stripeRefundId: refund.stripeRefundId ?? undefined });
+  }
+}
+
 export async function recordCronFinish(): Promise<void> {
   try {
     await unscopedQuery("UPDATE properties SET cron_finished_at=now()");
@@ -157,10 +183,20 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
   const webhook = process.env.SLACK_ALERT_WEBHOOK_URL;
   const email = process.env.ALERT_EMAIL;
   if (channel === "slack" ? !webhook : !email || propertyId === undefined) return;
-  if ((fallbackLimits.get(fingerprint) ?? 0) > Date.now() || activeDeliveries.has(fingerprint)) return;
+  const durable = kind === "refund_failed" && !!ids.refundId && propertyId !== undefined;
+  if ((!durable && (fallbackLimits.get(fingerprint) ?? 0) > Date.now()) || activeDeliveries.has(fingerprint)) return;
   activeDeliveries.add(fingerprint);
   let claimed = false;
+  const confirm = async () => {
+    await unscopedQuery("UPDATE incident_alert_limits SET delivered_at=now() WHERE property_id=$1 AND kind=$2 AND fingerprint=$3",
+      [propertyId, kind, fingerprint]);
+    unconfirmedRefundAlerts.delete(fingerprint);
+  };
   try {
+    if (durable && unconfirmedRefundAlerts.has(fingerprint)) {
+      await confirm();
+      return;
+    }
     let property = String(record.property);
     if (propertyId !== undefined && kind !== "database_connection_failed") {
       const cached = propertyNames.get(propertyId);
@@ -174,14 +210,19 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
       try {
         const rows = await unscopedQuery(`INSERT INTO incident_alert_limits(property_id,kind,fingerprint,last_posted_at) VALUES($1,$2,$3,now())
           ON CONFLICT(property_id,kind,fingerprint) DO UPDATE SET last_posted_at=now()
-          WHERE incident_alert_limits.last_posted_at <= now()-interval '30 minutes' RETURNING kind`, [propertyId, kind, fingerprint]);
+          WHERE incident_alert_limits.delivered_at IS NULL
+            AND incident_alert_limits.last_posted_at <= now()-($4::int * interval '1 minute') RETURNING kind`,
+          [propertyId, kind, fingerprint, durable ? 1 : 30]);
         if (!rows.length) {
           // Another process posted recently: remember it, so a later outage can't post a duplicate.
-          fallbackLimits.set(fingerprint, Date.now() + WINDOW_MS);
+          if (!durable) fallbackLimits.set(fingerprint, Date.now() + WINDOW_MS);
           return;
         }
         claimed = true;
-      } catch { /* Database down: the process limit above decides. */ }
+      } catch (error) {
+        if (durable) throw error;
+        /* Database down: the process limit above decides. */
+      }
     }
     const text = [
       `${property} · ${record.message} (${record.severity})`,
@@ -204,11 +245,16 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
       ]);
       if (!response.ok) throw new Error("Slack rejected alert");
     }
+    if (durable) {
+      unconfirmedRefundAlerts.add(fingerprint);
+      await confirm();
+      return;
+    }
     for (const [key, expires] of fallbackLimits) if (expires <= Date.now()) fallbackLimits.delete(key);
     fallbackLimits.set(fingerprint, Date.now() + WINDOW_MS);
   } catch (error) {
     fallbackLimits.delete(fingerprint);
-    if (claimed) {
+    if (claimed && !durable) {
       try {
         await unscopedQuery("UPDATE incident_alert_limits SET last_posted_at=to_timestamp(0) WHERE property_id=$1 AND kind=$2 AND fingerprint=$3",
           [propertyId, kind, fingerprint]);

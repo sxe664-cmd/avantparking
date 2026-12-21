@@ -699,6 +699,96 @@ it("alerts once for each Stripe refund creation refused with HTTP 400", async ()
   }
 });
 
+it("alerts on a refused refund even if a subsequent order lookup fails", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.query;
+  const fault = vi.spyOn(database, "query").mockImplementation(async (sql, params) => {
+    if (sql.includes("SELECT order_id FROM refunds")) throw new Error("Database lookup interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
+  expect(refund.status).toBe("failed");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+});
+
+it.each(["pending", "succeeded", "failed"])("alerts once when an app refund created as %s fails", async initialStatus => {
+  const { session } = await paidOrder();
+  refundStatus = initialStatus;
+  const local = await refundOrder(session.metadata.order_id, 100, "Guest refund", staffId);
+  const [remote] = refundsByKey.values();
+  remote.status = "failed";
+  expect((await deliver(remote, { type: "refund.failed" })).status).toBe(200);
+  await flushIncidents();
+  expect((await db.pool.query("SELECT status FROM refunds WHERE id=$1", [local.id])).rows).toEqual([{ status: "failed" }]);
+  const alerts = () => slack.messages.filter(message => message.text.includes(local.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  refundStatus = "succeeded";
+  await refundOrder(session.metadata.order_id, 100, "Replacement refund", staffId);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await db.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+    resetIncidentLimits();
+    await runRecentRefundJob(performance.now() + 58_000);
+    await runScheduledJob();
+    await flushIncidents();
+  }
+  expect(alerts()).toHaveLength(1);
+});
+
+it("retries a refund alert after its first database claim fails", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.unscopedQuery;
+  const fault = vi.spyOn(database, "unscopedQuery").mockImplementation(async (sql, params) => {
+    if (sql.includes("INSERT INTO incident_alert_limits")) throw new Error("Database claim interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
+  expect(refund.status).toBe("failed");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(0);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+});
+
+it("does not repost a delivered refund alert when saving its receipt is interrupted", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.unscopedQuery;
+  const fault = vi.spyOn(database, "unscopedQuery").mockImplementation(async (sql, params) => {
+    if (sql.includes("SET delivered_at")) throw new Error("Database receipt interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id FROM refunds");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  await db.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+  expect((await db.ownerPool.query("SELECT delivered_at FROM incident_alert_limits WHERE kind='refund_failed'")).rows[0].delivered_at).not.toBeNull();
+});
+
 it.each(["failed", "canceled"])("alerts when a Stripe Dashboard refund is %s", async status => {
   const { session } = await paidOrder();
   const remoteId = "re_123456789012345678901234";
