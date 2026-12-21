@@ -22,6 +22,7 @@ export function ParkingSign({ brand, qr, settings }: { brand: Brand; qr: { png: 
         {settings.hourlyEnabled && <li>{formatMoney(settings.hourlyRateCents)} per hour</li>}
         {settings.overnightEnabled && <li>{formatMoney(settings.nightlyRateCents)} per night</li>}
       </ul>
+      <p className="mt-3 text-xl font-semibold">Pay within {settings.payWithinMinutes} minutes of parking.</p>
       <ol role="list" className={styles.steps}>
         <li>Scan the QR code</li>
         <li>Enter your vehicle details and email</li>

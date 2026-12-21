@@ -6,9 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import type { ActionResult, Settings, SettingsInput } from "@/lib/types";
+import type { ActionResult, SettingsInput } from "@/lib/types";
 
-type FieldName = keyof SettingsInput;
+import type { LotSettings } from "@/lib/server/settings";
+
+type FieldName = keyof SettingsInput | "payWithinMinutes" | "lotDirections";
 
 const sectionClass = "space-y-5 rounded-xl border bg-card p-5 sm:p-6";
 const gridClass = "grid gap-5 sm:grid-cols-2";
@@ -23,7 +25,7 @@ export function SettingsForm({
   timezones,
   qrSection,
 }: {
-  settings: Settings;
+  settings: LotSettings;
   timezones: string[];
   qrSection: ReactNode;
 }) {
@@ -106,6 +108,16 @@ export function SettingsForm({
             {textField("checkoutTime", "Overnight checkout time", {
               type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
             })}
+            {textField("payWithinMinutes", "Pay within (minutes)", {
+              type: "number", min: 5, max: 240, step: 1, defaultValue: settings.payWithinMinutes,
+            }, "Time guests have to pay after parking. They can pay where they have a signal or Wi-Fi.")}
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="lotDirections">Directions to the lot</Label>
+              <textarea {...fieldProps("lotDirections")} defaultValue={settings.lotDirections} maxLength={500} rows={3}
+                className="w-full rounded-md border border-input bg-card p-3 text-sm" />
+              <p className="text-sm text-muted-foreground">Optional. Included in parking confirmation emails. Up to 500 characters.</p>
+              {fieldError("lotDirections")}
+            </div>
           </div>
         </section>
 

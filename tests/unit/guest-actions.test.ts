@@ -17,7 +17,8 @@ import { getPermitByToken, startCheckout, startExtension } from "../../lib/serve
 import { extendAction, registerAction } from "../../app/(guest)/actions";
 import type { GuestPermit, Settings } from "../../lib/types";
 
-const settings: Settings = {
+const settings: Settings & {payWithinMinutes:number;lotDirections:string} = {
+  payWithinMinutes:30,lotDirections:"",
   id: 1, propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,

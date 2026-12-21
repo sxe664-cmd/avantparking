@@ -693,3 +693,21 @@ test("payment alert email works without Slack and skips an absent Brevo account"
     vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
   }
 });
+
+test.each(["", "Use the north gate. <script>alert('x')</script> & turn left."])("confirmation directions are optional escaped text: %s", async directions => {
+  await saveMailAccount(smtpAccount, staffId);
+  await database.pool.query("UPDATE settings SET lot_directions=$1", [directions]);
+  await notification();
+  await runNotificationJob(cronDeadline());
+  expect(smtp.messages).toHaveLength(1);
+  const message = smtp.messages[0];
+  if (directions) {
+    expect(message.text).toContain("Directions to the lot: " + directions);
+    expect(message.html).toContain("Directions to the lot");
+    expect(message.html).toContain("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; turn left.");
+    expect(message.html).not.toContain("<script>");
+  } else {
+    expect(message.text).not.toContain("Directions to the lot");
+    expect(message.html).not.toContain("Directions to the lot");
+  }
+});
