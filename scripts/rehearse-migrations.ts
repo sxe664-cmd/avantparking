@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
 import { connectionOptions, runMigration } from './setup-supabase';
+import { separationProblems } from './property-separation';
 
 type Check = { name: string; ok: boolean; detail?: string };
 
@@ -64,7 +65,9 @@ export async function rehearse(client: ClientBase, directory = join(process.cwd(
         checks.push({ name: 'refuses parking functions for the owner', ok: /run only through the app/.test((error as Error).message) });
       }
       await client.query('ROLLBACK TO SAVEPOINT probe');
-      await client.query('SAVEPOINT separation');
+      // The same design rules the test suite holds the migrated database to.
+      const problems = await separationProblems(client);
+      checks.push({ name: 'property separation matches the tested design', ok: !problems.length, detail: problems.join('; ') || undefined });      await client.query('SAVEPOINT separation');
       try {
         // Another property with a car on it, so the check means something on a database with one property.
         // The slug is random so it cannot collide with a real property's.

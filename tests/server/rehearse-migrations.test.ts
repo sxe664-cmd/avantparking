@@ -39,7 +39,8 @@ test("rehearses this branch's migrations on a production-level database and chan
     expect(result.pending[0]).toBe('0016_properties.sql');
     expect(result.checks.filter(check => !check.ok)).toEqual([]);
     expect(result.checks.map(check => check.name)).toEqual(expect.arrayContaining([
-      'keeps every row', 'refuses parking functions for the owner', 'the app role sees only its property', 'rolls back completely']));
+      'keeps every row', 'refuses parking functions for the owner', 'property separation matches the tested design',
+      'the app role sees only its property', 'rolls back completely']));
   } finally { client.release(); }
   expect(await snapshot()).toEqual(before);
 });
@@ -161,4 +162,10 @@ test('SELECT INTO a table is refused cleanly, and CREATE TABLE AS is the form th
 test('a migration that pins every request to one property fails the separation check', async () => {
   const checks = await rehearseWith('BEGIN;\nCREATE OR REPLACE FUNCTION public.current_property_id() RETURNS integer LANGUAGE sql STABLE AS $$ SELECT 1 $$;\nCOMMIT;\n');
   expect(checks.find(check => check.name === 'the app role sees only its property')).toMatchObject({ ok: false });
+});
+
+test('a migration that lets the app write into another property fails the design check', async () => {
+  const checks = await rehearseWith('BEGIN;\nALTER POLICY property_scope ON public.permits WITH CHECK (true);\nCOMMIT;\n');
+  expect(checks.find(check => check.name === 'property separation matches the tested design')).toMatchObject({
+    ok: false, detail: 'permits does not have exactly the property policy with row level security on' });
 });
