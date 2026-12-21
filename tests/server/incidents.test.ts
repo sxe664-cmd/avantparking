@@ -8,6 +8,7 @@ vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
   if (injected.outage) throw new Error("database unavailable");
   if (sql.includes("SELECT id FROM properties")) return [{id:1}];
   if (sql.includes("SELECT name FROM properties")) return [{name:"Fault Hotel"}];
+  if (sql.includes("FROM refunds r")) return [];
   if (sql.includes("incident_alert_limits")) return [{kind:"claimed"}];
   if (injected.fail) throw new Error("unique-guest@example.test SECRETPLATE");
   return [];

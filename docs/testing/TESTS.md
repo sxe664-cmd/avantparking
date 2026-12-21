@@ -111,3 +111,4 @@ Guest refusal is also checked by tests/server/stripe.test.ts, 'guests cannot sta
 Stripe account safety in `tests/server/stripe-convergence.test.ts` covers permanent account locking for all Stripe order statuses, same-account key rotation, pre-order account changes, reverse-order concurrent readiness fetches, restriction alerts, and five-minute retry timing after a failed check.
 
 - tests/server/staff-access.test.ts checks scoped listing and removal, self-removal refusal, next-request denial, preserved staff history, rejoining and membership audit counts.
+Monitoring gaps: checkout tests cover failed and canceled Stripe refunds through the webhook and fake Slack; cron-properties tests cover persisted finish, startup grace, missed-run alerts and HTTP 200; notification tests cover the five money incident kinds through fake Slack and SMTP, repeat suppression, and absent Brevo or Slack configuration.

@@ -1,5 +1,5 @@
 import { runStripeAccountJob } from "@/lib/server/stripe-account";
-import { reportIncident } from "@/lib/server/incidents";
+import { recordCronFinish, reportIncident } from "@/lib/server/incidents";
 import { runCheckoutJob } from "@/lib/server/checkout";
 import { timingSafeEqual } from "node:crypto";
 import { withProperty } from "@/lib/db";
@@ -19,29 +19,33 @@ export async function POST(request: Request): Promise<Response> {
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const jobs = ["checkout", "refund", "notification", "recent_refund", "stripe_account"] as const;
-  let failures = 0;
-  let propertyIds: number[];
-  try { propertyIds = await listPropertyIds(); } catch (error) {
-    reportIncident({ kind: "scheduled_job_failed", error });
-    return Response.json({ error: "Parking cron failed" }, { status: 500 });
-  }
-  // A few properties at a time share the deadline, so one slow property cannot hold up the rest.
-  const queue = [...propertyIds];
-  const runNext = async (): Promise<void> => {
-    for (let propertyId = queue.shift(); propertyId !== undefined; propertyId = queue.shift()) {
-      const id = propertyId;
-      await withProperty(id, async () => {
-        const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline), runStripeAccountJob(deadline)]);
-        results.forEach((result, index) => {
-          if (result.status === "rejected") {
-            failures++;
-            reportIncident({ kind: "scheduled_job_failed", job: jobs[index], error: result.reason });
-          }
-        });
-      });
+  try {
+    const jobs = ["checkout", "refund", "notification", "recent_refund", "stripe_account"] as const;
+    let failures = 0;
+    let propertyIds: number[];
+    try { propertyIds = await listPropertyIds(); } catch (error) {
+      reportIncident({ kind: "scheduled_job_failed", error });
+      return Response.json({ error: "Parking cron failed" }, { status: 500 });
     }
-  };
-  await Promise.all(Array.from({ length: PROPERTIES_AT_ONCE }, runNext));
-  return failures ? Response.json({ error: "Parking cron failed" }, { status: 500 }) : Response.json({ ok: true });
+    // A few properties at a time share the deadline, so one slow property cannot hold up the rest.
+    const queue = [...propertyIds];
+    const runNext = async (): Promise<void> => {
+      for (let propertyId = queue.shift(); propertyId !== undefined; propertyId = queue.shift()) {
+        const id = propertyId;
+        await withProperty(id, async () => {
+          const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline), runStripeAccountJob(deadline)]);
+          results.forEach((result, index) => {
+            if (result.status === "rejected") {
+              failures++;
+              reportIncident({ kind: "scheduled_job_failed", job: jobs[index], error: result.reason });
+            }
+          });
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: PROPERTIES_AT_ONCE }, runNext));
+    return failures ? Response.json({ error: "Parking cron failed" }, { status: 500 }) : Response.json({ ok: true });
+  } finally {
+    await recordCronFinish();
+  }
 }

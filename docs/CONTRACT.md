@@ -314,6 +314,19 @@ settlement failures, webhook processing failures, settings saves and webhook reg
 failed scheduled jobs, missing checkout sessions and checkout expiry failures are reported.
 An account changing from charges enabled to restricted is reported once per transition.
 Expected guest refusals and repeated account restriction events do not alert.
+Failed and canceled Stripe refunds, including refused refund creation, report the property, order and refund IDs. Payment settlement,
+webhook, refund, restricted account and missing checkout incidents also go to optional ALERT_EMAIL
+through the property's Brevo account. Slack and email each use the same per-property, per-cause
+30-minute repeat limit for recurring incidents. A refund entering failed status creates a durable
+alert obligation identified by its refund ID. Each configured channel records successful delivery
+in incident_alert_limits and the minute job retries outstanding deliveries. The guarantee starts
+with migration 0033: refunds that failed before it are marked handled, so a deploy replays no alerts.
+Email is skipped if the recipient or Brevo account is absent. A provider accepting a message
+while its response is lost can cause a duplicate after recovery.
+Every authorized cron run records its completion on each property. Health checks query the latest
+finish across all properties at most once per minute per process and report one scheduled_job_missed
+incident if it is older than three minutes, or if no finish exists after five minutes of process
+uptime. The health response stays HTTP 200.
 
 Setup seeds property 1 from `STRIPE_SECRET_KEY` only when no key is saved. The same key is a no-op.
 A different environment key stops setup and directs staff to Settings. Going live requires saving

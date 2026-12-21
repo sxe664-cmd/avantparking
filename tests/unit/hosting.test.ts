@@ -1,6 +1,6 @@
 import { rootCertificates } from 'node:tls';
 import { describe, expect, it } from 'vitest';
-import { deploymentProblems, hostingProblems, overrides, runtimeVars, serviceReadiness } from '../../scripts/hosting';
+import { deploymentProblems, hostingProblems, optionalRuntimeVars, overrides, runtimeVars, serviceReadiness } from '../../scripts/hosting';
 
 const valid = {
   STRIPE_SECRET_KEY: 'sk_test_example',
@@ -132,7 +132,7 @@ describe('shared deployment decision', () => {
   it('accepts a complete deployment', () => {
     expect(deploymentProblems(env, undefined)).toEqual([]);
   });
-  it.each(runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL'))('refuses blank required %s', name => {
+  it.each(runtimeVars.filter(name => !optionalRuntimeVars.includes(name)))('refuses blank required %s', name => {
     expect(deploymentProblems({ ...env, [name]: '   ' }, undefined).join(' ')).toContain(name);
   });
   it('includes the observed backup refusal in the same decision', () => {
