@@ -13,7 +13,7 @@ beforeAll(async () => {
   await db.pool.query('UPDATE settings SET capacity=1 WHERE id=1');
   const { permit_id, order_id } = (await db.pool.query(`
     SELECT * FROM reserve_permit('101','EARLY1','','','guest@example.com','overnight',1,2000,2000,
-      now()-interval '1 minute',now()+interval '1 second',now()+interval '36 minutes')
+      now()-interval '1 minute',now()+interval '1 second',now()+interval '36 minutes','2026-12-21')
   `)).rows[0];
   await db.pool.query("UPDATE orders SET stripe_session_id='cs_early' WHERE id=$1", [order_id]);
   await db.pool.query('SELECT pg_sleep(1.1)');
@@ -35,7 +35,7 @@ beforeAll(async () => {
   `)).rows[0];
   const cancelled = (await db.pool.query(`
     SELECT * FROM reserve_permit('102','CANCEL1','','','cancelled@example.com','hourly',60,300,300,
-      now(),now()+interval '1 hour',now()+interval '36 minutes')
+      now(),now()+interval '1 hour',now()+interval '36 minutes','2026-12-21')
   `)).rows[0];
   await db.pool.query("UPDATE orders SET stripe_session_id='cs_cancelled' WHERE id=$1", [cancelled.order_id]);
   await db.pool.query("SELECT cancel_permit($1,'Cancelled before payment assignment',$2)", [cancelled.permit_id, staffId]);

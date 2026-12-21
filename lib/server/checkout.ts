@@ -1,3 +1,4 @@
+import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 import "server-only";
 import { reportIncident } from "@/lib/server/incidents";
 import type Stripe from "stripe";
@@ -167,7 +168,7 @@ async function openCheckout(
   }
 }
 
-export async function startCheckout(registrationInput: RegistrationInput): Promise<{ url: string; token: string }> {
+export async function startCheckout(registrationInput: RegistrationInput, termsVersion: string = TERMS_VERSION): Promise<{ url: string; token: string }> {
   const parsed = registrationSchema.safeParse(registrationInput);
   if (!parsed.success) throw new AppError("invalid_registration", parsed.error.issues[0].message);
   const { plate, make, email, mode, quantity } = parsed.data;
@@ -178,9 +179,9 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
     // The three NULLs are room, color and phone, which guests are not asked for.
-    "SELECT * FROM reserve_guest_permit(NULL,$1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,NULL)",
+    "SELECT * FROM reserve_guest_permit(NULL,$1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11)",
     [plate, make, email, mode, quantity, priced.unitRateCents,
-      priced.amountCents, priced.startsAt, priced.endsAt, holdUntil],
+      priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, termsVersion],
   );
   const { url } = await openCheckout(origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt, true);
   return { url, token: createPermitToken(reservation.permitId) };

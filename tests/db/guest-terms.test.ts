@@ -1,0 +1,20 @@
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { startDatabase } from "./harness";
+let db: Awaited<ReturnType<typeof startDatabase>>;
+beforeAll(async () => { db = await startDatabase(); });
+afterAll(async () => { if (db) await db.stop(); });
+it("refuses an initial order without acceptance and stores the accepted version and server time", async () => {
+  const reserve = (version: string | null) => db.pool.query(`SELECT * FROM reserve_guest_permit(NULL,'TERMS1','Toyota',NULL,'terms@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',NULL,$1)`, [version]);
+  await expect(reserve(null)).rejects.toMatchObject({ code: "23514" });
+  const before = (await db.pool.query("SELECT clock_timestamp() AS time")).rows[0].time;
+  const held = (await reserve("2026-12-21")).rows[0];
+  const order = (await db.pool.query("SELECT terms_version,terms_accepted_at FROM orders WHERE id=$1", [held.order_id])).rows[0];
+  expect(order.terms_version).toBe("2026-12-21");
+  expect(order.terms_accepted_at.getTime()).toBeGreaterThanOrEqual(before.getTime());
+  expect(order.terms_accepted_at.getTime()).toBeLessThanOrEqual(Date.now());
+  await db.pool.query("UPDATE orders SET stripe_session_id='cs_terms' WHERE id=$1", [held.order_id]);
+  await db.pool.query("SELECT settle_order($1,'cs_terms','pi_terms',300)", [held.order_id]);
+  const permit = (await db.pool.query("SELECT ends_at::text AS ends_at FROM permits WHERE id=$1", [held.permit_id])).rows[0];
+  const extension = (await db.pool.query(`SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$2::timestamptz+interval '1 hour',now()+interval '36 minutes')`, [held.permit_id,permit.ends_at])).rows[0];
+  expect((await db.pool.query("SELECT terms_version,terms_accepted_at FROM orders WHERE id=$1", [extension.order_id])).rows[0]).toEqual({terms_version:null,terms_accepted_at:null});
+});

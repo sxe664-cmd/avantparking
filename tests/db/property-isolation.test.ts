@@ -17,7 +17,7 @@ beforeAll(async () => {
   await db.ownerPool.query(`INSERT INTO auth.users VALUES ($1,'two@example.com')`, [staffAtTwo]);
   await db.ownerPool.query(`INSERT INTO staff(user_id,email,property_id) VALUES ($1,'two@example.com',2)`, [staffAtTwo]);
   [{ id: permitAtOne }] = await withProperty(1, () => query<{ id: string }>(`SELECT permit_id AS id FROM reserve_guest_permit(NULL,'SAME1','Ford',NULL,
-    'guest@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL)`));
+    'guest@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL,'2026-12-21')`));
 });
 afterAll(async () => { vi.unstubAllEnvs(); await db?.stop(); });
 
@@ -30,7 +30,7 @@ test('a property sees, changes and counts only its own rows', async () => {
     expect(await query('SELECT id FROM properties')).toEqual([{ id: 2 }]);
     // Property 1's lot is full; property 2's capacity of 1 is still free, and the same plate may park here.
     const [held] = await query<{ id: string }>(`SELECT permit_id AS id FROM reserve_guest_permit(NULL,'SAME1','Ford',NULL,
-      'guest@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL)`);
+      'guest@example.com','hourly',60,300,300,now(),now()+interval '1 hour',now()+interval '30 minutes',NULL,'2026-12-21')`);
     expect(held.id).toEqual(expect.any(String));
   });
   expect(await withProperty(1, () => query('SELECT plate FROM permits'))).toEqual([{ plate: 'SAME1' }]);
