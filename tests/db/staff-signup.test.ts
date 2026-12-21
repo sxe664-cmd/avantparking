@@ -1,13 +1,20 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { startDatabase } from './harness';
 import { readFile } from 'node:fs/promises';
+import { runMigration } from '../../scripts/setup-supabase';
 import { addProperty } from '../../scripts/add-property';
 
 let db: Awaited<ReturnType<typeof startDatabase>>;
 beforeAll(async () => {
   db = await startDatabase('0022_staff_signup.sql');
   await db.ownerPool.query('CREATE ROLE supabase_auth_admin NOLOGIN');
-  await db.ownerPool.query(await readFile('supabase/migrations/0022_staff_signup.sql', 'utf8'));
+  const client = await db.ownerPool.connect();
+  try {
+    await client.query('BEGIN');
+    await runMigration(client, await readFile('supabase/migrations/0022_staff_signup.sql', 'utf8'));
+    await runMigration(client, await readFile('supabase/migrations/0023_property_pages.sql', 'utf8'));
+    await client.query('COMMIT');
+  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 });
 afterAll(async () => { await db?.stop(); });
 
@@ -64,4 +71,19 @@ test('scoped first-time settings use property timezone and defaults without over
     expect((await client.query(`SELECT capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes FROM settings`)).rows)
       .toEqual([{ capacity: 12, hourly_rate_cents: 300, nightly_rate_cents: 2000, hourly_durations: [1,2,4,8,12], overnight_durations: [1,2,3,4,5,7], checkout_time: '11:00:00', timezone: 'America/Denver', reminder_minutes: 30 }]);
   } finally { await client.query('ROLLBACK'); client.release(); }
+});
+
+
+test('adding and replacing a logo is idempotent and preserves existing property details', async () => {
+  const logo = { bytes: Buffer.from([137,80,78,71,13,10,26,10]), type: 'image/png' };
+  const input = { slug: 'branded-hotel', name: 'Branded Hotel', timezone: 'UTC', logo };
+  expect(await addProperty(db.ownerPool, input)).toBe('created');
+  expect(await addProperty(db.ownerPool, input)).toBe('unchanged');
+  const replacement = { bytes: Buffer.from([255,216,255,224]), type: 'image/jpeg' };
+  expect(await addProperty(db.ownerPool, { ...input, name: 'Ignored', timezone: 'America/Chicago', logo: replacement })).toBe('unchanged');
+  expect(await addProperty(db.ownerPool, { ...input, logo: replacement })).toBe('unchanged');
+  expect((await db.ownerPool.query('SELECT name,timezone,logo,logo_type FROM properties WHERE slug=$1', [input.slug])).rows)
+    .toEqual([{ name: input.name, timezone: input.timezone, logo: replacement.bytes, logo_type: replacement.type }]);
+  expect(await addProperty(db.ownerPool, { slug: input.slug, name: input.name, timezone: input.timezone })).toBe('unchanged');
+  expect((await db.ownerPool.query('SELECT logo FROM properties WHERE slug=$1', [input.slug])).rows[0].logo).toEqual(replacement.bytes);
 });

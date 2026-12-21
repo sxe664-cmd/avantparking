@@ -1,5 +1,6 @@
 import "server-only";
-import { unscopedQuery, withProperty } from "@/lib/db";
+import { query, unscopedQuery, withProperty } from "@/lib/db";
+import { isPropertySlug } from "../property-slug";
 import { AppError } from "./errors";
 import { verifyPermitToken } from "../token";
 
@@ -52,4 +53,28 @@ export async function withStripePayment<T>(
 /** Every property's ID, for scheduled jobs that run each property under its own scope. */
 export async function listPropertyIds(): Promise<number[]> {
   return (await unscopedQuery<{ id: number }>("SELECT id FROM properties ORDER BY id")).map(p => p.id);
+}
+
+/** Resolve the public address before entering the property's RLS scope. */
+export async function withPropertySlug<T>(slug: string, fn: () => Promise<T>): Promise<T> {
+  if (!isPropertySlug(slug)) throw new AppError("property_not_found", "This parking property does not exist.");
+  const [property] = await unscopedQuery<{ id: number }>("SELECT id FROM properties WHERE slug=$1", [slug]);
+  if (!property) throw new AppError("property_not_found", "This parking property does not exist.");
+  return withProperty(property.id, fn);
+}
+
+export async function propertyBrand(): Promise<{ slug: string; name: string; hasLogo: boolean }> {
+  const [property] = await query<{ slug: string; name: string; hasLogo: boolean }>(
+    "SELECT slug, name, logo IS NOT NULL AS has_logo FROM properties",
+  );
+  if (!property) throw new AppError("property_not_found", "This parking property does not exist.");
+  return property;
+}
+
+export async function propertyLogo(slug: string): Promise<{ bytes: Buffer; type: string } | undefined> {
+  if (!isPropertySlug(slug)) return undefined;
+  const [logo] = await unscopedQuery<{ bytes: Buffer; type: string }>(
+    "SELECT logo AS bytes, logo_type AS type FROM properties WHERE slug=$1 AND logo IS NOT NULL", [slug],
+  );
+  return logo;
 }
