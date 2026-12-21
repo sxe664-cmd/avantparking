@@ -565,6 +565,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   async function signUp(email: string) {
     await page.goto('/staff/signup');
     await waitForHydration(page);
+    if (email === 'personal@example.test') await capture(page, 'setup-1-signup');
     await page.getByLabel('Name', { exact: true }).fill('Parking Staff');
     await page.getByLabel('Work email', { exact: true }).fill(email);
     await page.getByLabel('Password', { exact: true }).fill(password);
@@ -581,6 +582,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
     await expect(page.getByRole('heading', { name: 'Which property?' })).toBeVisible();
     await waitForHydration(page);
     await expect(page.getByLabel('Setup progress')).toContainText('2 of 6');
+    await capture(page, 'setup-2-property');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(appAlert(page)).toContainText('Pick a property to continue.');
     await page.getByLabel('Search properties').fill('Signup Property');
@@ -599,6 +601,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   const first = 'signup-first@avantstay.com';
   await signUp(first);
   await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
+  await capture(page, 'setup-1a-inbox');
   const oldLink = await confirmation(first);
   const unconfirmed = await request.post(`${urls.auth}/auth/v1/token?grant_type=password`, { data: { email: first, password } });
   expect(unconfirmed.status()).toBe(400);
@@ -616,25 +619,30 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await waitForHydration(page);
   await expect(page.getByLabel('Setup progress')).toContainText('3 of 6');
   await expect(page.getByLabel('Lot name', { exact: true })).toHaveValue('Public lot');
+  await capture(page, 'setup-3-lot');
   await page.getByLabel('Spaces', { exact: true }).fill('12');
   await page.getByLabel('Hourly rate ($)', { exact: true }).fill('4.25');
   await page.getByLabel('Nightly rate ($)', { exact: true }).fill('19.50');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/payments`);
   await expect(page.getByLabel('Setup progress')).toContainText('4 of 6');
+  await capture(page, 'setup-4-payments');
   await expect(page.getByRole('link', { name: 'Where do I find this?' })).toHaveAttribute('href', 'https://dashboard.stripe.com/apikeys');
   await page.getByRole('link', { name: 'Skip for now', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/email`);
   await expect(page.getByLabel('Setup progress')).toContainText('5 of 6');
+  await capture(page, 'setup-5-email');
   await page.getByRole('link', { name: 'Skip for now', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/sign`);
   await expect(page.getByLabel('Setup progress')).toContainText('6 of 6');
   await expect(page.getByRole('article')).toContainText('$4.25 per hour');
   await expect(page.getByRole('button', { name: 'Print sign' })).toBeVisible();
+  await capture(page, 'setup-6-sign');
   await page.getByRole('button', { name: 'Go to dashboard', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff`);
   await expect(page.getByRole('heading', { name: 'Parking dashboard' })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Payments are not set up yet' })).toBeVisible();
+  await capture(page, 'setup-dashboard-banner');
   await expect(page.getByRole('region', { name: 'Parking metrics' })).toContainText('0 of 12');
   await expect(page.getByText('FIRSTLOT', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
