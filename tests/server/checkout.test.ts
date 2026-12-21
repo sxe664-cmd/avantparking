@@ -1,4 +1,5 @@
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { getStripe } from "../../lib/server/stripe";
 import { startFakeSlack } from "../e2e/local-stack";
 import { once } from "node:events";
@@ -7,6 +8,7 @@ import Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
+import { registerAction } from "@/app/(guest)/actions";
 import * as database from "@/lib/db";
 import { getPermitByToken, runCheckoutJob, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { AppError } from "@/lib/server/errors";
@@ -35,7 +37,7 @@ const sessions = new Map<string, SyntheticSession>();
 it("voids checkout and preserves its exception before slow incident delivery completes", async () => {
   const original = new Error("original checkout failure");
   const malformed = Object.assign(new Error("expiry failure"), { stack: 42 });
-  const expire = vi.spyOn(getStripe().checkout.sessions, "expire").mockRejectedValue(malformed);
+  const expire = vi.spyOn((await getStripe()).checkout.sessions, "expire").mockRejectedValue(malformed);
   const realQuery = database.query;
   const spy = vi.spyOn(database, "query").mockImplementation(async (sql, params) => {
     if (sql.includes("UPDATE orders SET stripe_session_id")) throw original;
@@ -149,6 +151,7 @@ beforeAll(async () => {
   smtp = await startFakeSmtp();
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
   await saveMailAccount(smtpAccount, staffId);
+  await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId);
 }, 120_000);
 
 afterAll(async () => {
@@ -780,4 +783,40 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
   expect(slack.messages[0].text).toContain(session.metadata.order_id);
   expect(slack.messages[0].text).toContain("code=resource_missing");
   expect(JSON.stringify(slack.messages)).not.toMatch(/guest@example.com|TEST-1/);
+});
+
+it("a property without a key gets a plain refusal and no incident", async () => {
+  await db.pool.query("DELETE FROM stripe_accounts");
+  try {
+    await expect(startCheckout(registration)).rejects.toMatchObject({ code: "payments_not_configured", message: "This lot is not taking payments yet." });
+    const { rows: [property] } = await db.pool.query("SELECT slug FROM properties WHERE id=1");
+    const form = new FormData();
+    for (const [name, value] of Object.entries(registration)) form.set(name, String(value));
+    const quoted = await registerAction(property.slug, { ok: true }, form);
+    const updated = quoted.updatedQuote!;
+    expect(updated).toBeDefined();
+    form.set("endsAt", updated.endsAt);
+    form.set("amountCents", String(updated.amountCents));
+    expect(await registerAction(property.slug, { ok: true }, form))
+      .toEqual({ ok: false, error: "This lot is not taking payments yet." });
+    await flushIncidents();
+    expect(slack.messages).toEqual([]);
+    expect((await db.pool.query("SELECT id FROM orders")).rows).toEqual([]);
+  } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
+});
+
+
+it("Stripe initialization failure on a known checkout still reports a webhook incident", async () => {
+  const { session } = await open();
+  session.status = "complete";
+  session.payment_status = "paid";
+  await db.pool.query("DELETE FROM stripe_accounts");
+  try {
+    const response = await deliver(session);
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("Stripe webhook processing failed");
+    await flushIncidents();
+    expect(slack.messages).toHaveLength(1);
+    expect(slack.messages[0].text).toContain("stripe_webhook_failed");
+  } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
 });

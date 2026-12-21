@@ -1,13 +1,16 @@
 import "server-only";
 import Stripe from "stripe";
+import { currentPropertyId } from "../db";
+import { readStripeCredential } from "./stripe-account";
 import { AppError } from "./errors";
 
-let stripe: { key: string; base: string | undefined; client: Stripe } | undefined;
+const clients = new Map<number, { key: string; base: string | undefined; client: Stripe }>();
 
 export const STRIPE_REQUEST_TIMEOUT_MS = 5_000;
 
-export function getStripe(): Stripe {
-  const key = process.env.STRIPE_SECRET_KEY;
+export async function getStripe(): Promise<Stripe> {
+  const { propertyId, key } = await readStripeCredential();
+  const stripe = clients.get(propertyId);
   if (!key || !/^(sk|rk)_(test|live)_/.test(key)) {
     throw new AppError("configuration_error", "STRIPE_SECRET_KEY must start with sk_test_, rk_test_, sk_live_ or rk_live_.");
   }
@@ -23,7 +26,7 @@ export function getStripe(): Stripe {
     // The fetch client's timeout covers the whole request, including the response body.
     httpClient: Stripe.createFetchHttpClient(),
   };
-  if (!base) return (stripe = { key, base, client: new Stripe(key, options) }).client;
+  if (!base) return cache(new Stripe(key, options));
   if (!URL.canParse(base)) {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
@@ -32,10 +35,22 @@ export function getStripe(): Stripe {
       url.search || url.hash || url.username || url.password) {
     throw new AppError("configuration_error", "STRIPE_API_BASE must be an HTTP(S) Stripe API base URL.");
   }
-  return (stripe = { key, base, client: new Stripe(key, {
+  return cache(new Stripe(key, {
     ...options,
     host: url.hostname,
     port: url.port,
     protocol: url.protocol === "http:" ? "http" : "https",
-  }) }).client;
+  }));
+
+  function cache(client: Stripe): Stripe {
+    clients.set(propertyId, { key, base, client });
+    return client;
+  }
+}
+
+export function stripeIdempotencyKey(key: string): string {
+  const propertyId = currentPropertyId();
+  if (propertyId === undefined) throw new AppError("configuration_error", "No property is set for this request.");
+  // Preserve retries for payments submitted before property separation.
+  return propertyId === 1 ? key : `property:${propertyId}:${key}`;
 }

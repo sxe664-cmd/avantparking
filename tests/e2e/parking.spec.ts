@@ -5,7 +5,8 @@ import { Pool } from 'pg';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
-import { fakeMail, recoveryStaffEmail, urls } from './local-stack';
+import { fakeMail, fakeStripe, recoveryStaffEmail, urls } from './local-stack';
+import { accountEncryptionKey, encryptAccountSecret } from '../../lib/server/account-cipher';
 
 const sizes = [{ width:390,height:844 },{ width:820,height:1180 },{ width:1440,height:900 }];
 function appAlert(page: Page) {
@@ -633,6 +634,8 @@ test('a second property address shows its own brand and rates and books its own 
   await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes)
     VALUES(2,2,12,1234,1950,ARRAY[1,2,4],ARRAY[1,2,3],'11:00','America/New_York',30)
     ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
+  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode) VALUES(2,$1,false) ON CONFLICT(property_id) DO NOTHING`,
+    [encryptAccountSecret(fakeStripe.keys[2], 'stripe:2:secret-key', accountEncryptionKey(fakeStripe.accountSecret))]);
   await page.goto('/signup-property');
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Continue to payment/ })).toContainText('$12.34');
@@ -641,6 +644,8 @@ test('a second property address shows its own brand and rates and books its own 
   await page.getByLabel('Email address').fill('secondlot@example.test');
   await page.getByRole('button', { name: /Continue to payment/ }).click();
   await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/'));
+  const sessionId = new URL(page.url()).pathname.split('/').pop();
+  expect(await (await fetch(`${urls.stripe}/__test/session-key/${sessionId}`)).json()).toEqual({ key: fakeStripe.keys[2] });
   await pay(page);
   expect((await pool.query("SELECT property_id FROM permits WHERE plate='SECONDLT'")).rows).toEqual([{ property_id: 2 }]);
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();

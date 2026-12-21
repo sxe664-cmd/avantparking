@@ -1,3 +1,4 @@
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { seedOtherProperties, startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
@@ -49,7 +50,8 @@ test('parked now filters recent active permits, suppresses replaced overstays an
 });
 
 test('cancellation expires every voided Stripe checkout, including a pending extension', async () => {
-  vi.stubEnv('STRIPE_SECRET_KEY','sk_test_staff_cancel');
+  vi.stubEnv('MAIL_SECRET_KEY','staff payment encryption secret for tests');
+  await saveStripeAccount({secretKey:'sk_test_staff_cancel'},staff);
   vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
   const sessions = new Map([['cs_initial','open'],['cs_extension','open'],['cs_replaced','open'],['cs_other','open']]);
   const transport = vi.fn<typeof fetch>().mockImplementation(async (url, request) => {
@@ -79,7 +81,9 @@ test('cancellation expires every voided Stripe checkout, including a pending ext
 
 test.each(['unreachable','unconfigured','complete','expired','no session'])(
   'cancellation succeeds with Stripe %s and remains idempotent', async (state) => {
-    vi.stubEnv('STRIPE_SECRET_KEY',state==='unconfigured' ? '' : `sk_test_staff_cancel_${state}`);
+    vi.stubEnv('MAIL_SECRET_KEY','staff payment encryption secret for tests');
+    await database.pool.query('DELETE FROM stripe_accounts');
+    if (state!=='unconfigured') await saveStripeAccount({secretKey:`sk_test_staff_cancel_${state}`},staff);
     vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
     vi.spyOn(console,'error').mockImplementation(()=>{});
     const transport = vi.fn<typeof fetch>().mockImplementation(async () => {

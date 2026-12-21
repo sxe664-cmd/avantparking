@@ -8,7 +8,8 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import Stripe from 'stripe';
 import { startDatabase } from '../tests/db/harness';
-import { assertPortsAvailable, fakeMail, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
+import { assertPortsAvailable, fakeMail, fakeStripe, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
+import { seedStripeAccount } from './setup-supabase';
 
 // Build and runtime share the same port-derived public values, including LOCAL_* overrides.
 const publicEnv = {
@@ -184,6 +185,8 @@ export function createFakeStripeServer(
   onWebhookResponse?: (response: Response) => Promise<void>,
 ) {
   const sessions = new Map<string, Record<string, unknown>>();
+  // Which secret key opened each checkout, so a browser test can prove a property paid through its own Stripe account.
+  const sessionKeys = new Map<string, string>();
   const idempotency = new Map<string, unknown>();
   const refunds = new Map<string, { id: string; created: number; payment_intent: string | null }>();
   return createServer(async (req, res) => {
@@ -206,7 +209,11 @@ export function createFakeStripeServer(
           url: `${origin}/checkout/${id}`,
         };
         sessions.set(id, session);
+        sessionKeys.set(id, String(req.headers.authorization ?? '').replace(/^Bearer /, ''));
         return save(session);
+      }
+      if (path.startsWith('/__test/session-key/') && req.method === 'GET') {
+        return json(res, { key: sessionKeys.get(path.slice('/__test/session-key/'.length)) ?? null });
       }
       if (path.startsWith('/v1/checkout/sessions/')) {
         const session = sessions.get(path.split('/')[4]);
@@ -283,6 +290,8 @@ async function runLocalStack() {
   const webhookSecret = 'whsec_local_fake_only';
   const db = await startDatabase();
   await db.ownerPool.query("UPDATE signup_policy SET email_domain='avantstay.com'");
+  const seeding = await db.ownerPool.connect();
+  try { await seedStripeAccount(seeding, { STRIPE_SECRET_KEY: fakeStripe.keys[1], MAIL_SECRET_KEY: fakeStripe.accountSecret }); } finally { seeding.release(); }
   const auth = createFakeAuthServer(async email => {
     const { rows } = await db.ownerPool.query<{ result: SignupHookResult }>(
       'SELECT public.hook_staff_signup($1::jsonb) AS result', [{ user: { email } }],
@@ -354,7 +363,7 @@ async function runLocalStack() {
     await stop();
     process.exit(1);
   }
-  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
+  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
   const args = server === 'dev'
     ? ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)]
     : server === 'standalone'

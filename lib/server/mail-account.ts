@@ -1,6 +1,6 @@
 import "server-only";
 import { reportIncident } from "./incidents";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { accountEncryptionKey, encryptAccountSecret, decryptAccountSecret } from "./account-cipher";
 import { isIPv4 } from "node:net";
 import nodemailer from "nodemailer";
 import type { input } from "zod";
@@ -18,26 +18,13 @@ function encryptionKey(): Buffer {
   if (!secret || secret.trim().length < 32) {
     throw new AppError("configuration_error", "Set MAIL_SECRET_KEY to a random secret of at least 32 characters.");
   }
-  return createHash("sha256").update(secret).digest();
-}
-
-function encryptPassword(password: string, address: string, key: Buffer): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(address));
-  const encrypted = Buffer.concat([cipher.update(password, "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64");
+  return accountEncryptionKey(secret);
 }
 
 function decryptPassword(ciphertext: string, address: string): string {
   const key = encryptionKey();
   try {
-    const data = Buffer.from(ciphertext, "base64");
-    if (data.length <= 28 || data.toString("base64") !== ciphertext) throw new Error();
-    const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
-    decipher.setAAD(Buffer.from(address));
-    decipher.setAuthTag(data.subarray(12, 28));
-    return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString("utf8");
+    return decryptAccountSecret(ciphertext, address, key);
   } catch {
     throw new AppError("configuration_error", "The saved Brevo SMTP key could not be read. Save it again in Settings.");
   }
@@ -71,7 +58,7 @@ export async function saveMailAccount(input: MailAccountInput, staffId: string):
         ON CONFLICT (property_id) DO UPDATE SET address = excluded.address, login = excluded.login, sender_name = excluded.sender_name,
           password_ciphertext = excluded.password_ciphertext, updated_by = excluded.updated_by, updated_at = now()
         RETURNING login, address, sender_name, true AS has_password
-      `, [address, login, senderName, encryptPassword(smtpKey, address, key), staffId])
+      `, [address, login, senderName, encryptAccountSecret(smtpKey, address, key), staffId])
     : await mailQuery<MailAccount>(`
         UPDATE mail_account SET login = $2, sender_name = $3, updated_by = $4, updated_at = now()
         WHERE property_id = current_property_id() AND address = $1 AND password_ciphertext <> ''

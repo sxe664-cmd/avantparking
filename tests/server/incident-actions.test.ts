@@ -2,17 +2,17 @@
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("../../app/(guest)/remember-permit", () => ({ rememberPermit: vi.fn() }));
-vi.mock("../../lib/db", () => ({ query: vi.fn(async () => []), unscopedQuery: vi.fn(async () => []), currentPropertyId: () => 1 }));
+vi.mock("../../lib/db", () => ({ DB_QUERY_BUDGET_MS: 6000, query: vi.fn(async () => []), unscopedQuery: vi.fn(async () => []), currentPropertyId: () => 1 }));
 vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({ userId: "staff", propertyId: 1 }),
   withStaff: (fn: (staff: unknown) => Promise<unknown>) => fn({ userId: "staff", email: "staff@example.test", propertyId: 1 }) }));
 vi.mock("../../lib/server/property-scope", () => ({
   withPropertySlug: (_slug: string, fn: () => Promise<unknown>) => fn(), withPermitToken: (token: string, fn: (token: string) => Promise<unknown>) => fn(token), propertyBrand: async () => ({ slug: "sense28", name: "Sense28", hasLogo: false }),
 }));
-vi.mock("../../lib/server/mail-account", () => ({ saveMailAccount: vi.fn(), getMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
+vi.mock("../../lib/server/mail-account", () => ({ SMTP_SEND_TIMEOUT_MS: 10000, saveMailAccount: vi.fn(), getMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
 vi.mock("../../lib/server/settings", () => ({ getSettings: vi.fn() }));
-vi.mock("../../lib/server/checkout", () => ({
+vi.mock("../../lib/server/checkout", async original => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), resumeCheckout: vi.fn(), releaseHold: vi.fn(),
-  getPermitByToken: vi.fn(), settleCheckoutSession: vi.fn(), expectedReservationErrors: { capacity_full: "Full" },
+  getPermitByToken: vi.fn(), settleCheckoutSession: vi.fn(), expectedReservationErrors: { ...(await original<typeof import("../../lib/server/checkout")>()).expectedReservationErrors, capacity_full: "Full" },
 }));
 import * as checkout from "../../lib/server/checkout";
 import { getSettings } from "../../lib/server/settings";
@@ -100,4 +100,10 @@ test("valid extension reaches checkout creation failure", async () => {
   expect(await extendAction("token", {ok:true}, f)).toMatchObject({ok:false});
   expect(checkout.startExtension).toHaveBeenCalled();
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"guest_checkout_failed"'));
+});
+
+test("a property without payments returns its plain refusal without an incident", async () => {
+  vi.mocked(checkout.resumeCheckout).mockRejectedValue(new AppError("payments_not_configured", "payments_not_configured"));
+  expect(await resumeAction("token")).toEqual({ok:false,error:"This lot is not taking payments yet."});
+  expect(log).not.toHaveBeenCalled();
 });

@@ -16,6 +16,12 @@ export const fakeMail = {
   address: 'parking.sender@example.com',
 } as const;
 
+// Test-only payment keys and the secret that encrypts them. Property 1 gets its key through the same setup step production uses.
+export const fakeStripe = {
+  accountSecret: 'local-fake-account-secret-0123456789abcdef',
+  keys: { 1: 'sk_test_local_fake', 2: 'sk_test_local_fake_two' },
+} as const;
+
 export const recoveryStaffEmail = 'password-staff@avantstay.com';
 
 export const urls = {

@@ -2,7 +2,7 @@ import "server-only";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import type { Refund, RefundStatus } from "../types";
-import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
+import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
 type StripeReservation = Pick<Refund, "id" | "amountCents" | "staffId"> & { stripeIdempotencyKey?: string | null };
 type ReservedRefund = Refund & { stripeIdempotencyKey: string | null };
@@ -19,7 +19,7 @@ export async function submitStripeRefund(stripe: Stripe, refund: StripeReservati
       amount: refund.amountCents,
       // Pre-metadata reservations must replay the original parameters with their original key.
       metadata: refund.stripeIdempotencyKey ? undefined : { parking_refund_id: refund.id },
-    }, { idempotencyKey: key });
+    }, { idempotencyKey: stripeIdempotencyKey(key) });
   } catch (error) {
     const failure = error as { type?: string; statusCode?: number };
     if (failure.type === "StripeInvalidRequestError" && (failure.statusCode === 400 || failure.statusCode === 404)) {
@@ -77,7 +77,7 @@ export async function runRefundJob(deadline: number): Promise<void> {
     )
     UPDATE refunds r SET last_stripe_check_at=now() FROM due WHERE r.id=due.id RETURNING r.*,due.payment_intent
   `);
-  const results = await Promise.allSettled(pending.map((refund) => recoverRefund(getStripe(), refund, refund.paymentIntent, deadline)));
+  const results = await Promise.allSettled(pending.map(async (refund) => recoverRefund((await getStripe()), refund, refund.paymentIntent, deadline)));
 
   if (deadline - performance.now() >= DB_QUERY_BUDGET_MS + reservationBudgetMs) {
     const automatic = await query<{ id: string; paymentIntent: string }>(`
@@ -92,8 +92,8 @@ export async function runRefundJob(deadline: number): Promise<void> {
         AND r.pending=0 AND r.failures<3 AND r.refunded<o.amount_cents
       ORDER BY o.paid_at,o.id LIMIT 10
     `);
-    results.push(...await Promise.allSettled(automatic.map((order) =>
-      refundLatePayment(getStripe(), order.id, order.paymentIntent, deadline))));
+    results.push(...await Promise.allSettled(automatic.map(async (order) =>
+      refundLatePayment((await getStripe()), order.id, order.paymentIntent, deadline))));
   }
   const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (errors.length) throw new AggregateError(errors, "Refund recovery failed");

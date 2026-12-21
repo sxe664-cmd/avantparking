@@ -90,7 +90,7 @@ export async function cancelPermit(id: string, reason: string, staffId: string):
     "SELECT stripe_session_id FROM orders WHERE permit_id=$1 AND status='void' AND stripe_session_id IS NOT NULL", [id]);
   if (!orders.length) return;
   try {
-    const stripe = getStripe();
+    const stripe = (await getStripe());
     await Promise.all(orders.map(order => stripe.checkout.sessions.expire(order.stripeSessionId!)
       .catch(error => reportIncident({ kind: "checkout_expiry_failed", error, stripeSessionId: order.stripeSessionId!, permitId: id }))));
   } catch (error) {
@@ -102,7 +102,7 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   const v = refundSchema.parse({ amountCents, reason });
   const [order] = await db<Order>("SELECT * FROM orders WHERE id=$1", [orderId]);
   if (!order) throw new AppError("not_found", "Order not found.");
-  const stripe = order.method === "stripe" ? getStripe() : null;
+  const stripe = order.method === "stripe" ? (await getStripe()) : null;
   if (stripe && !order.stripePaymentIntentId) throw new AppError("payment_unavailable", "Payment reference missing.");
   const [requested] = await db<{ id: string }>(stripe
     ? "SELECT request_refund($1,$2,$3,$4) AS id"

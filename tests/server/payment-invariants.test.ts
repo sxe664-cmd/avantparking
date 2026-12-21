@@ -1,3 +1,4 @@
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import Stripe from 'stripe';
@@ -95,6 +96,8 @@ beforeAll(async () => {
     CRON_SECRET: 'invariant-cron-secret', STRIPE_API_BASE: `http://127.0.0.1:${address.port}`,
   })) vi.stubEnv(name, value);
   useTestProperty(1);
+  vi.stubEnv('MAIL_SECRET_KEY', 'invariant encryption secret for payments');
+  await saveStripeAccount({secretKey: 'sk_test_invariant_judge'}, staff);
   await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staff, 'judge@example.com']);
 });
 

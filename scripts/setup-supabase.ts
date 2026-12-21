@@ -1,3 +1,4 @@
+import { accountEncryptionKey, encryptAccountSecret } from "../lib/server/account-cipher";
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,6 +50,23 @@ export async function runMigration(client: ClientBase, sql: string) {
   await client.query('DROP FUNCTION pg_temp.parking_run_migration(text)');
 }
 
+/** Bootstrap only the legacy property's credential; never replace a saved account. */
+export async function seedStripeAccount(client: ClientBase, env: Readonly<Record<string, string | undefined>>) {
+  if (!env.STRIPE_SECRET_KEY) return;
+  const existing = await client.query("SELECT 1 FROM public.stripe_accounts WHERE property_id=1");
+  if (existing.rows.length) return;
+  if (!/^(sk|rk)_(test|live)_.+/.test(env.STRIPE_SECRET_KEY) || !env.MAIL_SECRET_KEY || env.MAIL_SECRET_KEY.trim().length < 32) {
+    throw new Error("Payment setup needs a valid Stripe key and account encryption secret.");
+  }
+  const ciphertext = encryptAccountSecret(env.STRIPE_SECRET_KEY, "stripe:1:secret-key", accountEncryptionKey(env.MAIL_SECRET_KEY));
+  await client.query(`WITH saved AS (
+    INSERT INTO public.stripe_accounts(property_id,secret_key_ciphertext,livemode)
+    VALUES (1,$1,$2) ON CONFLICT (property_id) DO NOTHING RETURNING property_id
+  ) INSERT INTO public.audit_events(property_id,permit_id,actor,action)
+    SELECT property_id,NULL,'system','stripe_account_saved' FROM saved`,
+  [ciphertext, /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY)]);
+}
+
 export class StaffSetupError extends Error {}
 
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
@@ -57,6 +75,7 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
     throw new StaffSetupError((error as Error).message);
   }
   await applyMigrations(client);
+  await seedStripeAccount(client, env);
   await client.query('UPDATE public.signup_policy SET email_domain = $1', [domain]);
   if (env.STAFF_EMAIL) {
     if (domain && !env.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) {

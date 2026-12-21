@@ -1,10 +1,9 @@
 import { reportIncident } from "@/lib/server/incidents";
-import type Stripe from "stripe";
+import Stripe from "stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
 import { reconcileStripeRefund } from "@/lib/server/refunds";
 import { withStripePayment } from "@/lib/server/property-scope";
-import { getStripe } from "@/lib/server/stripe";
 export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
   const signature = request.headers.get("stripe-signature");
@@ -15,7 +14,7 @@ export async function POST(request: Request): Promise<Response> {
     return new Response("STRIPE_WEBHOOK_SECRET is required.", { status: 500 });
   }
   try {
-    const stripe = getStripe();
+    const stripe = new Stripe("sk_test_signature_verification");
     const body = await request.text();
     let event: Stripe.Event;
     try { event = stripe.webhooks.constructEvent(body, signature, secret); }

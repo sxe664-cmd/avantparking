@@ -12,11 +12,12 @@ import { extensionSchema, registrationSchema } from "../validation";
 import { AppError } from "./errors";
 import { scheduleNotifications } from "./notifications";
 import { getSettings } from "./settings";
-import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
+import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
 type Reservation = { orderId: string; replacedSessionIds: string[] };
 // The only list of failure wording guests see. A code missing here shows a generic message.
 export const expectedReservationErrors: Record<string, string> = {
+  payments_not_configured: "This lot is not taking payments yet.",
   property_not_found: "This parking page doesn’t exist. Scan the parking sign at your lot, or ask the front desk.",
   already_extended: "Your previous payment already added time. Refresh your permit to see the new end time before paying again.",
   checkout_replaced: "This checkout is no longer available. Please try again.",
@@ -32,6 +33,16 @@ export const expectedReservationErrors: Record<string, string> = {
   not_extendable: "This permit can no longer be extended. Refresh this page or register again.",
   stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
 };
+
+async function checkoutStripe(): Promise<Stripe> {
+  try { return await getStripe(); }
+  catch (error) {
+    if (error instanceof AppError && error.code === "payments_not_configured") {
+      throw new AppError(error.code, expectedReservationErrors.payments_not_configured);
+    }
+    throw error;
+  }
+}
 
 function siteOrigin(): string {
   const site = process.env.NEXT_PUBLIC_SITE_URL;
@@ -126,7 +137,7 @@ async function openCheckout(
           },
         },
       }],
-    }, { idempotencyKey: "checkout:" + orderId });
+    }, { idempotencyKey: stripeIdempotencyKey("checkout:" + orderId) });
     if (!session.url) throw new Error("Stripe did not return a Checkout URL.");
 
     const saved = await query<{ id: string }>(`
@@ -151,7 +162,7 @@ export async function startCheckout(registrationInput: RegistrationInput): Promi
   const { plate, make, email, mode, quantity } = parsed.data;
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, new Date());
-  const stripe = getStripe();
+  const stripe = (await checkoutStripe());
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation & { permitId: string }>(
@@ -200,7 +211,7 @@ export async function startExtension(token: string, quantity: number, mode: Park
   }
   const settings = await getSettings();
   const priced = checkoutQuote(settings, mode, quantity, permit.endsAt);
-  const stripe = getStripe();
+  const stripe = (await checkoutStripe());
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
   const reservation = await reserve<Reservation>(
@@ -228,7 +239,7 @@ async function settle(stripe: Stripe, session: Stripe.Checkout.Session, deadline
 }
 
 export async function settleCheckoutSession(sessionId: string): Promise<SettlementOutcome> {
-  const stripe = getStripe();
+  const stripe = (await checkoutStripe());
   return settle(stripe, await stripe.checkout.sessions.retrieve(sessionId));
 }
 
@@ -247,7 +258,7 @@ export async function releaseHold(token: string): Promise<void> {
   if (!order) return;
   if (!order.stripeSessionId) throw new AppError("checkout_pending", expectedReservationErrors.checkout_pending);
 
-  const stripe = getStripe();
+  const stripe = (await checkoutStripe());
   let session: Stripe.Checkout.Session;
   try {
     session = await stripe.checkout.sessions.expire(order.stripeSessionId);
@@ -267,7 +278,7 @@ export async function resumeCheckout(token: string): Promise<{ url: string }> {
   const order = await pendingOrder(token);
   if (!order?.stripeSessionId) throw new AppError("checkout_unavailable", expectedReservationErrors.checkout_unavailable);
 
-  const stripe = getStripe();
+  const stripe = (await checkoutStripe());
   const session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
   if (session.status === "complete") {
     await settle(stripe, session);
@@ -295,7 +306,7 @@ export async function runCheckoutJob(deadline: number): Promise<void> {
   `);
   const results = await Promise.allSettled(orders.map(async (order) => {
     if (deadline - performance.now() < operationBudget) return;
-    const stripe = getStripe();
+    const stripe = (await checkoutStripe());
     let session: Stripe.Checkout.Session;
     try {
       session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
