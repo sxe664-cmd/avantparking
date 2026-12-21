@@ -9,6 +9,7 @@ import {
   buildArgs, deployedEnv, findService, lightsailTarget, overrides, runAws,
   runtimeVars, serviceOrigin, stableSecrets, type Aws,
 } from './hosting';
+import { backupProblem } from './supabase-backups';
 import { z } from 'zod';
 
 const deploymentVersion = z.object({ containerService: z.object({ nextDeployment: z.object({ version: z.number() }) }) });
@@ -25,6 +26,7 @@ type DeployDeps = {
   readFile: (path: string) => string;
   writeFile: (path: string, content: string, options: { mode: number; flag: 'wx' }) => void | Promise<void>;
   removeFile: (path: string) => void | Promise<void>;
+  checkBackups: (env: Readonly<Record<string, string | undefined>>) => Promise<string | undefined>;
 };
 
 function command(cwd: string, executable: string, args: string[], extraEnv = {}) {
@@ -51,6 +53,7 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
     readFile: path => readFileSync(path, 'utf8'),
     writeFile: (path, content, options) => writeFileSync(path, content, options),
     removeFile: path => rmSync(path, { force: true }),
+    checkBackups: env => backupProblem(env, fetch),
     ...injected,
   };
   let env: Record<string, string>;
@@ -68,6 +71,11 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
   let site: URL | undefined;
   try { site = new URL(env.NEXT_PUBLIC_SITE_URL); } catch { /* Report together with missing settings. */ }
   if (site?.protocol !== 'https:' || site.username || site.password) problems.push('NEXT_PUBLIC_SITE_URL must be an HTTPS URL without credentials.');
+  // Live money needs a restore point: refuse before anything is built or submitted.
+  if (/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? '')) {
+    const backups = await deps.checkBackups(env).catch(() => 'Could not check Supabase backups. Try again before going live.');
+    if (backups) problems.push(backups);
+  }
   if (problems.length) throw new Error(problems.join(' '));
 
   const target = lightsailTarget(env);

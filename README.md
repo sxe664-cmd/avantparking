@@ -214,7 +214,7 @@ Review these before going live.
 
 - Have the wording in the parking [Terms](app/(guest)/terms/page.tsx), [Privacy Policy](app/(guest)/privacy/page.tsx) and [Refund Policy](app/(guest)/refunds/page.tsx) reviewed before launch.
 - Check the container logs in the Lightsail console. Set `SLACK_ALERT_WEBHOOK_URL` in `.env.local` to receive server failure alerts in Slack.
-- Enable Supabase backups and wait for a completed backup, or enable Point-in-Time Recovery. Setup checks this for a live Stripe key and requires `SUPABASE_ACCESS_TOKEN`.
+- Enable Supabase backups and wait for a completed backup, or enable Point-in-Time Recovery. Setup and deploy check this for a live Stripe key and require `SUPABASE_ACCESS_TOKEN`.
 
 Then:
 

@@ -14,7 +14,7 @@ function fixture() {
   const state = {
     found: true, submitted: false, dirty: true, failAws: false,
     push: `Refer to this image as "${image}" in deployments.`,
-    deployment: 'ACTIVE', oldImage: false, elapsed: 0, pendingChecks: 0, serviceState: 'RUNNING',
+    deployment: 'ACTIVE', oldImage: false, elapsed: 0, pendingChecks: 0, serviceState: 'RUNNING', backupProblem: undefined as string | undefined,
     saved: {} as Record<string, string>, status: 200, body: { ok: true } as unknown,
   };
   const files = new Map<string, string>();
@@ -49,6 +49,7 @@ function fixture() {
     sleep: vi.fn(async (ms: number) => { state.elapsed += ms; }),
     now: () => state.elapsed,
     log: vi.fn<(message: string) => void>(),
+    checkBackups: vi.fn<(env: Readonly<Record<string, string | undefined>>) => Promise<string | undefined>>(async () => state.backupProblem),
   };
   return { env, state, files, deps, run: () => deploy('/project', deps) };
 }
@@ -199,5 +200,32 @@ describe('Lightsail deploy', () => {
     f.state.serviceState = 'DISABLED';
     await expect(f.run()).rejects.toThrow('The Lightsail container service is DISABLED');
     expect(f.deps.docker).not.toHaveBeenCalled();
+  });
+
+  it('refuses a live Stripe key when Supabase backups are off, before building anything', async () => {
+    const f = fixture();
+    f.env.STRIPE_SECRET_KEY = 'sk_live_example';
+    f.state.backupProblem = 'Turn on Supabase backups before going live.';
+    await expect(f.run()).rejects.toThrow('Turn on Supabase backups before going live.');
+    expect(f.deps.docker).not.toHaveBeenCalled();
+    expect(f.state.submitted).toBe(false);
+  });
+
+  it('refuses a live Stripe key when the backup check itself fails', async () => {
+    const f = fixture();
+    f.env.STRIPE_SECRET_KEY = 'rk_live_example';
+    f.deps.checkBackups.mockRejectedValueOnce(new Error('network'));
+    await expect(f.run()).rejects.toThrow('Could not check Supabase backups');
+    expect(f.deps.docker).not.toHaveBeenCalled();
+  });
+
+  it('deploys a live key when backups are on, and skips the check for a test key', async () => {
+    const live = fixture();
+    live.env.STRIPE_SECRET_KEY = 'sk_live_example';
+    await live.run();
+    expect(live.deps.checkBackups).toHaveBeenCalledOnce();
+    const test = fixture();
+    await test.run();
+    expect(test.deps.checkBackups).not.toHaveBeenCalled();
   });
 });
