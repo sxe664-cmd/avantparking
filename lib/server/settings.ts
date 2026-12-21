@@ -12,9 +12,7 @@ export async function getSettings(): Promise<Settings> {
   return settings;
 }
 
-export async function updateSettings(input: SettingsInput, _staffId: string): Promise<Settings> {
-  // The staff action authorizes this update. Settings have no permit to attach an audit event to.
-  void _staffId;
+export async function updateSettings(input: SettingsInput, staffId: string): Promise<Settings> {
   const parsed = settingsSchema.safeParse(input);
   if (!parsed.success) throw new AppError("invalid_settings", parsed.error.issues[0].message);
   const s = parsed.data;
@@ -32,11 +30,14 @@ export async function updateSettings(input: SettingsInput, _staffId: string): Pr
         hourly_enabled=$5, overnight_enabled=$6, hourly_durations=$7, overnight_durations=$8,
         checkout_time=$9, timezone=$10, reminder_minutes=$11, notify_expiring=$12, notify_expired=$13
       WHERE property_id=current_property_id() RETURNING *
+    ), audit AS (
+      INSERT INTO audit_events(permit_id,actor,action,details)
+      SELECT NULL,$14,'settings_saved','{}'::jsonb FROM lot
     )
     SELECT lot.*, property.name AS property_name FROM lot, property
   `, [s.propertyName, s.capacity, s.hourlyRateCents, s.nightlyRateCents, s.hourlyEnabled,
     s.overnightEnabled, s.hourlyDurations, s.overnightDurations, s.checkoutTime, s.timezone,
-    s.reminderMinutes, s.notifyExpiring, s.notifyExpired]);
+    s.reminderMinutes, s.notifyExpiring, s.notifyExpired, staffId]);
   if (!settings) throw new AppError("configuration_error", "Parking settings are missing.");
   return settings;
 }

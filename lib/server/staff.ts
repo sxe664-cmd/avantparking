@@ -123,3 +123,30 @@ export async function listPayments(): Promise<PaymentRecord[]> {
     (SELECT coalesce(sum(r.amount_cents),0)::int FROM refunds r WHERE r.order_id=o.id AND r.status='succeeded') AS refunded_cents
     FROM orders o JOIN permits p ON p.id=o.permit_id ORDER BY o.created_at DESC,o.id`);
 }
+
+export interface StaffMember { userId: string; email: string; name: string | null }
+
+export async function listStaff(): Promise<StaffMember[]> {
+  return query<StaffMember>("SELECT user_id, email, name FROM staff WHERE removed_at IS NULL ORDER BY lower(email), user_id");
+}
+
+export async function removeStaff(userId: string, actorId: string): Promise<void> {
+  if (userId === actorId) throw new AppError("invalid_input", "You cannot remove yourself.");
+  await query(`WITH removed AS (
+    UPDATE staff SET removed_at=now() WHERE user_id=$1 AND removed_at IS NULL RETURNING user_id, email
+  ) INSERT INTO audit_events(permit_id,actor,action,details)
+    SELECT NULL,$2,'staff_removed',jsonb_build_object('userId',user_id,'email',email) FROM removed`, [userId,actorId]);
+}
+
+// Setup calls this in the selected property's scope with the verified Auth identity.
+export async function joinStaffProperty(user: StaffMember): Promise<StaffMember[]> {
+  return query<StaffMember>(`WITH joined AS (
+    INSERT INTO staff(user_id,email,name) VALUES($1,$2,$3)
+    ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,name=excluded.name,removed_at=NULL
+      WHERE staff.removed_at IS NOT NULL AND staff.property_id=current_property_id()
+    RETURNING user_id,email,name
+  ), audit AS (
+    INSERT INTO audit_events(permit_id,actor,action,details)
+      SELECT NULL,user_id::text,'staff_joined',jsonb_build_object('email',email) FROM joined
+  ) SELECT * FROM joined`, [user.userId,user.email,user.name]);
+}

@@ -580,11 +580,12 @@ test('staff signup confirms a work email, sets up the second property, and skips
     await expect(page).toHaveURL(`${urls.app}/staff/setup`);
     await expect(page.getByRole('heading', { name: 'Which property?' })).toBeVisible();
     await waitForHydration(page);
-    await page.getByRole('button', { name: 'Join property', exact: true }).click();
+    await expect(page.getByLabel('Setup progress')).toContainText('2 of 6');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(appAlert(page)).toContainText('Pick a property to continue.');
     await page.getByLabel('Search properties').fill('Signup Property');
-    await page.getByRole('radio', { name: 'Signup Property' }).check();
-    await page.getByRole('button', { name: 'Join property', exact: true }).click();
+    await page.getByRole('radio', { name: /Signup Property/ }).check();
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
   }
 
   await signUp('personal@example.test');
@@ -613,10 +614,12 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await expect(page).toHaveURL(urls.app + '/staff/setup');
   await expect(page.getByRole('heading', { name: 'Your lot' })).toBeVisible();
   await waitForHydration(page);
-  await page.getByLabel('Capacity', { exact: true }).fill('12');
+  await expect(page.getByLabel('Setup progress')).toContainText('3 of 6');
+  await expect(page.getByLabel('Lot name', { exact: true })).toHaveValue('Public lot');
+  await page.getByLabel('Spaces', { exact: true }).fill('12');
   await page.getByLabel('Hourly rate ($)', { exact: true }).fill('4.25');
   await page.getByLabel('Nightly rate ($)', { exact: true }).fill('19.50');
-  await page.getByRole('button', { name: 'Save and continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff`);
   await expect(page.getByRole('heading', { name: 'Parking dashboard' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Parking metrics' })).toContainText('0 of 12');
@@ -631,6 +634,8 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await signUp(second);
   await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
   await page.goto(await confirmation(second));
+  await expect(page.getByRole('radio', { name: /Signup Property/ })).toBeVisible();
+  await expect(page.locator('label', { hasText: 'Signup Property' })).toContainText('Already set up');
   await joinProperty();
   await expect(page).toHaveURL(`${urls.app}/staff`);
   await expect(page.getByRole('region', { name: 'Parking metrics' })).toContainText('0 of 12');

@@ -9,7 +9,7 @@ import { staffEmailDomain } from "./staff-email-domain";
 // The staff row says which property a signed-in person works for; nothing from the browser does.
 export async function findStaff(userId: string): Promise<Staff | undefined> {
   const [staff] = await unscopedQuery<Staff>(
-    'select user_id as "userId", email, property_id as "propertyId" from staff where user_id = $1',
+    'select user_id as "userId", email, property_id as "propertyId" from staff where user_id = $1 AND removed_at IS NULL',
     [userId],
   );
   return staff;

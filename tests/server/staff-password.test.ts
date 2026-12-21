@@ -18,7 +18,7 @@ const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
 });
 
 vi.mock("next/headers", () => ({ cookies: async () => cookieStore }));
-vi.mock("@/lib/db", () => ({ query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 
 let changePassword: typeof import("@/app/staff/(app)/settings/actions").changePassword;
 let setPassword: typeof import("@/app/staff/set-password/actions").setPassword;

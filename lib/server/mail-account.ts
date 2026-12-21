@@ -73,18 +73,24 @@ export async function saveMailAccount(input: MailAccountInput, staffId: string):
   const columns = "login, address, sender_name, coalesce(reply_to,address) AS reply_to, password_ciphertext <> '' AS has_password, delivery_failed_at IS NULL AS healthy";
   const [account] = parsed.data.smtpKey
     ? await mailQuery<PropertyMailAccount>(`
-      INSERT INTO mail_account (id, address, login, sender_name, reply_to, password_ciphertext, updated_by, delivery_failed_at)
+      WITH saved AS (INSERT INTO mail_account (id, address, login, sender_name, reply_to, password_ciphertext, updated_by, delivery_failed_at)
       VALUES (current_property_id(), $1, $2, $3, $4, $5, $6, now())
       ON CONFLICT (property_id) DO UPDATE SET address=excluded.address, login=excluded.login,
         sender_name=excluded.sender_name, reply_to=excluded.reply_to, password_ciphertext=excluded.password_ciphertext,
         updated_by=excluded.updated_by, updated_at=now(), delivery_failed_at=now()
-      RETURNING ${columns}
+      RETURNING ${columns}), audit AS (
+        INSERT INTO audit_events(permit_id,actor,action,details)
+        SELECT NULL,$6::uuid::text,'email_account_saved','{}'::jsonb FROM saved
+      ) SELECT * FROM saved
     `, [address, login, senderName, replyTo, encryptPassword(parsed.data.smtpKey, address, encryptionKey()), staffId])
     : await mailQuery<PropertyMailAccount>(`
-      UPDATE mail_account SET login=$2, sender_name=$3, reply_to=$4, updated_by=$5, updated_at=now(),
+      WITH saved AS (UPDATE mail_account SET login=$2, sender_name=$3, reply_to=$4, updated_by=$5, updated_at=now(),
         delivery_failed_at=CASE WHEN login <> $2 THEN now() ELSE delivery_failed_at END
       WHERE property_id=current_property_id() AND address=$1 AND password_ciphertext <> ''
-      RETURNING ${columns}
+      RETURNING ${columns}), audit AS (
+        INSERT INTO audit_events(permit_id,actor,action,details)
+        SELECT NULL,$5::uuid::text,'email_account_saved','{}'::jsonb FROM saved
+      ) SELECT * FROM saved
     `, [address, login, senderName, replyTo, staffId]);
   if (!account) throw new AppError("mail_password_required", "Enter the Brevo SMTP key to set up email or change the sender email.");
   return account;
