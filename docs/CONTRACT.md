@@ -193,7 +193,8 @@ Missing configuration must produce a clear error, never a fake success.
 ## Routes
 `/<slug>` guest registration for one property; its sign's QR code encodes `NEXT_PUBLIC_SITE_URL + "/<slug>"`.
 `/<slug>/terms`, `/<slug>/privacy` and `/<slug>/refunds` name that property as the operator. `/<slug>/logo` serves its logo.
-`/`, `/terms`, `/privacy` and `/refunds` redirect to the only property when there is one, otherwise ask the guest to scan the sign.
+`/`, `/terms`, `/privacy` and `/refunds` list the live properties (those with lot settings saved) with their logos,
+each linking to its own page. The printed sign shows the address under its QR code.
 The guest picks the property by its address. The registration action takes the slug bound by the page and resolves it
 again on the server. A guest who edits the request to send another slug books that property at its own prices, lot and
 Stripe account, because the quote, lot and payment all run in that property's scope. Only their own page may show that

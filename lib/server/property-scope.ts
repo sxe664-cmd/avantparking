@@ -52,6 +52,13 @@ export async function propertyBrand(): Promise<{ slug: string; name: string; has
   return property;
 }
 
+/** Properties guests can book: those with lot settings saved. Public names and logos only. */
+export async function listLiveProperties(): Promise<{ slug: string; name: string; hasLogo: boolean }[]> {
+  return unscopedQuery<{ slug: string; name: string; hasLogo: boolean }>(
+    "SELECT p.slug, p.name, p.logo IS NOT NULL AS has_logo FROM properties p WHERE EXISTS (SELECT 1 FROM settings s WHERE s.property_id = p.id) ORDER BY p.name, p.id",
+  );
+}
+
 export async function propertyLogo(slug: string): Promise<{ bytes: Buffer; type: string } | undefined> {
   if (!isPropertySlug(slug)) return undefined;
   const [logo] = await unscopedQuery<{ bytes: Buffer; type: string }>(

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { RESERVED_SLUGS } from '../../lib/property-slug';
 import { query } from '../../lib/db';
-import { propertyBrand, propertyLogo, withPropertySlug } from '../../lib/server/property-scope';
+import { listLiveProperties, propertyBrand, propertyLogo, withPropertySlug } from '../../lib/server/property-scope';
 import { runMigration } from '../../scripts/setup-supabase';
 import { seedOtherProperties, startDatabase } from './harness';
 
@@ -21,6 +21,17 @@ beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
 });
 afterAll(async () => { vi.unstubAllEnvs(); await db?.stop(); });
+
+test('the root lists only properties with a saved lot, with their logo flag', async () => {
+  await db.ownerPool.query("INSERT INTO properties(id,slug,name,timezone) VALUES (104,'not-set-up','Not Set Up','UTC')");
+  const { rows } = await db.ownerPool.query('SELECT p.slug FROM properties p JOIN settings s ON s.property_id=p.id');
+  expect(rows.length).toBeGreaterThan(1);
+  const live = await listLiveProperties();
+  expect(live.map(property => property.slug).sort()).toEqual(rows.map(row => row.slug).sort());
+  expect(live.some(property => property.slug === 'not-set-up')).toBe(false);
+  expect(live.filter(property => property.hasLogo).map(property => property.slug)).toEqual(
+    (await db.ownerPool.query('SELECT slug FROM properties WHERE id=101')).rows.map(row => row.slug));
+});
 
 test('SQL and TypeScript reserve exactly the same addresses', async () => {
   const sql = await readFile('supabase/migrations/0023_property_pages.sql', 'utf8');

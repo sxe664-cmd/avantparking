@@ -49,14 +49,15 @@ export interface SetupProperty {
   name: string;
   slug: string;
   timezone: string;
+  hasLogo: boolean;
 }
 
 export async function listSetupProperties(): Promise<SetupProperty[]> {
-  return unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone FROM properties ORDER BY name, id");
+  return unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone, logo IS NOT NULL AS has_logo FROM properties ORDER BY name, id");
 }
 
 export async function setupProperty(id: number): Promise<SetupProperty | undefined> {
-  const [property] = await unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone FROM properties WHERE id=$1", [id]);
+  const [property] = await unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone, logo IS NOT NULL AS has_logo FROM properties WHERE id=$1", [id]);
   return property;
 }
 

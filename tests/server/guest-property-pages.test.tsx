@@ -18,16 +18,18 @@ import { createPermitToken, verifyPermitToken } from "@/lib/token";
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubEnv("PERMIT_LINK_SECRET", "test-only-permit-token-secret-of-enough-length"); });
 
-test.each([{ rows: [] }, { rows: [{ id: 1 }, { id: 2 }] }])("the root gives sign directions when there is no unique property", async ({ rows }) => {
-  lookup.mockResolvedValue(rows);
-  expect(renderToStaticMarkup(await LegacyAddress({}))).toContain("Scan the parking sign at your lot, or ask the front desk.");
-  expect(redirect).not.toHaveBeenCalled();
+test("the root says online parking isn't open when no property is live", async () => {
+  lookup.mockResolvedValue([]);
+  expect(renderToStaticMarkup(await LegacyAddress({}))).toContain("Online parking isn’t open yet. Please ask the front desk.");
 });
 
-test.each(["", "terms", "privacy", "refunds"])("the old address redirects to the single property's %s page", async policy => {
-  lookup.mockResolvedValue([{ id: 7 }]);
-  scoped.mockResolvedValue([{ slug: "another-hotel", name: "Another Hotel", hasLogo: false }]);
-  await expect(LegacyAddress({ policy })).rejects.toThrow(`redirect /another-hotel${policy ? `/${policy}` : ""}`);
+test.each(["", "terms", "privacy", "refunds"])("the root and old %s address list each live property with its logo", async policy => {
+  lookup.mockResolvedValue([{ slug: "sense28", name: "Sense28", hasLogo: false }, { slug: "another-hotel", name: "Another Hotel", hasLogo: true }]);
+  const markup = renderToStaticMarkup(await LegacyAddress({ policy }));
+  for (const slug of ["sense28", "another-hotel"]) expect(markup).toContain(`href="/${slug}${policy ? `/${policy}` : ""}"`);
+  expect(markup).toContain('src="/another-hotel/logo"');
+  expect(markup).toContain("Sense28");
+  expect(redirect).not.toHaveBeenCalled();
 });
 
 test.each(["unknown-hotel", "staff", "api", "terms"])("registration refuses the bound slug %s without opening checkout", async slug => {

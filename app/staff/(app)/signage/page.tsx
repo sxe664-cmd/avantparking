@@ -38,6 +38,7 @@ export default async function SignagePage() {
             height={340}
             className={styles.qr}
           />
+          <p className="mt-3 text-2xl font-semibold tracking-tight">{qr.url.replace(/^https?:\/\//, "")}</p>
           <ol role="list" className={styles.steps}>
             <li>Scan the QR code</li>
             <li>Enter your vehicle details and email</li>

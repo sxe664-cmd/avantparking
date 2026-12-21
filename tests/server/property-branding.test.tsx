@@ -44,6 +44,8 @@ it("shows the property name and logo in the staff header and printed sign", asyn
     expect(markup).toContain('alt="Hotel &amp; Spa"');
   }
   expect(qr).toHaveBeenCalledWith("hotel");
+  // Guests whose phone cannot scan type the address printed under the code.
+  expect(renderToStaticMarkup(await SignagePage())).toContain(">parking.example/hotel</p>");
 });
 it("links the guest header to its property and keeps the fallback accessible", () => {
   for (const hasLogo of [true, false]) {
