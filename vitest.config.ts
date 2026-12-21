@@ -15,6 +15,8 @@ export default defineConfig({
     },
   },
   test: {
+    // Each database worker starts a Postgres cluster; bound concurrent startup and module loading.
+    maxWorkers: 6,
     projects: [
       {
         test: {
