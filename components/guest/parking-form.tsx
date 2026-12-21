@@ -64,7 +64,7 @@ export function ParkingForm({ settings, initialNow, register, extension, prefill
       { duration: 400, easing: "cubic-bezier(0.42, 0, 0.2, 1)" },
     );
     const reveal = content.animate(
-      [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+      [{ transform: "translateY(4px)" }, { transform: "translateY(0)" }],
       { duration: 260, easing: "ease-out" },
     );
     resize.onfinish = () => { panel.style.overflow = ""; };
@@ -117,11 +117,6 @@ export function ParkingForm({ settings, initialNow, register, extension, prefill
           aria-labelledby={parkingTypeLabel}
           className={`relative isolate grid rounded-full bg-neutral-200/75 p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
         >
-          <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
-            <div className={`relative h-full transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`}>
-              <div className="absolute inset-x-1 inset-y-0.5 rounded-full border border-transparent shadow-sm [background:linear-gradient(#02254a,#02254a)_padding-box,linear-gradient(to_bottom,#8dc4ee,#01152b)_border-box]" />
-            </div>
-          </div>
           {modes.map((value) => (
             <label key={value} className="relative z-10">
               <input type="radio" name="mode" value={value} checked={mode === value}
@@ -131,7 +126,7 @@ export function ParkingForm({ settings, initialNow, register, extension, prefill
                   setMode(value);
                   setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
                 }} />
-              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground transition-colors delay-[100ms] duration-[160ms] ease-in-out peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 motion-reduce:transition-none">
+              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground peer-checked:bg-[#02254a] peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2">
                 {value === "hourly" ? "Hourly" : "Overnight"}
               </span>
             </label>

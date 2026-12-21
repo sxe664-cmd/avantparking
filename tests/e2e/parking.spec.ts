@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { readFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -57,6 +58,14 @@ async function capture(page: Page, name: string, overlay = false) {
   await waitForHydration(page);
   for (const size of sizes) {
     await page.setViewportSize(size);
+    if (size === sizes[0]) {
+      const { violations } = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze();
+      expect.soft(violations.flatMap(violation => violation.nodes.map(node => ({
+        page: name, rule: violation.id, selector: node.target, details: node.failureSummary,
+      }))), `WCAG 2.1 AA accessibility on ${name}`).toEqual([]);
+    }
     if (overlay) {
       await expect(async () => {
         const box = await page.getByRole('dialog').boundingBox();
