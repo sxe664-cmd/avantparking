@@ -20,6 +20,14 @@ test('the migrated database matches the property separation design', async () =>
   try { expect(await separationProblems(client)).toEqual([]); } finally { client.release(); }
 });
 
+test('a table the app cannot reach, such as one an extension adds, is not a problem', async () => {
+  const client = await db.ownerPool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('CREATE TABLE public.spatial_ref_sys(srid int PRIMARY KEY)');
+    expect(await separationProblems(client)).toEqual([]);
+  } finally { await client.query('ROLLBACK'); client.release(); }
+});
 test('each kind of drift from the design is reported', async () => {
   const client = await db.ownerPool.connect();
   try {
@@ -28,11 +36,16 @@ test('each kind of drift from the design is reported', async () => {
     await client.query('ALTER TABLE public.orders DISABLE ROW LEVEL SECURITY');
     await client.query('CREATE OR REPLACE FUNCTION public.current_property_id() RETURNS integer LANGUAGE sql STABLE AS $$ SELECT 1 $$');
     await client.query('ALTER ROLE parking_app BYPASSRLS');
-    expect(await separationProblems(client)).toEqual(expect.arrayContaining([
+    await client.query('CREATE VIEW public.permit_directory AS SELECT property_id, id, email FROM public.permits');
+    await client.query('GRANT SELECT ON public.permit_directory TO parking_app');
+    await client.query('CREATE SCHEMA side; CREATE TABLE side.notes(x int); GRANT USAGE ON SCHEMA side TO parking_app; GRANT SELECT (x) ON side.notes TO parking_app');    expect(await separationProblems(client)).toEqual(expect.arrayContaining([
       'parking_app can bypass row level security or log in',
       'orders does not have exactly the property policy with row level security on',
       'permits does not have exactly the property policy with row level security on',
       'current_property_id() differs from the tested version',
+      'parking_app can reach public.permit_directory, which is not a property table',
+      'parking_app can reach side.notes, which is not a property table',
+      'parking_app can use schema side',
     ]));
   } finally { await client.query('ROLLBACK'); client.release(); }
 });

@@ -26,19 +26,29 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
   for (const t of await rows(`SELECT c.relname, a.attnotnull, pg_get_expr(d.adbin, d.adrelid) AS default
       FROM pg_class c LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='property_id' AND NOT a.attisdropped
       LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
-      WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND c.relname<>'properties' ORDER BY 1`)) {
+      WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND c.relname<>'properties'
+        AND has_table_privilege('${APP_ROLE}', c.oid, 'SELECT,INSERT,UPDATE,DELETE') ORDER BY 1`)) {
     if (!(t.relname in UNSCOPED_TABLES) && !(t.attnotnull && t.default === 'current_property_id()')) {
       problems.push(`${t.relname} does not take property_id from the request`);
     }
   }
 
-  for (const t of await rows(`SELECT c.relname, c.relrowsecurity, array_agg(p.polcmd::text || ' ' || pg_get_expr(p.polqual, p.polrelid)
-        || ' ' || pg_get_expr(p.polwithcheck, p.polrelid)) FILTER (WHERE p.oid IS NOT NULL) AS policies,
-        has_table_privilege('${APP_ROLE}', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS reachable
-      FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
-      WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' GROUP BY c.oid, 1, 2 ORDER BY 1`)) {
-    if (t.relname in UNSCOPED_TABLES) {
-      if (t.reachable) problems.push(`${APP_ROLE} can reach ${t.relname}`);
+  // Everything the app role can reach, in any schema and of any kind: a view or other relation runs with its
+  // owner's rights and skips row level security, so only property tables with the exact policy may be reachable.
+  // Objects an extension owns, such as Supabase's pg_net and pg_cron, hold no property data. Supabase grants some
+  // of them to every role, so they are left out here; docs/testing/TESTS.md records that gap.
+  const extensionMember = (catalog: string, oid: string) =>
+    `EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='${catalog}'::regclass AND d.objid=${oid} AND d.deptype='e')`;  const reach = `(has_any_column_privilege('${APP_ROLE}', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+    OR has_table_privilege('${APP_ROLE}', c.oid, 'DELETE,TRUNCATE,TRIGGER'))`;
+  for (const t of await rows(`SELECT n.nspname, c.relname, c.relkind, c.relrowsecurity,
+        array_agg(p.polcmd::text || ' ' || pg_get_expr(p.polqual, p.polrelid) || ' ' || pg_get_expr(p.polwithcheck, p.polrelid))
+          FILTER (WHERE p.oid IS NOT NULL) AS policies
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_policy p ON p.polrelid=c.oid
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${reach}
+        AND has_schema_privilege('${APP_ROLE}', n.oid, 'USAGE') AND NOT ${extensionMember('pg_class', 'c.oid')}
+      GROUP BY c.oid, 1, 2, 3, 4 ORDER BY 1, 2`)) {
+    if (t.nspname !== 'public' || t.relkind !== 'r' || t.relname in UNSCOPED_TABLES) {
+      problems.push(`${APP_ROLE} can reach ${t.nspname}.${t.relname}, which is not a property table`);
       continue;
     }
     const expected = [exactPolicy(t.relname === 'properties' ? 'id' : 'property_id')];
@@ -46,7 +56,11 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
       problems.push(`${t.relname} does not have exactly the property policy with row level security on`);
     }
   }
-
+  for (const schema of await rows(`SELECT nspname FROM pg_namespace WHERE has_schema_privilege('${APP_ROLE}', oid, 'USAGE')
+      AND nspname NOT IN ('public', 'pg_catalog', 'information_schema') AND nspname !~ '^pg_(toast_)?temp_'
+      AND NOT ${extensionMember('pg_namespace', 'pg_namespace.oid')} ORDER BY 1`)) {
+    problems.push(`${APP_ROLE} can use schema ${schema.nspname}`);
+  }
   for (const link of await rows(`SELECT c.conname FROM pg_constraint c
       WHERE c.contype='f' AND c.connamespace='public'::regnamespace AND c.confrelid<>'public.properties'::regclass
         AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id')
