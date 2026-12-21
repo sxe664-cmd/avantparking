@@ -33,7 +33,7 @@ export function StaffDashboardView({ initial, settings, view }: {
     }
   }, [redirect, responseStatus]);
 
-  const { dashboard, now, permits, payments } = data && data.now > initial.now ? data : initial;
+  const { dashboard, now, permits, payments, mailHealthy } = data && data.now > initial.now ? data : initial;
   const updated = formatInTimeZone(now, settings.timezone, "h:mm a");
   const { capacity, activeCount, held, available, expiringSoon, revenueTodayCents } = dashboard;
   const barTotal = Math.max(capacity, activeCount + held, 1);
@@ -49,6 +49,7 @@ export function StaffDashboardView({ initial, settings, view }: {
 
   return (
     <>
+      {!mailHealthy && <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm"><Link href="/staff/settings#email-heading">Guest emails are off. Connect Brevo.</Link></p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Parking dashboard</h1>
         <NewPermit settings={settings} serverNow={now} />

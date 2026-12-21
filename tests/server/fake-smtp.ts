@@ -13,17 +13,22 @@ export const smtpAccount = {
 export async function startFakeSmtp() {
   const messages: ParsedMail[] = [];
   const authAttempts: string[] = [];
-  const state = { deliveryError: "" };
+  const state = { deliveryError: "", rejectSender: false };
+  const accounts = new Map<string, string>([[smtpAccount.login, smtpAccount.smtpKey]]);
   const server = new SMTPServer({
     disabledCommands: ["STARTTLS"],
     allowInsecureAuth: true,
     onAuth(auth, _session, callback) {
       authAttempts.push(auth.username ?? "");
-      if (auth.username === smtpAccount.login && auth.password === smtpAccount.smtpKey) {
+      if (accounts.get(auth.username ?? "") === auth.password) {
         callback(null, { user: auth.username });
       } else {
         callback(new Error("Synthetic SMTP authentication rejection"));
       }
+    },
+    onMailFrom(_address, _session, callback) {
+      if (state.rejectSender) callback(Object.assign(new Error("Sender not verified"), { responseCode: 553 }));
+      else callback();
     },
     onData(stream, _session, callback) {
       void simpleParser(stream).then((message) => {
@@ -46,7 +51,7 @@ export async function startFakeSmtp() {
   vi.stubEnv("SMTP_PORT", String(address.port));
   vi.stubEnv("MAIL_SECRET_KEY", "synthetic mail encryption key for tests");
   return {
-    state, messages, authAttempts,
+    state, messages, authAttempts, accounts,
     stop: () => new Promise<void>((resolve) => server.close(resolve)),
   };
 }

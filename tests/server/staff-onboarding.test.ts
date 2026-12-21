@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendAccountEmail } from "@/lib/server/mail-account";
 import { joinProperty, saveLot } from "@/app/staff/setup/actions";
 import SetupPage from "@/app/staff/setup/page";
 
@@ -6,6 +7,7 @@ const { query, unscopedQuery, getUser, withProperty } = vi.hoisted(() => ({
   query: vi.fn(), unscopedQuery: vi.fn(), getUser: vi.fn(),
   withProperty: vi.fn((_id: number, fn: () => Promise<unknown>) => fn()),
 }));
+vi.mock("@/lib/server/mail-account", () => ({ sendAccountEmail: vi.fn() }));
 vi.mock("@/lib/db", () => ({ query, unscopedQuery, withProperty }));
 vi.mock("@/lib/supabase/server", () => ({ createAuthClient: async () => ({ auth: { getUser } }) }));
 vi.mock("@/lib/server/incidents", () => ({ reportIncident: vi.fn() }));
@@ -68,5 +70,21 @@ describe("staff property setup", () => {
     await expect(saveLot("", form({ capacity: "42", hourlyRateCents: "3.50", nightlyRateCents: "20" })))
       .rejects.toThrow("/staff");
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^SELECT id FROM settings/));
+  });
+});
+
+
+it("emails current property staff who joined and keeps the join successful if sending fails", async () => {
+  query.mockImplementation(async (sql: string) => {
+    if (sql.startsWith("INSERT INTO staff")) return [{ userId: user.id }];
+    if (sql.startsWith("SELECT id FROM settings")) return [{ id: 2 }];
+    if (sql.startsWith("SELECT email FROM staff")) return [{ email: "existing@example.test" }];
+    return [];
+  });
+  vi.mocked(sendAccountEmail).mockRejectedValue(new Error("SMTP unavailable"));
+  await expect(joinProperty("", form({ propertyId: "2" }))).rejects.toThrow("/staff/setup");
+  expect(sendAccountEmail).toHaveBeenCalledExactlyOnceWith({
+    to: "existing@example.test", subject: "Verified Name joined Property",
+    text: "Verified Name (staff@example.test) joined Property.",
   });
 });

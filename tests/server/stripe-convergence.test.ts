@@ -96,7 +96,7 @@ test("webhook failure pauses payments until the minute job repairs the connectio
 
 test("changed keys notify every property staff member and email failure cannot block saving",async()=>{
  await db.ownerPool.query("INSERT INTO staff(user_id,email,name,property_id) VALUES ('00000000-0000-0000-0000-000000000001','changer@example.com','Key Changer',1),('00000000-0000-0000-0000-000000000002','other@example.com','Other',1),('00000000-0000-0000-0000-000000000003','foreign@example.com','Foreign',101) ON CONFLICT(user_id) DO UPDATE SET property_id=excluded.property_id,email=excluded.email,name=excluded.name");
- vi.mocked(getMailAccount).mockResolvedValue({login:"mail",address:"sender@example.com",senderName:"Hotel",hasPassword:true});
+ vi.mocked(getMailAccount).mockResolvedValue({login:"mail",address:"sender@example.com",senderName:"Hotel",hasPassword:true,replyTo:"sender@example.com",healthy:true});
  vi.mocked(sendAccountEmail).mockRejectedValueOnce(new Error("mail unavailable"));
  expect(await save()).toMatchObject({chargesEnabled:true});
  const messages=vi.mocked(sendAccountEmail).mock.calls.map(([message])=>message);

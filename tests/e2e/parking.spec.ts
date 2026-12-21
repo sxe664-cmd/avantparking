@@ -89,9 +89,18 @@ test('staff email settings keep credentials private and send a test email', asyn
   await page.getByLabel('Brevo SMTP login', { exact: true }).fill(fakeMail.login);
   await page.getByLabel('Sender email', { exact: true }).fill(address);
   await page.getByLabel('Sender name', { exact: true }).fill('Parking Test');
+  await page.getByLabel('Brevo SMTP key', { exact: true }).fill('wrong-key');
+  await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
+  await expect(page.getByText('Email settings saved. The test email failed. Brevo did not accept that login and key. Check both and try again.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Not set up yet: guests will not receive emails.')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Send test email', exact: true })).toBeEnabled();
+  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
   await page.getByLabel('Brevo SMTP key', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
-  await expect(page.getByText('Email settings saved.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Email settings saved. Brevo accepted the test email. Check your inbox.', { exact: true })).toBeVisible();
+  const testEmails = async () => (await emails()).filter(email =>
+    email.subject === 'Avant Parking test email' && email.to.includes('staff@avantstay.com')).length;
+  await expect.poll(testEmails).toBe(1);
   await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
   await page.reload();
   await expect(page.getByLabel('Sender email', { exact: true })).toHaveValue(address);
@@ -103,8 +112,7 @@ test('staff email settings keep credentials private and send a test email', asyn
   expect(guestHtml).not.toContain(password);
   await page.getByRole('button', { name: 'Send test email', exact: true }).click();
   await expect(page.getByText('Test email sent to staff@avantstay.com. Check your inbox. If nothing arrives within a minute, check that the sender email is verified in Brevo.', { exact: true })).toBeVisible();
-  await expect.poll(async () => (await emails()).filter(email =>
-    email.subject === 'Avant Parking test email' && email.to.includes('staff@avantstay.com')).length).toBe(1);
+  await expect.poll(testEmails).toBe(2);
   await capture(page, 'settings-email');
 });
 

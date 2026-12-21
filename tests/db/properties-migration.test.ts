@@ -45,7 +45,7 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         // Canonical JSON text preserves every old column, including full timestamp precision.
         // Columns added later (property_id; staff name from 0022) are left out of the comparison.
         const snapshot = async (table: string, migrated = false) => (await client.query<{ data: string }>(`
-          SELECT (${migrated ? "to_jsonb(t)-'property_id'-'name'" : 'to_jsonb(t)'}-'property_name')::text AS data
+          SELECT (${migrated ? "to_jsonb(t)-'property_id'-'name'-'reply_to'-'delivery_failed_at'" : 'to_jsonb(t)'}-'property_name')::text AS data
           FROM ${table} t ORDER BY data`)).rows;
         const before = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
         for (const table of tables) {
@@ -84,8 +84,10 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         const migratedTables = [...tables, 'properties', 'parking_schema_migrations'];
         const migrated = new Map<string, Awaited<ReturnType<typeof snapshot>>>();
         for (const table of migratedTables) migrated.set(table, await snapshot(table));
-        expect((await client.query("SELECT filename FROM parking_schema_migrations WHERE filename='0016_properties.sql'")).rows)
-          .toEqual([{ filename: '0016_properties.sql' }]);
+        expect((await client.query("SELECT filename FROM parking_schema_migrations WHERE filename='0025_property_email.sql'")).rows)
+          .toEqual([{ filename: '0025_property_email.sql' }]);
+        expect((await client.query('SELECT reply_to, delivery_failed_at FROM mail_account')).rows)
+          .toEqual([{ reply_to: null, delivery_failed_at: null }]);
         await applyMigrations(client);
         for (const table of migratedTables) expect(await snapshot(table), table).toEqual(migrated.get(table));
       } finally {

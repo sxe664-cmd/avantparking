@@ -5,15 +5,17 @@ import { saveEmailAccount, sendStaffTestEmail } from "@/app/staff/(app)/settings
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { ActionResult, MailAccount } from "@/lib/types";
+import type { PropertyMailAccount as MailAccount } from "@/lib/server/mail-account";
+import type { ActionResult } from "@/lib/types";
 
-export function EmailForm({ account, staffEmail, loadError }: {
+export function EmailForm({ account, staffEmail, loadError, propertyName }: {
   account: MailAccount | null;
   staffEmail: string;
   loadError?: string;
+  propertyName?: string;
 }) {
   const [savedAccount, setSavedAccount] = useState(account);
-  const [saveResult, setSaveResult] = useState<ActionResult<MailAccount> | null>(null);
+  const [saveResult, setSaveResult] = useState<Awaited<ReturnType<typeof saveEmailAccount>> | null>(null);
   const [testResult, setTestResult] = useState<ActionResult | null>(null);
   const [saving, startSave] = useTransition();
   const [testing, startTest] = useTransition();
@@ -47,7 +49,9 @@ export function EmailForm({ account, staffEmail, loadError }: {
     setTestResult(null);
     startTest(async () => {
       try {
-        setTestResult(await sendStaffTestEmail());
+        const result = await sendStaffTestEmail();
+        setTestResult(result);
+        setSavedAccount(current => current && { ...current, healthy: result.healthy });
       } catch {
         setTestResult({ ok: false, error: "The test response was interrupted. Check your inbox before trying again." });
       }
@@ -62,18 +66,21 @@ export function EmailForm({ account, staffEmail, loadError }: {
       </div>
       {loadError ? (
         <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>
-      ) : !configured && (
+      ) : !configured ? (
         <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">Not set up yet: guests will not receive emails.</p>
+      ) : !savedAccount.healthy && (
+        <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">Email sending has not been confirmed. Guests may not receive emails.</p>
       )}
       <form method="post" noValidate onSubmit={submit} onChange={() => { setSaveResult(null); setTestResult(null); }}>
         <fieldset disabled={saving || testing || !!loadError} className="min-w-0 space-y-5">
           <div className="grid gap-5 sm:grid-cols-2">
             {([["login", "Brevo SMTP login", "off"], ["address", "Sender email", "email"],
-              ["senderName", "Sender name", "organization"]] as const).map(([name, label, autoComplete]) => (
+              ["senderName", "Sender name", "organization"], ["replyTo", "Reply-to email", "email"]] as const).map(([name, label, autoComplete]) => (
               <div key={name} className="min-w-0 space-y-2">
                 <Label htmlFor={`mail-${name}`}>{label}</Label>
-                <Input id={`mail-${name}`} name={name} type={name === "address" ? "email" : "text"}
-                  defaultValue={account?.[name] ?? ""} autoComplete={autoComplete}
+                <Input id={`mail-${name}`} name={name} type={(name === "address" || name === "replyTo") ? "email" : "text"}
+                  placeholder={name === "replyTo" ? "Same as sender email" : undefined}
+                  defaultValue={account?.[name] ?? (name === "senderName" && propertyName ? `${propertyName} Parking` : "")} autoComplete={autoComplete}
                   aria-invalid={!!errors?.[name]?.length} aria-describedby={errors?.[name]?.length ? `mail-${name}-error` : undefined} />
                 {errors?.[name]?.[0] && <p id={`mail-${name}-error`} className="text-sm text-destructive">{errors[name][0]}</p>}
               </div>
@@ -91,10 +98,16 @@ export function EmailForm({ account, staffEmail, loadError }: {
           <p className="text-sm text-muted-foreground">
             Find the login and create an SMTP key in Brevo &gt; Settings &gt; SMTP &amp; API.
             Verify the sender in Brevo and turn off blocking of unknown IPs for SMTP keys in Settings &gt; Security &gt; Authorized IPs.
+            <br />
+            <a href="https://app.brevo.com/settings/keys/smtp" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Find your SMTP login and key in Brevo</a>
+            <br />
+            To verify your sender address, open Senders, Domains &amp; Dedicated IPs in Brevo.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit">{saving ? "Saving…" : "Save email settings"}</Button>
-            {saveResult?.ok && <p role="status" className="text-sm text-success">Email settings saved.</p>}
+            {saveResult?.ok && (saveResult.testError
+              ? <p role="alert" className="text-sm text-destructive">Email settings saved. The test email failed. {saveResult.testError}</p>
+              : <p role="status" className="text-sm text-success">Email settings saved. Brevo accepted the test email. Check your inbox.</p>)}
           </div>
         </fieldset>
         {saveResult?.ok === false && <p role="alert" className="mt-3 text-sm text-destructive">{saveResult.error}</p>}

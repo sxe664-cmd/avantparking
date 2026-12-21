@@ -13,6 +13,7 @@ import { withProperty } from "@/lib/db";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
 import { AppError } from "@/lib/server/errors";
+import { propertyBrand } from "@/lib/server/property-scope";
 import { getMailAccount } from "@/lib/server/mail-account";
 import styles from "../../staff.module.css";
 
@@ -20,7 +21,7 @@ export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount] = await withProperty(staff.propertyId, () => Promise.all([
+  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount, brand] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
     getMailAccount().then(
@@ -33,6 +34,7 @@ export default async function SettingsPage() {
       }),
     ),
     getStripeAccount(),
+    propertyBrand(),
   ]));
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
@@ -78,7 +80,7 @@ export default async function SettingsPage() {
         </section>
       } />
       <PaymentsForm account={stripeAccount} />
-      <EmailForm account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
+      <EmailForm propertyName={brand.name} account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
       <PasswordForm />
     </main>
   );
