@@ -1,3 +1,4 @@
+import { runStripeAccountJob } from "@/lib/server/stripe-account";
 import { reportIncident } from "@/lib/server/incidents";
 import { runCheckoutJob } from "@/lib/server/checkout";
 import { timingSafeEqual } from "node:crypto";
@@ -31,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
     for (let propertyId = queue.shift(); propertyId !== undefined; propertyId = queue.shift()) {
       const id = propertyId;
       await withProperty(id, async () => {
-        const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
+        const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline), runStripeAccountJob(deadline)]);
         results.forEach((result, index) => {
           if (result.status === "rejected") {
             failures++;

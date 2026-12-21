@@ -150,7 +150,7 @@ test("endpoint registration binds its encrypted secret and replaces the old acco
   await withProperty(101, async () => {
     await saveStripeAccount({ secretKey: "sk_test_old_endpoint" }, staffId);
     await ensureStripeWebhookEndpoint();
-    expect(requests).toHaveLength(2);
+    expect(requests.filter(request => request.method !== "GET")).toHaveLength(1);
     expect(new URLSearchParams(requests[0].body).get("url")).toBe("https://parking.example/api/stripe/webhook/other-101");
     expect(await readStripeWebhookSecret()).toBe("whsec_bound_property");
     const { rows: [saved] } = await db.ownerPool.query("SELECT webhook_endpoint_id,webhook_secret_ciphertext FROM stripe_accounts WHERE property_id=101");
@@ -254,6 +254,7 @@ test("retry after endpoint persistence failure reuses the Stripe endpoint", asyn
   const endpoints = new Map<string,string>();
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (String(url).endsWith("/account")) return Response.json({id:"acct_retry",charges_enabled:true});
+    if (init?.method === "GET") return Response.json({id:"we_0",url:"https://parking.example/api/stripe/webhook/sense28",enabled_events:["account.updated"]});
     const key = new Headers(init?.headers).get("idempotency-key")!;
     if (!endpoints.has(key)) endpoints.set(key, `we_${endpoints.size}`);
     return Response.json({id:endpoints.get(key),secret:"whsec_retry"});

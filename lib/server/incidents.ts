@@ -3,6 +3,7 @@ import { currentPropertyId, unscopedQuery } from "../db";
 import { AppError } from "./errors";
 
 const definitions = {
+  stripe_account_restricted: ["error", "Stripe account charges disabled"],
   guest_checkout_failed: ["error", "Guest checkout request failed"],
   payment_settlement_failed: ["error", "Payment return settlement failed"],
   stripe_webhook_failed: ["error", "Stripe webhook processing failed"],
@@ -18,7 +19,7 @@ const definitions = {
   unexpected_request_error: ["error", "Unexpected server request error"],
   mail_account_unreadable: ["error", "Saved mail account could not be read"],
 } as const satisfies Record<Kind, readonly ["error" | "warning", string]>;
-export type Kind = "guest_checkout_failed" | "payment_settlement_failed" | "stripe_webhook_failed" | "scheduled_job_failed" | "staff_mutation_failed"
+export type Kind = "stripe_account_restricted" | "guest_checkout_failed" | "payment_settlement_failed" | "stripe_webhook_failed" | "scheduled_job_failed" | "staff_mutation_failed"
   | "settings_save_failed" | "database_connection_failed" | "checkout_expiry_failed"
   | "checkout_missing" | "mail_delivery_failed" | "notification_job_failed"
   | "notification_gave_up" | "mail_account_unreadable" | "unexpected_request_error";

@@ -1,7 +1,7 @@
 import "server-only";
 import { reportIncident } from "@/lib/server/incidents";
 import type Stripe from "stripe";
-import { DB_QUERY_BUDGET_MS, query } from "../db";
+import { DB_QUERY_BUDGET_MS, currentPropertyId, query } from "../db";
 import { refundLatePayment } from "./refunds";
 import { PERMIT_COLUMNS } from "./permit-columns";
 import { formatDateTime } from "../format";
@@ -126,7 +126,7 @@ async function openCheckout(
       adaptive_pricing: { enabled: false },
       customer_email: permit.email,
       client_reference_id: orderId,
-      metadata: { order_id: orderId },
+      metadata: { order_id: orderId, property: String(currentPropertyId()) },
       expires_at: expiresAt,
       success_url: returnUrl + "?session_id={CHECKOUT_SESSION_ID}",
       cancel_url: returnUrl + "?checkout=cancelled",

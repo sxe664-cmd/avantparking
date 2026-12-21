@@ -74,6 +74,7 @@ const fake = createServer(async (request, response) => {
   const form = new URLSearchParams(body);
   if (request.url === "/v1/account") return send(200, { id: "acct_checkout", charges_enabled: true });
   if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_checkout", secret: "whsec_checkout_registered" });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "GET") return send(200, { id: "we_checkout", url: "https://parking.example/api/stripe/webhook/sense28", enabled_events: ["account.updated"] });
   if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "DELETE") return send(200, { deleted: true });
   if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
     if (declineCreation) return send(400, { error: { type: "invalid_request_error", message: "Synthetic creation failure" } });
@@ -312,6 +313,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     expect(session.form.get("allowed_payment_method_types[0]")).toBe("card");
     expect(session.form.get("wallet_options[link][display]")).toBe("never");
     expect(session.form.get("client_reference_id")).toBe(session.metadata.order_id);
+    expect(session.form.get("metadata[property]")).toBe("1");
     expect(session.form.get("line_items[0][price_data][product_data][name]")).toBe("Avant Parking");
     expect(session.form.get("line_items[0][price_data][product_data][description]")).toMatch(/^Valid until /);
     expect((await resumeCheckout(token)).url).toBe(session.url);

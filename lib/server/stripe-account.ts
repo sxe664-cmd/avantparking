@@ -1,6 +1,6 @@
 import "server-only";
 import Stripe from "stripe";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accountEncryptionKey, encryptAccountSecret, decryptAccountSecret } from "./account-cipher";
 import { query } from "../db";
 import { AppError } from "./errors";
@@ -108,18 +108,53 @@ export async function ensureStripeWebhookEndpoint(): Promise<void> {
   const plaintextKey = decryptAccountSecret(account.secretKeyCiphertext, `stripe:${account.propertyId}:secret-key`, encryptionKey());
   const stripe = stripeAccountClient(plaintextKey, { STRIPE_API_BASE: process.env.STRIPE_API_BASE });
   const webhookUrl = `${new URL(site).origin}/api/stripe/webhook/${account.slug}`;
+  const enabled_events: Stripe.WebhookEndpointCreateParams.EnabledEvent[] = ["account.updated", "checkout.session.completed", "checkout.session.expired", "refund.created", "refund.updated", "refund.failed", "charge.refund.updated"];
   if (account.webhookEndpointId && account.webhookSecretCiphertext) {
+    try {
     const existing = await stripe.webhookEndpoints.retrieve(account.webhookEndpointId);
-    if (existing.url !== webhookUrl) await stripe.webhookEndpoints.update(existing.id, { url: webhookUrl });
+    if (existing.url !== webhookUrl || (existing.enabled_events && !existing.enabled_events.includes("account.updated"))) await stripe.webhookEndpoints.update(existing.id, { url: webhookUrl, enabled_events });
+    await query("UPDATE stripe_accounts SET webhook_url=$1 WHERE property_id=current_property_id() AND secret_key_ciphertext=$2", [webhookUrl, account.secretKeyCiphertext]);
     return;
+    } catch (error) { if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== "resource_missing") throw error; }
   }
-  const endpoint = await stripe.webhookEndpoints.create({
-    url: webhookUrl,
-    enabled_events: ["checkout.session.completed", "checkout.session.expired", "refund.created", "refund.updated", "refund.failed", "charge.refund.updated"],
-  }, { idempotencyKey: `webhook:${account.propertyId}:${createHash("sha256").update(`${plaintextKey}:${webhookUrl}`).digest("hex")}` });
+  const idempotencyKey = `webhook:${account.propertyId}:${createHash("sha256").update(`${plaintextKey}:${webhookUrl}`).digest("hex")}`;
+  let endpoint = await stripe.webhookEndpoints.create({ url: webhookUrl, enabled_events }, { idempotencyKey });
+  try { await stripe.webhookEndpoints.retrieve(endpoint.id); }
+  catch (error) {
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== "resource_missing") throw error;
+    endpoint = await stripe.webhookEndpoints.create({ url: webhookUrl, enabled_events }, { idempotencyKey: `${idempotencyKey}:${randomUUID()}` });
+    await stripe.webhookEndpoints.retrieve(endpoint.id);
+  }
   if (!endpoint.secret) throw new AppError("configuration_error", "Stripe did not return a webhook signing secret.");
-  const saved = await query("UPDATE stripe_accounts SET webhook_endpoint_id=$1,webhook_secret_ciphertext=$2 WHERE property_id=current_property_id() AND secret_key_ciphertext=$3 RETURNING property_id", [
-    endpoint.id, encryptAccountSecret(endpoint.secret, `stripe:${account.propertyId}:webhook-secret`, encryptionKey()), account.secretKeyCiphertext,
+  const saved = await query("UPDATE stripe_accounts SET webhook_endpoint_id=$1,webhook_secret_ciphertext=$2,webhook_url=$4 WHERE property_id=current_property_id() AND secret_key_ciphertext=$3 RETURNING property_id", [
+    endpoint.id, encryptAccountSecret(endpoint.secret, `stripe:${account.propertyId}:webhook-secret`, encryptionKey()), account.secretKeyCiphertext, webhookUrl,
   ]);
   if (!saved.length && (await readStripeCredential()).key !== plaintextKey) await stripe.webhookEndpoints.del(endpoint.id);
+}
+
+export async function refreshStripeReadiness(account: Stripe.Account): Promise<void> {
+  const reason = account.requirements?.disabled_reason ?? null;
+  const rows = await query<{ chargesEnabled: boolean }>(`WITH previous AS MATERIALIZED (
+    SELECT charges_enabled FROM stripe_accounts WHERE property_id=current_property_id() AND stripe_account_id=$3 FOR UPDATE
+  ) UPDATE stripe_accounts SET charges_enabled=$1,details_reason=$2,readiness_checked_at=now()
+    FROM previous WHERE property_id=current_property_id() AND stripe_account_id=$3
+    RETURNING previous.charges_enabled`, [account.charges_enabled === true, reason, account.id]);
+  if (rows[0]?.chargesEnabled && !account.charges_enabled) reportIncident({ kind: "stripe_account_restricted", error: new AppError("configuration_error", reason ?? "Charges disabled") });
+}
+
+export async function runStripeAccountJob(deadline: number): Promise<void> {
+  if (performance.now() + 15_000 > deadline) return;
+  const [account] = await query<{ webhookEndpointId: string | null; webhookUrl: string | null; slug: string; readinessDue: boolean }>(`
+    SELECT a.webhook_endpoint_id,a.webhook_url,p.slug,
+      (a.readiness_checked_at IS NULL OR a.readiness_checked_at <= now()-interval '6 hours') AS readiness_due
+    FROM stripe_accounts a JOIN properties p ON p.id=a.property_id WHERE a.property_id=current_property_id()`);
+  if (!account) return;
+  const site = process.env.NEXT_PUBLIC_SITE_URL;
+  const target = site ? `${new URL(site).origin}/api/stripe/webhook/${account.slug}` : null;
+  if (!account.webhookEndpointId || account.webhookUrl !== target) await ensureStripeWebhookEndpoint();
+  if (account.readinessDue) {
+    const credential = await readStripeCredential();
+    const stripe = stripeAccountClient(credential.key, { STRIPE_API_BASE: process.env.STRIPE_API_BASE });
+    await refreshStripeReadiness(await stripe.accounts.retrieve(null));
+  }
 }

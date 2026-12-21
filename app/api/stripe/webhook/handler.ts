@@ -1,3 +1,4 @@
+import { refreshStripeReadiness } from "@/lib/server/stripe-account";
 import Stripe from "stripe";
 import { query } from "@/lib/db";
 import { settleCheckoutSession } from "@/lib/server/checkout";
@@ -12,7 +13,16 @@ export async function receiveWebhook(request: Request, secret: string): Promise<
     let event: Stripe.Event;
     try { event = new Stripe("sk_test_signature_verification").webhooks.constructEvent(body, signature, secret); }
     catch { return new Response("Invalid Stripe signature", { status: 400 }); }
-    if (event.type === "checkout.session.completed") {
+    if (event.type === "checkout.session.completed" || event.type === "checkout.session.expired") {
+      const property = event.data.object.metadata?.property;
+      if (property) {
+        const [match] = await query("SELECT id FROM properties WHERE id=current_property_id() AND (id::text=$1 OR slug=$1)", [property]);
+        if (!match) return new Response(null, { status: 200 });
+      }
+    }
+    if (event.type === "account.updated") {
+      await refreshStripeReadiness(event.data.object);
+    } else if (event.type === "checkout.session.completed") {
       const session = event.data.object;
       if (session.metadata?.order_id) {
         const [order] = await query("SELECT id FROM orders WHERE id::text=$1 OR stripe_session_id=$2", [session.metadata.order_id, session.id]);

@@ -36,6 +36,7 @@ const fake = createServer(async (request, response) => {
   const form = new URLSearchParams(body);
   if (request.url === "/v1/account") return send(200, { id: "acct_invariants", charges_enabled: true });
   if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_invariants", secret: "whsec_invariants" });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "GET") return send(200, { id: "we_invariants", url: "https://parking.example/api/stripe/webhook/sense28", enabled_events: ["account.updated"] });
   const url = new URL(request.url!, 'http://localhost');
   const write = request.method === 'POST';
   if (fault === 'before') return fail();
