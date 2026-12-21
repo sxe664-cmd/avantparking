@@ -18,6 +18,7 @@
     "db:rehearse": "node --require ./scripts/local-runtime.cjs --import tsx scripts/rehearse-migrations.ts",
     "test": "vitest run",
     "e2e": "playwright test",
+    "e2e:standalone": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts --e2e-standalone",
     "local-stack": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts"
   },
   "dependencies": {

@@ -1,14 +1,41 @@
 // Test doubles only: every listener binds to loopback and this script is never imported by the app.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import Stripe from 'stripe';
 import { startDatabase } from '../tests/db/harness';
 import { assertPortsAvailable, fakeMail, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
+
+// Build and runtime share the same port-derived public values, including LOCAL_* overrides.
+const publicEnv = {
+  NEXT_PUBLIC_SITE_URL: urls.app,
+  NEXT_PUBLIC_SUPABASE_URL: urls.auth,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key',
+};
+
+async function command(file: string, args: string[], env = process.env) {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(file, args, { stdio: 'inherit', windowsHide: true, env });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => code === 0 ? resolve() : reject(new Error(`${file} exited with ${code ?? signal}`)));
+  });
+}
+
+async function buildStandalone() {
+  await command(process.execPath, ['node_modules/next/dist/bin/next', 'build'], { ...process.env, ...publicEnv, __NEXT_TEST_MODE: 'true' });
+  await mkdir('.next/standalone/public', { recursive: true });
+  await cp('public', '.next/standalone/public', { recursive: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  await cp('.next/static', '.next/standalone/.next/static', { recursive: true });
+  for (const name of ['.env', '.env.production', '.env.local', '.env.production.local']) {
+    await rm(`.next/standalone/${name}`, { force: true });
+  }
+}
 
 const staffId = '11111111-1111-4111-8111-111111111111';
 const outsiderId = '22222222-2222-4222-8222-222222222222';
@@ -246,6 +273,11 @@ export function createFakeStripeServer(
 }
 
 async function runLocalStack() {
+  const server = process.env.APP_SERVER ?? 'dev';
+  if (server !== 'dev' && server !== 'standalone' && server !== 'docker') {
+    throw new Error('APP_SERVER must be dev, standalone or docker');
+  }
+  if (server === 'docker' && !process.env.APP_IMAGE) throw new Error('APP_IMAGE is required for APP_SERVER=docker');
   await assertPortsAvailable(Object.values(ports));
   const site = urls.app;
   const webhookSecret = 'whsec_local_fake_only';
@@ -287,8 +319,25 @@ async function runLocalStack() {
       }).catch(callback);
     },
   });
+  let app: ChildProcess | undefined = undefined;
+  const containerName = `avantparking-e2e-${process.pid}`;
   let stopping = false;
-  async function stop() { if (stopping) return; stopping = true; for (const server of [auth,stripe]) server.closeAllConnections(); await Promise.all([auth,stripe,smtp].map(server => new Promise<void>(resolve => server.close(() => resolve())))); await db.stop(); }
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    if (app?.pid && app.exitCode === null && app.signalCode === null) {
+      if (server === 'docker') {
+        await command('docker', ['stop', containerName]).catch(error => console.error('Could not stop test container:', error));
+      }
+      if (app.exitCode === null && app.signalCode === null) {
+        const child = app;
+        await new Promise<void>(resolve => { child.once('exit', () => resolve()); child.kill(); });
+      }
+    }
+    for (const server of [auth, stripe]) server.closeAllConnections();
+    await Promise.all([auth, stripe, smtp].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    await db.stop();
+  }
   try {
     for (const [server, listenPort] of [[auth,ports.auth],[stripe,ports.stripe],[smtp,ports.smtp]] as const) {
       await new Promise<void>((resolve, reject) => {
@@ -301,7 +350,16 @@ async function runLocalStack() {
     await stop();
     process.exit(1);
   }
-  const app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)], { stdio: 'inherit', windowsHide: true, env: { ...process.env, DATABASE_URL: databaseUrl, NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_SUPABASE_URL: urls.auth, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key', STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret' } });
+  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
+  const args = server === 'dev'
+    ? ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)]
+    : server === 'standalone'
+      ? ['.next/standalone/server.js']
+      : ['run', '--rm', '--network', 'host', '--name', containerName,
+          ...Object.entries(appEnv).filter(([, value]) => value !== undefined).flatMap(([key, value]) => ['-e', `${key}=${value}`]), process.env.APP_IMAGE!];
+  app = spawn(server === 'docker' ? 'docker' : process.execPath, args, {
+    stdio: 'inherit', windowsHide: true, env: { ...process.env, ...appEnv },
+  });
   process.on('SIGINT', () => { void stop().then(() => process.exit()); });
   process.on('SIGTERM', () => { void stop().then(() => process.exit()); });
   app.on('error', error => {
@@ -317,5 +375,14 @@ async function runLocalStack() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await runLocalStack();
+  if (process.argv.includes('--e2e-standalone')) {
+    await buildStandalone();
+    await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test'], { ...process.env, APP_SERVER: 'standalone' });
+  } else if (process.argv.includes('--build-image')) {
+    await command('docker', ['build', '-t', process.env.APP_IMAGE || 'avantparking-e2e',
+      '--build-arg', '__NEXT_TEST_MODE=true',
+      ...Object.entries(publicEnv).flatMap(([key, value]) => ['--build-arg', `${key}=${value}`]), '.']);
+  } else {
+    await runLocalStack();
+  }
 }
