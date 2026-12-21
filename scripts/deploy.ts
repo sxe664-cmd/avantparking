@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import {
-  buildArgs, deployedEnv, findService, lightsailTarget, hostingProblems, serviceReadiness, runAws,
-  runtimeVars, serviceOrigin, stableSecrets, type Aws, type ContainerService,
+  buildArgs, findService, lightsailTarget, deploymentProblems, serviceReadiness, runAws,
+  runtimeVars, serviceOrigin, type Aws,
 } from './hosting';
 import { backupProblem } from './supabase-backups';
 import { z } from 'zod';
@@ -28,12 +28,6 @@ type DeployDeps = {
   removeFile: (path: string) => void | Promise<void>;
   checkBackups: (env: Readonly<Record<string, string | undefined>>) => Promise<string | undefined>;
 };
-
-function checkStableSecrets(env: Readonly<Record<string, string>>, service: ContainerService) {
-  const saved = deployedEnv(service);
-  const changed = stableSecrets.filter(name => saved[name] && saved[name] !== env[name]);
-  if (changed.length) throw new Error(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Brevo key.`);
-}
 
 function command(cwd: string, executable: string, args: string[], extraEnv = {}) {
   return new Promise<string>((resolve, reject) => {
@@ -69,15 +63,12 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
   } catch {
     throw new Error('Could not read .env.local. Run npm run setup first.');
   }
-  const problems: string[] = [];
-  const missing = runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL' && !env[name]?.trim());
-  if (missing.length) problems.push(`Missing settings in .env.local: ${missing.join(', ')}.`);
-  problems.push(...hostingProblems(env, { siteRequired: true }));
+  const problems = deploymentProblems(env, undefined);
   if (problems.length) throw new Error(problems.join(' '));
   // Live money needs a restore point: refuse before anything is built or submitted.
   if (/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? '')) {
     const backups = await deps.checkBackups(env).catch(() => 'Could not check Supabase backups. Try again before going live.');
-    if (backups) problems.push(backups);
+    problems.push(...deploymentProblems(env, undefined, [], backups));
   }
   if (problems.length) throw new Error(problems.join(' '));
 
@@ -95,7 +86,8 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
     service = next;
   }
 
-  checkStableSecrets(env, service);
+  const refusal = deploymentProblems(env, service);
+  if (refusal.length) throw new Error(refusal.join(' '));
 
   const revision = (await deps.git(['rev-parse', '--short', 'HEAD'])).trim();
   if (!/^[a-f0-9]+$/i.test(revision)) throw new Error('Git did not return a valid release revision.');
@@ -110,7 +102,8 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
   if (!image) throw new Error('Lightsail did not return a pushed image reference. Deployment was not started.');
   service = await findService(deps.aws, target);
   if (!service || serviceReadiness(service.state) !== 'ready') throw new Error('The Lightsail container service is no longer ready. Retry deployment.');
-  checkStableSecrets(env, service);
+  const finalProblems = deploymentProblems(env, service);
+  if (finalProblems.length) throw new Error(finalProblems.join(' '));
   const environment = Object.fromEntries(runtimeVars.filter(name => env[name]?.trim()).map(name => [name, env[name]]));
   const path = join(tmpdir(), `avantparking-deploy-${randomUUID()}.json`);
   let created: string;
@@ -146,7 +139,7 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
     try {
       const response = await deps.fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
       const body: unknown = await response.json();
-      if (response.status !== 200 || !body || typeof body !== 'object' || !('ok' in body) || body.ok !== true) throw new Error('Unhealthy');
+      if (response.status !== 200 || !body || typeof body !== 'object' || !('ok' in body) || body.ok !== true || !('release' in body) || body.release !== release) throw new Error('Unhealthy');
     } catch {
       throw new Error('The deployed app did not pass both public health checks. Check the Lightsail console and site configuration.');
     }

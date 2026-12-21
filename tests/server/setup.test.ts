@@ -119,7 +119,7 @@ function fixture(extra = '', databaseError?: Error) {
     },
     log: message => logs.push(message),
   };
-  return { cwd, write, read, original, seen, logs, uploads, remote, run: () => setup(cwd, deps) };
+  return { cwd, write, read, original, seen, logs, uploads, remote, deps, run: () => setup(cwd, deps) };
 }
 
 describe('npm run setup', () => {
@@ -310,7 +310,7 @@ describe('npm run setup', () => {
     expect(parseEnv(fake.read()).NEXT_PUBLIC_SITE_URL).toBe(site);
   });
 
-  it.each(['READY', 'RUNNING', 'PENDING', 'DEPLOYING', 'UPDATING'])('accepts an existing %s service that can become ready', async state => {
+  it.each(['READY', 'RUNNING'])('accepts an existing %s service that can become ready', async state => {
     const fake = fixture();
     fake.remote.service = { containerServiceName: 'avantparking', state, url: site };
     await fake.run();
@@ -399,4 +399,45 @@ describe('npm run setup', () => {
     expect(fake.uploads.get('STRIPE_WEBHOOK_SECRET')).toBe('whsec_live');
     expect(fake.logs).toContain(`Deployed ${site} in Stripe LIVE mode.`);
   });
+});
+
+
+describe('setup deployment boundary regressions', () => {
+  it.each(['PENDING', 'DEPLOYING', 'UPDATING'])('stops a %s service before any mutations even before secrets become active', async state => {
+    const f = fixture();
+    f.remote.service = { containerServiceName: 'avantparking', state, url: site };
+    await expect(f.run()).rejects.toThrow('wait for the current deployment to finish');
+    expect(f.read()).toBe(f.original);
+    expect(f.seen.some(command => /create-container-service|stripe (create|update|delete)|db provision|^deploy$/.test(command))).toBe(false);
+  });
+  it.each(['CRON_SECRET', 'PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'])('refuses whitespace-only %s before creating a service', async name => {
+    const f = fixture(name + '="                                "\n');
+    await expect(f.run()).rejects.toThrow(name);
+    expect(f.read()).toBe(f.original);
+    expect(f.seen.some(command => /create-container-service|stripe (create|update|delete)|db provision|^deploy$/.test(command))).toBe(false);
+  });
+  it.each(['hash#secret', 'hash# with \"double\" and \'single\' quotes', 'both\"and\'quotes', ' spaces = value ', 'escaped\\nvalue', 'actual\nnewline'])('round-trips an adopted secret %j', async value => {
+    const f = fixture();
+    f.remote.service = { containerServiceName: 'avantparking', state: 'RUNNING', url: site, currentDeployment: {
+      state: 'ACTIVE', containers: { app: { environment: { PERMIT_LINK_SECRET: value } } },
+    } };
+    await f.run();
+    expect(parseEnv(f.read()).PERMIT_LINK_SECRET).toBe(value);
+  });
+});
+
+
+it('allows a newly created pending service that deploy will wait for', async () => {
+  const f = fixture();
+  const aws = f.deps.aws;
+  f.deps.aws = async args => {
+    const output = await aws(args);
+    if (args[1] === 'create-container-service') {
+      f.remote.service!.state = 'PENDING';
+      return JSON.stringify({ containerService: f.remote.service });
+    }
+    return output;
+  };
+  await f.run();
+  expect(f.seen).toContain('deploy');
 });

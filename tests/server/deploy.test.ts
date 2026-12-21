@@ -10,6 +10,7 @@ function fixture() {
   env.DATABASE_URL = 'postgresql://postgres.original:password@aws-0.pooler.supabase.com/postgres';
   env.NEXT_PUBLIC_SUPABASE_URL = 'https://original.supabase.co';
   env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_example';
+  env.STRIPE_SECRET_KEY = 'sk_test_example';
   env.MAIL_SECRET_KEY = 'a'.repeat(32);
   env.DATABASE_CA_CERT = '';
   env.SLACK_ALERT_WEBHOOK_URL = '';
@@ -19,7 +20,7 @@ function fixture() {
     found: true, submitted: false, dirty: true, failAws: false,
     push: `Refer to this image as "${image}" in deployments.`,
     deployment: 'ACTIVE', oldImage: false, elapsed: 0, pendingChecks: 0, serviceState: 'RUNNING', backupProblem: undefined as string | undefined,
-    saved: {} as Record<string, string>, status: 200, body: { ok: true } as unknown,
+    saved: {} as Record<string, string>, status: 200, body: { ok: true, release: 'abc123-dirty' } as unknown,
   };
   const files = new Map<string, string>();
   const deps = {
@@ -227,13 +228,14 @@ describe('Lightsail deploy', () => {
 
   it('checks the service origin even when the configured site passes', async () => {
     const f = fixture();
-    f.deps.fetch.mockResolvedValueOnce(new Response('{"ok":true}')).mockResolvedValueOnce(new Response('{"ok":false}'));
+    f.deps.fetch.mockResolvedValueOnce(new Response('{"ok":true,"release":"abc123-dirty"}')).mockResolvedValueOnce(new Response('{"ok":false}'));
     await expect(f.run()).rejects.toThrow('both public health checks');
   });
 
   it('can run again with unchanged stable secrets and unique temporary files', async () => {
     const f = fixture();
     f.state.dirty = false;
+    f.state.body = { ok: true, release: 'abc123' };
     f.state.saved = Object.fromEntries(stableSecrets.map(name => [name, f.env[name]]));
     await f.run();
     await f.run();
@@ -290,5 +292,36 @@ describe('Lightsail deploy', () => {
     const test = fixture();
     await test.run();
     expect(test.deps.checkBackups).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('deploy boundary regressions', () => {
+  it('refuses a publishable Stripe key before commands', async () => {
+    const f = fixture(); f.env.STRIPE_SECRET_KEY = 'pk_test_example';
+    await expect(f.run()).rejects.toThrow('STRIPE_SECRET_KEY');
+    expect(f.deps.docker).not.toHaveBeenCalled();
+  });
+  it.each([[0, 'old-release'], [1, 'old-release'], [0, undefined], [1, undefined]])('rejects origin %s returning release %s', async (index, release) => {
+    const f = fixture(); f.env.STRIPE_SECRET_KEY = 'sk_test_example';
+    f.deps.fetch.mockImplementation(async input => new Response(JSON.stringify({ ok: true,
+      release: String(input).includes(index === 0 ? 'parking.example.com' : 'service.example.com') ? release : 'abc123-dirty',
+    })));
+    await expect(f.run()).rejects.toThrow('both public health checks');
+  });
+  it('health returns the runtime release and null when absent, without caching', async () => {
+    const { GET } = await import('../../app/api/health/route');
+    const previous = process.env.APP_RELEASE;
+    try {
+      process.env.APP_RELEASE = 'abc123';
+      const response = GET();
+      expect(await response.json()).toEqual({ ok: true, release: 'abc123' });
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      delete process.env.APP_RELEASE;
+      expect(await GET().json()).toEqual({ ok: true, release: null });
+    } finally {
+      if (previous === undefined) delete process.env.APP_RELEASE;
+      else process.env.APP_RELEASE = previous;
+    }
   });
 });

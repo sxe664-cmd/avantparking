@@ -8,7 +8,7 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
 import { staffEmailDomain } from '../lib/server/staff-email-domain';
-import { createdService, deployedEnv, findService, lightsailTarget, hostingProblems, origin, serviceReadiness, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
+import { createdService, deployedEnv, findService, lightsailTarget, deploymentProblems, hostingProblems, origin, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
 import { deploy } from './deploy';
 import { backupProblem } from './supabase-backups';
 
@@ -19,12 +19,10 @@ const events = [
 const loopback = ['localhost', '127.0.0.1', '[::1]'];
 
 const config = z.looseObject({
-  STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   STAFF_EMAIL: z.union([z.email(), z.literal('')]).optional(),
   SUPABASE_SECRET_KEY: z.string().optional(),
 });
 const locations = {
-  STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   STAFF_EMAIL: 'Use the email for the staff login. Setup creates it if needed.',
   SUPABASE_SECRET_KEY: 'Use a secret key or legacy service_role key from Supabase Dashboard > Project Settings > API Keys.',
 } satisfies Record<keyof typeof config.shape, string>;
@@ -68,6 +66,13 @@ function replaceEnvFile(path: string, contents: string) {
 }
 
 function saveEnv(path: string, original: string, updates: Record<string, string>) {
+  const quote = (value: string) => {
+    for (const delimiter of ["'", '"', '`']) {
+      const encoded = delimiter + value + delimiter;
+      if (parseEnv('VALUE=' + encoded).VALUE === value) return encoded;
+    }
+    throw new SetupError('The setting cannot be represented in .env.local.');
+  };
   const pending = new Map(Object.entries(updates));
   const newline = original.includes('\r\n') ? '\r\n' : '\n';
   const assignment = /^([\t ]*(?:export[\t ]+)?)([\w.-]+)([\t ]*=[\t ]*)(?:"[\s\S]*?"|'[\s\S]*?'|`[\s\S]*?`|[^\r\n#]*)([\t ]*(?:#[^\r\n]*)?)(?=\r?$)/gm;
@@ -75,11 +80,11 @@ function saveEnv(path: string, original: string, updates: Record<string, string>
     const value = updates[name];
     if (!Object.hasOwn(updates, name)) return line;
     pending.delete(name);
-    return `${prefix}${name}${equals}${value}${comment.startsWith('#') ? ' ' : ''}${comment}`;
+    return `${prefix}${name}${equals}${quote(value)}${comment.startsWith('#') ? ' ' : ''}${comment}`;
   });
   if (pending.size) {
     if (next && !next.endsWith('\n')) next += newline;
-    for (const [name, value] of pending) next += `${name}=${value}${newline}`;
+    for (const [name, value] of pending) next += `${name}=${quote(value)}${newline}`;
   }
   if (next === original) return original;
   const parsed = parseEnv(next);
@@ -115,8 +120,8 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     catch (error) { invalid.push((error as Error).message); }
     if (!result.success || !target || invalid.length) throw new SetupError(invalid.join('\n'));
     const env: Record<string, string | undefined> = { ...local };
-    const stripe = deps.stripe(result.data.STRIPE_SECRET_KEY);
-    const live = /^(sk|rk)_live_/.test(result.data.STRIPE_SECRET_KEY);
+    const stripe = deps.stripe(local.STRIPE_SECRET_KEY!);
+    const live = /^(sk|rk)_live_/.test(local.STRIPE_SECRET_KEY!);
     const endpoints: Endpoint[] = [];
     const checks = await Promise.allSettled([
       deps.checkDatabase(env),
@@ -135,20 +140,25 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     if (payment.status === 'rejected') invalid.push('Stripe could not list webhook endpoints. Check STRIPE_SECRET_KEY and grant Webhook Endpoints Write for a restricted key.');
     if (hosting.status === 'rejected') invalid.push(/NoCredentials/.test(String(hosting.reason))
       ? 'Sign in to AWS with aws login.' : 'Could not check the Lightsail container service. Check your AWS access and region.');
-    if (hosting.status === 'fulfilled' && hosting.value && serviceReadiness(hosting.value.state) === 'blocked') {
-      invalid.push('The Lightsail container service cannot become ready. Check the Lightsail console.');
-    }
-    if (backups.status === 'rejected') invalid.push('Could not check Supabase backups. Try again before going live.');
-    else if (backups.value) invalid.push(backups.value);
+    const backupRefusal = backups.status === 'rejected' ? 'Could not check Supabase backups. Try again before going live.' : backups.value;
     if (invalid.length) throw new SetupError(invalid.join('\n'));
 
     step = 'prepare Lightsail service';
     let service = hosting.status === 'fulfilled' ? hosting.value : undefined;
     const remote = deployedEnv(service);
-    const remoteOverrides = overrides.filter(name => remote[name]);
-    if (remoteOverrides.length) throw new SetupError(`Remove hosted test overrides from Lightsail: ${remoteOverrides.join(', ')}.`);
-    const changed = stableSecrets.filter(name => env[name] && remote[name] && env[name] !== remote[name]);
-    if (changed.length) throw new SetupError(`Local settings differ from the running app: ${changed.join(', ')}. Keep the existing values before retrying.`);
+    const specified = origin(local.NEXT_PUBLIC_SITE_URL ?? '');
+    const customSite = specified?.protocol === 'https:' && !loopback.includes(specified.hostname) ? specified.origin : undefined;
+    const candidate: Record<string, string | undefined> = { ...env, STAFF_EMAIL_DOMAIN: domain,
+      NEXT_PUBLIC_SITE_URL: customSite ?? serviceOrigin(service),
+    };
+    for (const name of [...stableSecrets, 'CRON_SECRET']) {
+      if (candidate[name] === undefined || candidate[name] === '') candidate[name] = remote[name] || randomBytes(32).toString('hex');
+    }
+    const pending: ('NEXT_PUBLIC_SITE_URL' | 'STRIPE_WEBHOOK_SECRET')[] = [];
+    if (!service && !customSite) pending.push('NEXT_PUBLIC_SITE_URL');
+    if (candidate.STRIPE_WEBHOOK_SECRET === undefined || candidate.STRIPE_WEBHOOK_SECRET === '') pending.push('STRIPE_WEBHOOK_SECRET');
+    const refusal = deploymentProblems(candidate, service, pending, backupRefusal);
+    if (refusal.length) throw new SetupError(refusal.join('\n'));
     if (!service) {
       service = createdService(await deps.aws(['lightsail', 'create-container-service', '--region', target.region,
         '--service-name', target.service, '--power', 'nano', '--scale', '1', '--output', 'json']));
@@ -158,21 +168,21 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       Object.assign(env, updates);
     };
     step = 'select Lightsail site address';
-    const specified = origin(local.NEXT_PUBLIC_SITE_URL ?? '');
-    const customSite = specified?.protocol === 'https:' && !loopback.includes(specified.hostname) ? specified.origin : undefined;
     const site = customSite ?? serviceOrigin(service);
     if (!site) throw new SetupError('Lightsail did not return a public service address. Check the container service in the Lightsail console and rerun setup.');
+    candidate.NEXT_PUBLIC_SITE_URL = site;
+    const finalProblems = deploymentProblems(candidate, hosting.status === 'fulfilled' ? hosting.value : undefined, pending.filter(name => name !== 'NEXT_PUBLIC_SITE_URL'));
+    if (finalProblems.length) throw new SetupError(finalProblems.join('\n'));
     if (!customSite) save({ NEXT_PUBLIC_SITE_URL: site });
     else env.NEXT_PUBLIC_SITE_URL = site;
-
     step = 'save local secrets';
     save({ STAFF_EMAIL_DOMAIN: domain });
-    for (const name of stableSecrets) if (!env[name] && remote[name]) {
-      save({ [name]: remote[name] });
-      deps.log(`Kept the existing ${name} from the running app.`);
+    for (const name of [...stableSecrets, 'CRON_SECRET']) {
+      if (!env[name]) {
+        save({ [name]: candidate[name]! });
+        if (stableSecrets.some(key => key === name) && remote[name]) deps.log(`Kept the existing ${name} from the running app.`);
+      }
     }
-    save(Object.fromEntries([...stableSecrets, 'CRON_SECRET'].filter(name => !env[name])
-      .map(name => [name, randomBytes(32).toString('hex')])));
 
     step = 'configure Stripe webhook';
     const url = `${site}/api/stripe/webhook`;

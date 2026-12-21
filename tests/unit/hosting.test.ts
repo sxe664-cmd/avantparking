@@ -1,8 +1,9 @@
 import { rootCertificates } from 'node:tls';
 import { describe, expect, it } from 'vitest';
-import { hostingProblems, overrides, serviceReadiness } from '../../scripts/hosting';
+import { deploymentProblems, hostingProblems, overrides, runtimeVars, serviceReadiness } from '../../scripts/hosting';
 
 const valid = {
+  STRIPE_SECRET_KEY: 'sk_test_example',
   DATABASE_URL: 'postgresql://postgres.original:privatePassword@aws-0.pooler.supabase.com/postgres',
   DATABASE_URL_DIRECT: 'postgres://postgres:privatePassword@db.original.supabase.co/postgres',
   NEXT_PUBLIC_SUPABASE_URL: 'https://original.supabase.co',
@@ -91,5 +92,33 @@ describe('shared Lightsail service readiness', () => {
   });
   it.each(['DISABLED', 'DELETING', 'FAILED', 'UNKNOWN', ''])('blocks %s', state => {
     expect(serviceReadiness(state)).toBe('blocked');
+  });
+});
+
+
+describe('deployment boundary regressions', () => {
+  it.each(['host', 'hostaddr', 'port', 'dbname', 'user', 'service'])('rejects connection target query %s on either database URL', name => {
+    for (const key of ['DATABASE_URL', 'DATABASE_URL_DIRECT'] as const) {
+      expect(hostingProblems({ ...valid, [key]: valid[key] + '?' + name + '=other' }).join(' ')).toContain(key);
+    }
+  });
+  it.each(['https://localhost:3000', 'https://127.0.0.1', 'https://[::1]', 'https://parking.example.com/example/..'])('rejects required site %s', site => {
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site }, { siteRequired: true }).join(' ')).toContain('NEXT_PUBLIC_SITE_URL');
+  });
+});
+
+
+describe('shared deployment decision', () => {
+  const env = { ...Object.fromEntries(runtimeVars.map(name => [name, 'value'])), ...valid,
+    MAIL_SECRET_KEY: 'a'.repeat(32), DATABASE_CA_CERT: '',
+  };
+  it('accepts a complete deployment', () => {
+    expect(deploymentProblems(env, undefined)).toEqual([]);
+  });
+  it.each(runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL'))('refuses blank required %s', name => {
+    expect(deploymentProblems({ ...env, [name]: '   ' }, undefined).join(' ')).toContain(name);
+  });
+  it('includes the observed backup refusal in the same decision', () => {
+    expect(deploymentProblems(env, undefined, [], 'Enable backups.')).toEqual(['Enable backups.']);
   });
 });

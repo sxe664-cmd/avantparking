@@ -28,13 +28,13 @@ export function lightsailTarget(env: Env) {
 export function origin(value: string) {
   if (!URL.canParse(value) || /[?#]/.test(value)) return undefined;
   const url = new URL(value);
-  if (!url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
+  if ((value === url.origin || value === url.origin + '/') && !url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
 }
 
 function postgresUrl(value: string) {
   if (!URL.canParse(value)) return false;
   const url = new URL(value);
-  return ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname && url.username && url.password && url.pathname.length > 1);
+  return !['host', 'hostaddr', 'port', 'dbname', 'user', 'service'].some(name => url.searchParams.has(name)) && ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname && url.username && url.password && url.pathname.length > 1);
 }
 
 function caPem(value: string) {
@@ -58,6 +58,7 @@ function supabasePublicKey(value: string) {
 }
 
 const hostingConfig = z.object({
+  STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   DATABASE_URL: z.string().refine(postgresUrl),
   DATABASE_URL_DIRECT: z.string().refine(value => !value || postgresUrl(value)).optional(),
   DATABASE_CA_CERT: z.string().refine(value => !value || caPem(value)).optional(),
@@ -66,6 +67,7 @@ const hostingConfig = z.object({
   MAIL_SECRET_KEY: z.string().refine(value => !value || value.length >= 32).optional(),
 });
 const hostingLocations = {
+  STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
   DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
   DATABASE_CA_CERT: 'Leave it blank to use the bundled Supabase CA. If you need a custom CA, provide a valid PEM.',
@@ -86,7 +88,7 @@ export function hostingProblems(env: Env, { siteRequired = false }: { siteRequir
   const site = env.NEXT_PUBLIC_SITE_URL;
   // At setup a blank or local-development address means: use the Lightsail address.
   const local = !siteRequired && ['localhost', '127.0.0.1', '[::1]'].includes(origin(site ?? '')?.hostname ?? '');
-  if ((siteRequired || site) && !local && origin(site ?? '')?.protocol !== 'https:') {
+  if ((siteRequired || site) && !local && (origin(site ?? '')?.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(origin(site ?? '')?.hostname ?? ''))) {
     problems.push('NEXT_PUBLIC_SITE_URL must be a bare HTTPS origin without a path, query, fragment or credentials.');
   }
   const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
@@ -163,3 +165,26 @@ export const runAws: Aws = args => new Promise((resolve, reject) => {
     reject(new Error(`AWS CLI ${args.slice(0, 2).join(' ')} failed${awsCode ? ` (${awsCode})` : ''}.`));
   });
 });
+
+
+/** Provider-assigned values may be pending only while setup is preparing their creation. */
+export function deploymentProblems(env: Env, service: ContainerService | undefined,
+  pending: readonly ('NEXT_PUBLIC_SITE_URL' | 'STRIPE_WEBHOOK_SECRET')[] = [], backupProblem?: string): string[] {
+  const missing = runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL'
+    && !pending.some(value => value === name) && !env[name]?.trim());
+  const problems = missing.length ? [`Missing settings in .env.local: ${missing.join(', ')}.`] : [];
+  problems.push(...hostingProblems(env, { siteRequired: !pending.includes('NEXT_PUBLIC_SITE_URL') }));
+  try { lightsailTarget(env); } catch (error) { problems.push((error as Error).message); }
+  if (service && serviceReadiness(service.state) !== 'ready') {
+    problems.push(serviceReadiness(service.state) === 'waiting'
+      ? 'Please wait for the current deployment to finish before retrying.'
+      : `The Lightsail container service is ${service.state}. Check the Lightsail console.`);
+  }
+  if (backupProblem) problems.push(backupProblem);
+  const remote = deployedEnv(service);
+  const remoteOverrides = overrides.filter(name => remote[name]);
+  if (remoteOverrides.length) problems.push(`Remove hosted test overrides from Lightsail: ${remoteOverrides.join(', ')}.`);
+  const changed = stableSecrets.filter(name => remote[name] && remote[name] !== env[name]);
+  if (changed.length) problems.push(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Brevo key.`);
+  return problems;
+}
