@@ -310,6 +310,38 @@ describe('npm run setup', () => {
     expect(parseEnv(fake.read()).NEXT_PUBLIC_SITE_URL).toBe(site);
   });
 
+  it.each(['READY', 'RUNNING', 'PENDING', 'DEPLOYING', 'UPDATING'])('accepts an existing %s service that can become ready', async state => {
+    const fake = fixture();
+    fake.remote.service = { containerServiceName: 'avantparking', state, url: site };
+    await fake.run();
+    expect(fake.seen).toContain('deploy');
+    expect(fake.seen.some(command => command.includes('create-container-service'))).toBe(false);
+  });
+
+  it.each(['DISABLED', 'DELETING', 'UNKNOWN'])('refuses an existing %s service before saving or creating anything', async state => {
+    const fake = fixture();
+    fake.remote.service = { containerServiceName: 'avantparking', state, url: site };
+    await expect(fake.run()).rejects.toThrow('Lightsail container service');
+    expect(fake.read()).toBe(fake.original);
+    expect(fake.seen.some(command => /create-container-service|stripe (create|update|delete)|db provision|^deploy$/.test(command))).toBe(false);
+  });
+
+  it.each([
+    ['NEXT_PUBLIC_SUPABASE_ANON_KEY', 'sb_secret_browser_leak'],
+    ['NEXT_PUBLIC_SITE_URL', 'https://x.example/api/health?token=private'],
+    ['NEXT_PUBLIC_SITE_URL', 'https://user:private@x.example'],
+  ])('rejects unsafe %s before changing anything', async (name, value) => {
+    const fake = fixture();
+    const content = fake.original + `${name}=${value}\n`;
+    fake.write(content);
+    const error = await fake.run().catch((reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(name);
+    expect((error as Error).message).not.toContain(value);
+    expect(fake.read()).toBe(content);
+    expect(fake.seen).toEqual([]);
+  });
+
   it('reuses an existing service', async () => {
     const fake = fixture();
     fake.remote.service = { containerServiceName: 'avantparking', state: 'RUNNING', url: site };

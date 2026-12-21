@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import {
-  buildArgs, deployedEnv, findService, lightsailTarget, overrides, runAws,
-  runtimeVars, serviceOrigin, stableSecrets, type Aws,
+  buildArgs, deployedEnv, findService, lightsailTarget, hostingProblems, serviceReadiness, runAws,
+  runtimeVars, serviceOrigin, stableSecrets, type Aws, type ContainerService,
 } from './hosting';
 import { backupProblem } from './supabase-backups';
 import { z } from 'zod';
@@ -28,6 +28,12 @@ type DeployDeps = {
   removeFile: (path: string) => void | Promise<void>;
   checkBackups: (env: Readonly<Record<string, string | undefined>>) => Promise<string | undefined>;
 };
+
+function checkStableSecrets(env: Readonly<Record<string, string>>, service: ContainerService) {
+  const saved = deployedEnv(service);
+  const changed = stableSecrets.filter(name => saved[name] && saved[name] !== env[name]);
+  if (changed.length) throw new Error(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Brevo key.`);
+}
 
 function command(cwd: string, executable: string, args: string[], extraEnv = {}) {
   return new Promise<string>((resolve, reject) => {
@@ -66,11 +72,8 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
   const problems: string[] = [];
   const missing = runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL' && !env[name]?.trim());
   if (missing.length) problems.push(`Missing settings in .env.local: ${missing.join(', ')}.`);
-  const forbidden = overrides.filter(name => env[name]?.trim());
-  if (forbidden.length) problems.push(`Remove local overrides from .env.local: ${forbidden.join(', ')}.`);
-  let site: URL | undefined;
-  try { site = new URL(env.NEXT_PUBLIC_SITE_URL); } catch { /* Report together with missing settings. */ }
-  if (site?.protocol !== 'https:' || site.username || site.password) problems.push('NEXT_PUBLIC_SITE_URL must be an HTTPS URL without credentials.');
+  problems.push(...hostingProblems(env, { siteRequired: true }));
+  if (problems.length) throw new Error(problems.join(' '));
   // Live money needs a restore point: refuse before anything is built or submitted.
   if (/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? '')) {
     const backups = await deps.checkBackups(env).catch(() => 'Could not check Supabase backups. Try again before going live.');
@@ -79,22 +82,20 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
   if (problems.length) throw new Error(problems.join(' '));
 
   const target = lightsailTarget(env);
-  const service = await findService(deps.aws, target);
+  let service = await findService(deps.aws, target);
   if (!service) throw new Error('The Lightsail container service is missing. Run npm run setup first.');
-  const saved = deployedEnv(service);
-  const changed = stableSecrets.filter(name => saved[name] && saved[name] !== env[name]);
-  if (changed.length) throw new Error(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Brevo key.`);
-
   // A new service stays PENDING for a few minutes and refuses images until it is READY.
   const readyBy = deps.now() + 15 * 60_000;
-  for (let current = service; !['READY', 'RUNNING'].includes(current.state); ) {
-    if (!['PENDING', 'DEPLOYING', 'UPDATING'].includes(current.state)) throw new Error(`The Lightsail container service is ${current.state}. Check the Lightsail console.`);
+  while (serviceReadiness(service.state) !== 'ready') {
+    if (serviceReadiness(service.state) === 'blocked') throw new Error(`The Lightsail container service is ${service.state}. Check the Lightsail console.`);
     if (deps.now() >= readyBy) throw new Error('The Lightsail container service was not ready within 15 minutes. Check the Lightsail console.');
     await deps.sleep(15_000);
     const next = await findService(deps.aws, target);
     if (!next) throw new Error('The Lightsail container service is missing. Run npm run setup first.');
-    current = next;
+    service = next;
   }
+
+  checkStableSecrets(env, service);
 
   const revision = (await deps.git(['rev-parse', '--short', 'HEAD'])).trim();
   if (!/^[a-f0-9]+$/i.test(revision)) throw new Error('Git did not return a valid release revision.');
@@ -107,6 +108,9 @@ export async function deploy(cwd: string, injected: Partial<DeployDeps> = {}) {
     '--service-name', target.service, '--label', 'app', '--image', tag]);
   const image = pushed.match(/Refer to this image as ["'](:[a-z0-9-]+\.app\.\d+)["'] in deployments\./)?.[1];
   if (!image) throw new Error('Lightsail did not return a pushed image reference. Deployment was not started.');
+  service = await findService(deps.aws, target);
+  if (!service || serviceReadiness(service.state) !== 'ready') throw new Error('The Lightsail container service is no longer ready. Retry deployment.');
+  checkStableSecrets(env, service);
   const environment = Object.fromEntries(runtimeVars.filter(name => env[name]?.trim()).map(name => [name, env[name]]));
   const path = join(tmpdir(), `avantparking-deploy-${randomUUID()}.json`);
   let created: string;

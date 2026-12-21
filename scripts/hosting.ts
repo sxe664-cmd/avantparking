@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 
@@ -22,6 +23,90 @@ export function lightsailTarget(env: Env) {
   if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Error('AWS_REGION must be an AWS region such as us-east-1.');
   if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(service)) throw new Error('LIGHTSAIL_SERVICE must be lowercase letters, digits and hyphens.');
   return { region, service };
+}
+
+export function origin(value: string) {
+  if (!URL.canParse(value) || /[?#]/.test(value)) return undefined;
+  const url = new URL(value);
+  if (!url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
+}
+
+function postgresUrl(value: string) {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname && url.username && url.password && url.pathname.length > 1);
+}
+
+function caPem(value: string) {
+  const pem = value.replaceAll('\\n', '\n').trim();
+  const certificates = /-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----/g;
+  try {
+    return !pem.replace(certificates, '').trim() && [...pem.matchAll(certificates)].map(([cert]) => new X509Certificate(cert)).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function supabasePublicKey(value: string) {
+  if (/^sb_publishable_[\w-]+$/.test(value)) return true;
+  if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return false;
+  try {
+    return JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString()).role === 'anon';
+  } catch {
+    return false;
+  }
+}
+
+const hostingConfig = z.object({
+  DATABASE_URL: z.string().refine(postgresUrl),
+  DATABASE_URL_DIRECT: z.string().refine(value => !value || postgresUrl(value)).optional(),
+  DATABASE_CA_CERT: z.string().refine(value => !value || caPem(value)).optional(),
+  NEXT_PUBLIC_SUPABASE_URL: z.string().refine(value => origin(value)?.protocol === 'https:'),
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().refine(supabasePublicKey),
+  MAIL_SECRET_KEY: z.string().refine(value => !value || value.length >= 32).optional(),
+});
+const hostingLocations = {
+  DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
+  DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
+  DATABASE_CA_CERT: 'Leave it blank to use the bundled Supabase CA. If you need a custom CA, provide a valid PEM.',
+  NEXT_PUBLIC_SUPABASE_URL: 'Use the HTTPS project origin from Supabase Dashboard > Project Settings > Data API.',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'Use the Publishable or legacy anon key from Supabase Dashboard > Project Settings > API Keys.',
+  MAIL_SECRET_KEY: 'Use the original value of at least 32 characters, or leave it blank for setup to generate one.',
+};
+
+export function hostingProblems(env: Env, { siteRequired = false }: { siteRequired?: boolean } = {}): string[] {
+  const problems: string[] = [];
+  const forbidden = overrides.filter(name => env[name]);
+  for (const name of forbidden) problems.push(`Remove local overrides from .env.local: ${name} must be unset for hosted use.`);
+  const result = hostingConfig.safeParse(env);
+  if (!result.success) for (const issue of result.error.issues) {
+    const name = issue.path[0] as keyof typeof hostingLocations;
+    problems.push(`${name} is missing or invalid. ${hostingLocations[name]}`);
+  }
+  const site = env.NEXT_PUBLIC_SITE_URL;
+  // At setup a blank or local-development address means: use the Lightsail address.
+  const local = !siteRequired && ['localhost', '127.0.0.1', '[::1]'].includes(origin(site ?? '')?.hostname ?? '');
+  if ((siteRequired || site) && !local && origin(site ?? '')?.protocol !== 'https:') {
+    problems.push('NEXT_PUBLIC_SITE_URL must be a bare HTTPS origin without a path, query, fragment or credentials.');
+  }
+  const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
+    const value = env[name];
+    if (!value || !URL.canParse(value)) return [];
+    const url = new URL(value);
+    let username: string;
+    try { username = decodeURIComponent(url.username); } catch { return []; }
+    const ref = url.hostname.match(/^(?:db\.)?([\w-]+)\.supabase\.co$/)?.[1]
+      ?? (url.hostname.endsWith('.pooler.supabase.com') ? username.match(/^postgres\.([\w-]+)$/)?.[1] : undefined);
+    return ref ? [ref] : [];
+  });
+  if (new Set(refs).size > 1) problems.push('NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL and DATABASE_URL_DIRECT refer to different Supabase projects.');
+  return problems;
+}
+
+export function serviceReadiness(state: string): 'ready' | 'waiting' | 'blocked' {
+  if (['READY', 'RUNNING'].includes(state)) return 'ready';
+  if (['PENDING', 'DEPLOYING', 'UPDATING'].includes(state)) return 'waiting';
+  return 'blocked';
 }
 
 export type Aws = (args: string[]) => Promise<string>;

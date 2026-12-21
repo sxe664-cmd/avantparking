@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,7 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
 import { staffEmailDomain } from '../lib/server/staff-email-domain';
-import { createdService, deployedEnv, findService, lightsailTarget, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
+import { createdService, deployedEnv, findService, lightsailTarget, hostingProblems, origin, serviceReadiness, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
 import { deploy } from './deploy';
 import { backupProblem } from './supabase-backups';
 
@@ -18,64 +18,15 @@ const events = [
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 const loopback = ['localhost', '127.0.0.1', '[::1]'];
 
-function origin(value: string) {
-  if (!URL.canParse(value) || /[?#]/.test(value)) return undefined;
-  const url = new URL(value);
-  if (!url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
-}
-
-function postgresUrl(value: string) {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname && url.username && url.password && url.pathname.length > 1);
-}
-
-function caPem(value: string) {
-  const pem = value.replaceAll('\\n', '\n').trim();
-  const certificates = /-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----/g;
-  try {
-    return !pem.replace(certificates, '').trim() && [...pem.matchAll(certificates)].map(([cert]) => new X509Certificate(cert)).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-function supabasePublicKey(value: string) {
-  if (/^sb_publishable_[\w-]+$/.test(value)) return true;
-  if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return false;
-  try {
-    return JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString()).role === 'anon';
-  } catch {
-    return false;
-  }
-}
-
 const config = z.looseObject({
-  DATABASE_URL: z.string().refine(postgresUrl),
-  DATABASE_URL_DIRECT: z.string().refine(value => !value || postgresUrl(value)).optional(),
-  DATABASE_CA_CERT: z.string().refine(value => !value || caPem(value)).optional(),
-  NEXT_PUBLIC_SUPABASE_URL: z.string().refine(value => origin(value)?.protocol === 'https:'),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().refine(supabasePublicKey),
   STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   STAFF_EMAIL: z.union([z.email(), z.literal('')]).optional(),
   SUPABASE_SECRET_KEY: z.string().optional(),
-  NEXT_PUBLIC_SITE_URL: z.string().refine(value => {
-    const site = origin(value);
-    return !value || Boolean(site && (site.protocol === 'https:' || loopback.includes(site.hostname)));
-  }).optional(),
-  MAIL_SECRET_KEY: z.string().refine(value => !value || value.length >= 32).optional(),
 });
 const locations = {
-  DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
-  DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
-  DATABASE_CA_CERT: 'Leave it blank to use the bundled Supabase CA. If you need a custom CA, provide a valid PEM.',
-  NEXT_PUBLIC_SUPABASE_URL: 'Use the HTTPS project origin from Supabase Dashboard > Project Settings > Data API.',
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'Use the Publishable or legacy anon key from Supabase Dashboard > Project Settings > API Keys.',
   STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   STAFF_EMAIL: 'Use the email for the staff login. Setup creates it if needed.',
-  SUPABASE_SECRET_KEY: 'Use a secret key (sb_secret_...) or legacy service_role key from Supabase Dashboard > Project Settings > API Keys. Setup only; never deployed.',
-  NEXT_PUBLIC_SITE_URL: "Use the property's own domain, or leave blank to use the Lightsail address.",
-  MAIL_SECRET_KEY: 'Use the original value of at least 32 characters from .env.local, or leave it blank to have setup generate one.',
+  SUPABASE_SECRET_KEY: 'Use a secret key or legacy service_role key from Supabase Dashboard > Project Settings > API Keys.',
 } satisfies Record<keyof typeof config.shape, string>;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -149,8 +100,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     let original = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const local = parseEnv(original);
     const result = config.safeParse(local);
-    const invalid = overrides.filter(name => local[name] || inherited[name])
-      .map(name => `${name} must be unset for hosted setup. Remove the local test override.`);
+    const invalid = hostingProblems({ ...local, ...Object.fromEntries(overrides.map(name => [name, local[name] || inherited[name]])) });
     if (!result.success) for (const issue of result.error.issues) {
       const name = issue.path[0] as keyof typeof locations;
       invalid.push(`${name} is missing or invalid. ${locations[name]}`);
@@ -164,22 +114,14 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     try { target = lightsailTarget(local); }
     catch (error) { invalid.push((error as Error).message); }
     if (!result.success || !target || invalid.length) throw new SetupError(invalid.join('\n'));
-    const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
-      if (!local[name]) return [];
-      const url = new URL(local[name]);
-      const ref = url.hostname.match(/^(?:db\.)?([\w-]+)\.supabase\.co$/)?.[1]
-        ?? (url.hostname.endsWith('.pooler.supabase.com') ? decodeURIComponent(url.username).match(/^postgres\.([\w-]+)$/)?.[1] : undefined);
-      return ref ? [ref] : [];
-    });
-    if (new Set(refs).size > 1) throw new SetupError('NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL and DATABASE_URL_DIRECT refer to different Supabase projects.');
     const env: Record<string, string | undefined> = { ...local };
     const stripe = deps.stripe(result.data.STRIPE_SECRET_KEY);
     const live = /^(sk|rk)_live_/.test(result.data.STRIPE_SECRET_KEY);
     const endpoints: Endpoint[] = [];
     const checks = await Promise.allSettled([
       deps.checkDatabase(env),
-      deps.fetch(new URL('/auth/v1/settings', result.data.NEXT_PUBLIC_SUPABASE_URL), {
-        headers: { apikey: result.data.NEXT_PUBLIC_SUPABASE_ANON_KEY }, redirect: 'error', signal: AbortSignal.timeout(10_000),
+      deps.fetch(new URL('/auth/v1/settings', local.NEXT_PUBLIC_SUPABASE_URL!), {
+        headers: { apikey: local.NEXT_PUBLIC_SUPABASE_ANON_KEY! }, redirect: 'error', signal: AbortSignal.timeout(10_000),
       }),
       (async () => { for await (const endpoint of stripe.list()) endpoints.push(endpoint); })(),
       findService(deps.aws, target),
@@ -193,6 +135,9 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     if (payment.status === 'rejected') invalid.push('Stripe could not list webhook endpoints. Check STRIPE_SECRET_KEY and grant Webhook Endpoints Write for a restricted key.');
     if (hosting.status === 'rejected') invalid.push(/NoCredentials/.test(String(hosting.reason))
       ? 'Sign in to AWS with aws login.' : 'Could not check the Lightsail container service. Check your AWS access and region.');
+    if (hosting.status === 'fulfilled' && hosting.value && serviceReadiness(hosting.value.state) === 'blocked') {
+      invalid.push('The Lightsail container service cannot become ready. Check the Lightsail console.');
+    }
     if (backups.status === 'rejected') invalid.push('Could not check Supabase backups. Try again before going live.');
     else if (backups.value) invalid.push(backups.value);
     if (invalid.length) throw new SetupError(invalid.join('\n'));
@@ -213,7 +158,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       Object.assign(env, updates);
     };
     step = 'select Lightsail site address';
-    const specified = origin(result.data.NEXT_PUBLIC_SITE_URL ?? '');
+    const specified = origin(local.NEXT_PUBLIC_SITE_URL ?? '');
     const customSite = specified?.protocol === 'https:' && !loopback.includes(specified.hostname) ? specified.origin : undefined;
     const site = customSite ?? serviceOrigin(service);
     if (!site) throw new SetupError('Lightsail did not return a public service address. Check the container service in the Lightsail console and rerun setup.');

@@ -298,7 +298,8 @@ async function runLocalStack() {
   const emails: unknown[] = [];
   // One write at a time, so two emails arriving together never interleave in the file. Readers retry a half-written file.
   let emailsSaved = Promise.resolve();
-  const saveEmails = () => (emailsSaved = emailsSaved.then(() => writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2))));
+  // A failed write must not fail every later one, so each write waits for the last whether or not it succeeded.
+  const saveEmails = () => (emailsSaved = emailsSaved.catch(() => undefined).then(() => writeFile('artifacts/emails.json', JSON.stringify(emails, null, 2))));
   await saveEmails();
   const stripe = createFakeStripeServer(site + '/api/stripe/webhook', webhookSecret, async response => {
     await writeFile('artifacts/last-webhook.json', JSON.stringify({ status: response.status, body: await response.text() }));

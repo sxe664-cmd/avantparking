@@ -7,6 +7,10 @@ import { buildArgs, overrides, runtimeVars, stableSecrets } from '../../scripts/
 function fixture() {
   const env: Record<string, string> = Object.fromEntries(runtimeVars.map(name => [name, `private-${name}`]));
   env.NEXT_PUBLIC_SITE_URL = 'https://parking.example.com';
+  env.DATABASE_URL = 'postgresql://postgres.original:password@aws-0.pooler.supabase.com/postgres';
+  env.NEXT_PUBLIC_SUPABASE_URL = 'https://original.supabase.co';
+  env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_example';
+  env.MAIL_SECRET_KEY = 'a'.repeat(32);
   env.DATABASE_CA_CERT = '';
   env.SLACK_ALERT_WEBHOOK_URL = '';
   env.SETUP_ONLY_SECRET = 'never-deploy-this';
@@ -85,6 +89,65 @@ describe('Lightsail deploy', () => {
     expect(f.deps.log).toHaveBeenCalledWith('Deployed abc123-dirty and verified https://parking.example.com');
     const visible = JSON.stringify([f.deps.aws.mock.calls, f.deps.docker.mock.calls.map(([args]) => args), f.deps.git.mock.calls, f.deps.log.mock.calls]);
     for (const value of Object.values(f.env).filter(value => value.startsWith('private-'))) expect(visible).not.toContain(value);
+  });
+
+  it('rejects a mismatched database project before checking live backups', async () => {
+    const f = fixture();
+    f.env.STRIPE_SECRET_KEY = 'sk_live_example';
+    f.env.DATABASE_URL = 'postgresql://postgres.other:password@aws-0.pooler.supabase.com/postgres';
+    await expect(f.run()).rejects.toThrow('different Supabase projects');
+    expect(f.deps.checkBackups).not.toHaveBeenCalled();
+    expect(f.deps.aws).not.toHaveBeenCalled();
+    expect(f.deps.docker).not.toHaveBeenCalled();
+  });
+
+  it.each(stableSecrets)('checks %s against the service after its ready wait', async name => {
+    const f = fixture();
+    const aws = f.deps.aws.getMockImplementation()!;
+    let reads = 0;
+    f.deps.aws.mockImplementation(async args => {
+      if (args[1] === 'get-container-services' && reads++ === 0) {
+        return JSON.stringify({ containerServices: [{ containerServiceName: 'avantparking', state: 'DEPLOYING' }] });
+      }
+      f.state.saved[name] = 'different-deployed-secret-value-long-enough';
+      return aws(args);
+    });
+    const error = await f.run().catch((reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(name);
+    expect((error as Error).message).not.toContain(f.state.saved[name]);
+    expect(f.state.submitted).toBe(false);
+  });
+
+  it('rechecks deployed secrets immediately before submitting after a long build', async () => {
+    const f = fixture();
+    f.deps.docker.mockImplementation(async () => {
+      f.state.saved.MAIL_SECRET_KEY = 'changed-during-build-secret-long-enough';
+      return '';
+    });
+    const error = await f.run().catch((reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('MAIL_SECRET_KEY');
+    expect((error as Error).message).not.toContain(f.state.saved.MAIL_SECRET_KEY);
+    expect(f.state.submitted).toBe(false);
+    expect(f.deps.writeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['NEXT_PUBLIC_SUPABASE_ANON_KEY', 'sb_secret_browser_leak'],
+    ['NEXT_PUBLIC_SITE_URL', 'https://x.example/api/health?token=private'],
+    ['NEXT_PUBLIC_SITE_URL', 'https://x.example/?token=private'],
+    ['NEXT_PUBLIC_SITE_URL', 'https://user:private@x.example'],
+  ])('refuses unsafe %s without printing its value', async (name, value) => {
+    const f = fixture();
+    f.env[name] = value;
+    const error = await f.run().catch((reason: Error) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(name);
+    expect((error as Error).message).not.toContain(value);
+    expect(f.deps.aws).not.toHaveBeenCalled();
+    expect(f.deps.docker).not.toHaveBeenCalled();
+    expect(f.deps.log).not.toHaveBeenCalled();
   });
 
   it('removes the deployment file when AWS fails', async () => {
@@ -195,10 +258,10 @@ describe('Lightsail deploy', () => {
     expect(f.deps.aws.mock.calls.filter(([args]) => args[1] === 'push-container-image')).toHaveLength(1);
   });
 
-  it('stops when the service is in a state that will not become ready', async () => {
+  it.each(['DISABLED', 'DELETING', 'UNKNOWN'])('stops when the service is %s and will not become ready', async state => {
     const f = fixture();
-    f.state.serviceState = 'DISABLED';
-    await expect(f.run()).rejects.toThrow('The Lightsail container service is DISABLED');
+    f.state.serviceState = state;
+    await expect(f.run()).rejects.toThrow(`The Lightsail container service is ${state}`);
     expect(f.deps.docker).not.toHaveBeenCalled();
   });
 
