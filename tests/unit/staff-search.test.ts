@@ -6,6 +6,7 @@ const { listPermits, listPayments, requireStaff } = vi.hoisted(() => ({
   listPayments: vi.fn().mockResolvedValue([]),
   requireStaff: vi.fn().mockResolvedValue({ userId: "staff", email: "staff@example.test", propertyId: 1 }),
 }));
+vi.mock("@/lib/server/mail-account", () => ({ getMailAccountHealth: vi.fn(async () => false) }));
 vi.mock("@/lib/server/auth", () => ({ requireStaff, withStaff: async (fn: (staff: unknown) => Promise<unknown>) => fn(await requireStaff()) }));
 vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ timezone: "UTC" }) }));
@@ -44,4 +45,13 @@ test("dashboard JSON requires staff before reading permit rows", async () => {
   listPermits.mockClear();
   await expect(GET(new Request("https://parking.test/staff/dashboard-data"))).rejects.toThrow("signed out");
   expect(listPermits).not.toHaveBeenCalled();
+});
+
+
+test("dashboard links missing Brevo to email settings", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const page = await StaffDashboard({ searchParams: Promise.resolve({}) });
+  const html = renderToStaticMarkup(page);
+  expect(html).toContain("Guest emails are off. Connect Brevo.");
+  expect(html).toContain('/staff/settings#email-heading');
 });

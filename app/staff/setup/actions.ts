@@ -1,5 +1,6 @@
 ﻿"use server";
 
+import { sendAccountEmail } from "@/lib/server/mail-account";
 import { redirect } from "next/navigation";
 import { query, withProperty } from "@/lib/db";
 import { findStaff, hasParkingSettings, requireVerifiedStaffUser, setupProperty } from "@/lib/server/auth";
@@ -16,10 +17,20 @@ export async function joinProperty(_previous: string, form: FormData): Promise<s
   const metadataName = user.user_metadata?.name;
   const name = typeof metadataName === "string" ? metadataName.trim().slice(0, 160) || null : null;
   try {
-    await withProperty(property.id, () => query(
-      "INSERT INTO staff (user_id, email, name, property_id) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING",
+    const joined = await withProperty(property.id, () => query(
+      "INSERT INTO staff (user_id, email, name, property_id) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING RETURNING user_id",
       [user.id, user.email, name, property.id],
     ));
+    await withProperty(property.id, async () => {
+      try {
+        if (!joined.length || !await hasParkingSettings(property.id)) return;
+        const staff = await query<{ email: string }>("SELECT email FROM staff WHERE user_id <> $1", [user.id]);
+        await Promise.allSettled(staff.map(member => sendAccountEmail({
+          to: member.email, subject: `${name || user.email} joined ${property.name}`,
+          text: `${name || user.email} (${user.email}) joined ${property.name}.`,
+        })));
+      } catch (error) { reportIncident({ kind: "mail_delivery_failed", error }); }
+    });
   } catch (error) {
     reportIncident({ kind: "staff_mutation_failed", error });
     return "You could not join this property. Try again.";

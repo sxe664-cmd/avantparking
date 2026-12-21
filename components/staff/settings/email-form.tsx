@@ -5,12 +5,14 @@ import { saveEmailAccount, sendStaffTestEmail } from "@/app/staff/(app)/settings
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { ActionResult, MailAccount } from "@/lib/types";
+import type { PropertyMailAccount as MailAccount } from "@/lib/server/mail-account";
+import type { ActionResult } from "@/lib/types";
 
-export function EmailForm({ account, staffEmail, loadError }: {
+export function EmailForm({ account, staffEmail, loadError, propertyName }: {
   account: MailAccount | null;
   staffEmail: string;
   loadError?: string;
+  propertyName?: string;
 }) {
   const [savedAccount, setSavedAccount] = useState(account);
   const [saveResult, setSaveResult] = useState<ActionResult<MailAccount> | null>(null);
@@ -69,11 +71,12 @@ export function EmailForm({ account, staffEmail, loadError }: {
         <fieldset disabled={saving || testing || !!loadError} className="min-w-0 space-y-5">
           <div className="grid gap-5 sm:grid-cols-2">
             {([["login", "Brevo SMTP login", "off"], ["address", "Sender email", "email"],
-              ["senderName", "Sender name", "organization"]] as const).map(([name, label, autoComplete]) => (
+              ["senderName", "Sender name", "organization"], ["replyTo", "Reply-to email", "email"]] as const).map(([name, label, autoComplete]) => (
               <div key={name} className="min-w-0 space-y-2">
                 <Label htmlFor={`mail-${name}`}>{label}</Label>
-                <Input id={`mail-${name}`} name={name} type={name === "address" ? "email" : "text"}
-                  defaultValue={account?.[name] ?? ""} autoComplete={autoComplete}
+                <Input id={`mail-${name}`} name={name} type={(name === "address" || name === "replyTo") ? "email" : "text"}
+                  placeholder={name === "replyTo" ? "Same as sender email" : undefined}
+                  defaultValue={account?.[name] ?? (name === "senderName" && propertyName ? `${propertyName} Parking` : "")} autoComplete={autoComplete}
                   aria-invalid={!!errors?.[name]?.length} aria-describedby={errors?.[name]?.length ? `mail-${name}-error` : undefined} />
                 {errors?.[name]?.[0] && <p id={`mail-${name}-error`} className="text-sm text-destructive">{errors[name][0]}</p>}
               </div>
@@ -94,7 +97,7 @@ export function EmailForm({ account, staffEmail, loadError }: {
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit">{saving ? "Saving…" : "Save email settings"}</Button>
-            {saveResult?.ok && <p role="status" className="text-sm text-success">Email settings saved.</p>}
+            {saveResult?.ok && <p role="status" className="text-sm text-success">Email settings saved. Brevo accepted the test email. Check your inbox.</p>}
           </div>
         </fieldset>
         {saveResult?.ok === false && <p role="alert" className="mt-3 text-sm text-destructive">{saveResult.error}</p>}

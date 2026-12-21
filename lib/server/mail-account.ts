@@ -4,12 +4,16 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { isIPv4 } from "node:net";
 import nodemailer from "nodemailer";
 import type { input } from "zod";
-import { query } from "../db";
+import { currentPropertyId, query } from "../db";
 import type { MailAccount } from "../types";
 import { mailAccountSchema } from "../validation";
 import { AppError } from "./errors";
 
-type MailAccountInput = input<typeof mailAccountSchema>;
+export type PropertyMailAccount = MailAccount & { replyTo: string };
+export const propertyMailSchema = mailAccountSchema.extend({
+  replyTo: mailAccountSchema.shape.address.optional(),
+});
+type MailAccountInput = Omit<input<typeof propertyMailSchema>, "senderName"> & { senderName?: string };
 
 export const SMTP_SEND_TIMEOUT_MS = 10_000;
 
@@ -24,18 +28,20 @@ function encryptionKey(): Buffer {
 function encryptPassword(password: string, address: string, key: Buffer): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(address));
+  cipher.setAAD(Buffer.from(JSON.stringify([currentPropertyId(), address])));
   const encrypted = Buffer.concat([cipher.update(password, "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64");
+  return "v2:" + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64");
 }
 
 function decryptPassword(ciphertext: string, address: string): string {
   const key = encryptionKey();
   try {
-    const data = Buffer.from(ciphertext, "base64");
-    if (data.length <= 28 || data.toString("base64") !== ciphertext) throw new Error();
+    const versioned = ciphertext.startsWith("v2:");
+    const encoded = versioned ? ciphertext.slice(3) : ciphertext;
+    const data = Buffer.from(encoded, "base64");
+    if (data.length <= 28 || data.toString("base64") !== encoded) throw new Error();
     const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
-    decipher.setAAD(Buffer.from(address));
+    decipher.setAAD(Buffer.from(versioned ? JSON.stringify([currentPropertyId(), address]) : address));
     decipher.setAuthTag(data.subarray(12, 28));
     return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString("utf8");
   } catch {
@@ -52,43 +58,46 @@ async function mailQuery<T>(sql: string, values?: unknown[]): Promise<T[]> {
   }
 }
 
-export async function getMailAccount(): Promise<MailAccount | null> {
-  const [account] = await mailQuery<MailAccount>(`
-    SELECT login, address, sender_name, password_ciphertext <> '' AS has_password FROM mail_account WHERE property_id = current_property_id()
+export async function getMailAccount(): Promise<PropertyMailAccount | null> {
+  const [account] = await mailQuery<PropertyMailAccount>(`
+    SELECT login, address, sender_name, coalesce(reply_to,address) AS reply_to, password_ciphertext <> '' AS has_password FROM mail_account WHERE property_id = current_property_id()
   `);
   return account ?? null;
 }
 
-export async function saveMailAccount(input: MailAccountInput, staffId: string): Promise<MailAccount> {
-  const parsed = mailAccountSchema.safeParse(input);
+export async function saveMailAccount(input: MailAccountInput, staffId: string): Promise<PropertyMailAccount> {
+  const [property] = await mailQuery<{ name: string }>("SELECT name FROM properties");
+  const parsed = propertyMailSchema.safeParse({ ...input, senderName: input.senderName?.trim() || `${property.name} Parking`, replyTo: input.replyTo || input.address });
   if (!parsed.success) throw new AppError("configuration_error", parsed.error.issues[0].message);
-  const { login, address, senderName, smtpKey } = parsed.data;
-  const key = encryptionKey();
-  const [account] = smtpKey
-    ? await mailQuery<MailAccount>(`
-        INSERT INTO mail_account (id, address, login, sender_name, password_ciphertext, updated_by)
-        VALUES (current_property_id(), $1, $2, $3, $4, $5)
-        ON CONFLICT (property_id) DO UPDATE SET address = excluded.address, login = excluded.login, sender_name = excluded.sender_name,
-          password_ciphertext = excluded.password_ciphertext, updated_by = excluded.updated_by, updated_at = now()
-        RETURNING login, address, sender_name, true AS has_password
-      `, [address, login, senderName, encryptPassword(smtpKey, address, key), staffId])
-    : await mailQuery<MailAccount>(`
-        UPDATE mail_account SET login = $2, sender_name = $3, updated_by = $4, updated_at = now()
-        WHERE property_id = current_property_id() AND address = $1 AND password_ciphertext <> ''
-        RETURNING login, address, sender_name, true AS has_password
-      `, [address, login, senderName, staffId]);
-  if (!account) {
-    throw new AppError("mail_password_required", "Enter the Brevo SMTP key to set up email or change the sender email.");
+  const { login, address, senderName, replyTo } = parsed.data;
+  let password = parsed.data.smtpKey;
+  if (!password) {
+    const [saved] = await mailQuery<{ address: string; passwordCiphertext: string }>("SELECT address, password_ciphertext FROM mail_account WHERE property_id=current_property_id()");
+    if (!saved || saved.address !== address) throw new AppError("mail_password_required", "Enter the Brevo SMTP key to set up email or change the sender email.");
+    password = decryptPassword(saved.passwordCiphertext, saved.address);
   }
+  const [account] = await mailQuery<PropertyMailAccount>(`
+    INSERT INTO mail_account (id, address, login, sender_name, reply_to, password_ciphertext, updated_by)
+    VALUES (current_property_id(), $1, $2, $3, $4, $5, $6)
+    ON CONFLICT (property_id) DO UPDATE SET address=excluded.address, login=excluded.login,
+      sender_name=excluded.sender_name, reply_to=excluded.reply_to, password_ciphertext=excluded.password_ciphertext,
+      updated_by=excluded.updated_by, updated_at=now()
+    RETURNING login, address, sender_name, coalesce(reply_to,address) AS reply_to, true AS has_password
+  `, [address, login, senderName, replyTo, encryptPassword(password, address, encryptionKey()), staffId]);
   return account;
+}
+
+export async function getMailAccountHealth(): Promise<boolean> {
+  const [account] = await mailQuery<{ healthy: boolean }>("SELECT password_ciphertext <> '' AND delivery_failed_at IS NULL AS healthy FROM mail_account WHERE property_id=current_property_id()");
+  return account?.healthy ?? false;
 }
 
 export async function sendAccountEmail(message: {
   to: string; subject: string; text: string; html?: string; messageId?: string;
   attachments?: { filename: string; path: string; cid: string }[];
 }): Promise<void> {
-  const [account] = await mailQuery<{ login: string; address: string; senderName: string; passwordCiphertext: string }>(`
-    SELECT login, address, sender_name, password_ciphertext FROM mail_account WHERE property_id = current_property_id()
+  const [account] = await mailQuery<{ login: string; address: string; senderName: string; replyTo: string; passwordCiphertext: string }>(`
+    SELECT login, address, sender_name, coalesce(reply_to,address) AS reply_to, password_ciphertext FROM mail_account WHERE property_id = current_property_id()
   `);
   if (!account?.passwordCiphertext) {
     throw new AppError("mail_not_configured", "Set up Brevo email in Settings.");
@@ -97,6 +106,7 @@ export async function sendAccountEmail(message: {
   try { password = decryptPassword(account.passwordCiphertext, account.address); }
   catch (error) {
     reportIncident({ kind: "mail_account_unreadable", error });
+    await mailQuery("UPDATE mail_account SET delivery_failed_at=now() WHERE password_ciphertext=$1", [account.passwordCiphertext]);
     throw error;
   }
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
@@ -124,12 +134,21 @@ export async function sendAccountEmail(message: {
       ...message,
       to: { address: message.to, name: "" },
       from: { address: account.address, name: account.senderName },
-      replyTo: account.address,
+      replyTo: account.replyTo,
       signal: AbortSignal.timeout(SMTP_SEND_TIMEOUT_MS),
     });
     if (result.accepted.length !== 1) throw new Error();
+    await mailQuery("UPDATE mail_account SET delivery_failed_at=NULL WHERE password_ciphertext=$1", [account.passwordCiphertext]);
   } catch (error) {
     reportIncident({ kind: "mail_delivery_failed", error });
+    await mailQuery("UPDATE mail_account SET delivery_failed_at=now() WHERE password_ciphertext=$1", [account.passwordCiphertext]);
+    const failure = error as { code?: string; command?: string; responseCode?: number };
+    if (failure.code === "EAUTH" || failure.command?.startsWith("AUTH")) {
+      throw new AppError("mail_send_failed", "Brevo did not accept that login and key. Check both and try again.");
+    }
+    if (failure.command === "MAIL FROM" || failure.responseCode === 553) {
+      throw new AppError("mail_send_failed", "Brevo does not allow sending from that address yet. Verify it in Brevo.");
+    }
     throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
   }
 }

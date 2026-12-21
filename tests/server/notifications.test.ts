@@ -1,18 +1,26 @@
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { withProperty } from "../../lib/db";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { startFakeSlack } from "../e2e/local-stack";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
+import { saveEmailAccount } from "@/app/staff/(app)/settings/mail-actions";
+import { joinProperty } from "@/app/staff/setup/actions";
 import nodemailer from "nodemailer";
 import { maxDuration, POST } from "../../app/api/cron/route";
 import { DB_QUERY_BUDGET_MS, useTestProperty } from "../../lib/db";
 import * as email from "../../lib/server/email";
-import { getMailAccount, saveMailAccount, sendTestEmail, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
+import { getMailAccount, saveMailAccount, sendTestEmail, getMailAccountHealth, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
 import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
 import { seedOtherProperties, startDatabase } from "../db/harness";
 import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
+const { getUser } = vi.hoisted(() => ({ getUser: vi.fn() }));
+vi.mock("@/lib/supabase/server", () => ({ createAuthClient: async () => ({ auth: { getUser } }) }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/navigation", () => ({ redirect: (path: string) => { throw new Error(path); } }));
 
 const staffId = "00000000-0000-4000-8000-000000000001";
 const { login, address, senderName, smtpKey } = smtpAccount;
@@ -46,6 +54,8 @@ beforeEach(async () => {
   smtp.messages.length = 0;
   smtp.authAttempts.length = 0;
   smtp.state.deliveryError = "";
+  smtp.state.rejectSender = false;
+  vi.stubEnv("STAFF_EMAIL_DOMAIN", undefined);
   await database.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits,staff,mail_account CASCADE");
   await seedOtherProperties(database.ownerPool);
   await database.pool.query("UPDATE settings SET notify_expiring=false,notify_expired=false");
@@ -181,6 +191,8 @@ test("retries a failed notification and reuses its Message-ID after a stale clai
   expect(await currentNotification()).toMatchObject({ status: "pending", attempts: 1, sent_at: null });
 
   smtp.state.deliveryError = "";
+  smtp.state.rejectSender = false;
+  vi.stubEnv("STAFF_EMAIL_DOMAIN", undefined);
   await database.pool.query("UPDATE notifications SET next_attempt_at=now()");
   await runNotificationJob(cronDeadline());
   await runNotificationJob(cronDeadline());
@@ -247,7 +259,7 @@ test("stores encrypted credentials, keeps them on a blank save and authenticates
   expect(await getMailAccount()).toBeNull();
   await expect(saveMailAccount({ login, address, senderName }, staffId))
     .rejects.toMatchObject({ code: "mail_password_required" });
-  const account = { login, address, senderName, hasPassword: true };
+  const account = { login, address, senderName, replyTo: address, hasPassword: true };
   expect(await saveMailAccount(smtpAccount, staffId)).toEqual(account);
   expect(await getMailAccount()).toEqual(account);
   const stored = await database.pool.query("SELECT password_ciphertext, updated_by FROM mail_account");
@@ -259,7 +271,7 @@ test("stores encrypted credentials, keeps them on a blank save and authenticates
   await expect(saveMailAccount({ login, address, senderName: "Front Desk", smtpKey: " " }, staffId))
     .resolves.toEqual({ ...account, senderName: "Front Desk" });
   expect((await database.pool.query("SELECT password_ciphertext FROM mail_account")).rows[0].password_ciphertext)
-    .toBe(stored.rows[0].password_ciphertext);
+    .not.toBe(stored.rows[0].password_ciphertext);
   await sendTestEmail("staff@example.com");
   expect(smtp.authAttempts).toEqual([login]);
   expect(smtp.messages[0]).toMatchObject({
@@ -269,7 +281,7 @@ test("stores encrypted credentials, keeps them on a blank save and authenticates
     subject: "Avant Parking test email",
   });
   await expect(saveMailAccount({ ...smtpAccount, address: "new@example.com" }, staffId))
-    .resolves.toEqual({ ...account, address: "new@example.com" });
+    .resolves.toEqual({ ...account, address: "new@example.com", replyTo: "new@example.com" });
   await expect(getMailAccount()).resolves.toMatchObject({ address: "new@example.com" });
 });
 
@@ -393,4 +405,120 @@ test("property logo bytes arrive as the inline email attachment", async () => {
   } finally {
     await database.pool.query("UPDATE properties SET name=$1,logo=$2,logo_type=$3", [original.name, original.logo, original.logo_type]);
   }
+});
+
+
+test("properties use distinct SMTP accounts, defaults and reply-to without sharing delivery health", async () => {
+  const second = { ...smtpAccount, login: `second-${login}`, smtpKey: `${smtpKey}-second`, address: "second@example.test", senderName: undefined, replyTo: "desk@example.test" };
+  smtp.accounts.set(second.login, second.smtpKey);
+  await saveMailAccount(smtpAccount, staffId);
+  await withProperty(101, async () => {
+    const account = await saveMailAccount(second, staffId);
+    const { rows: [property] } = await database.ownerPool.query("SELECT name FROM properties WHERE id=101");
+    expect(account.senderName).toBe(`${property.name} Parking`);
+    await email.sendPermitEmail("confirmation", {
+      id: staffId, plate: "SECOND", email: "second-guest@example.test", endsAt: "2026-12-04T18:00:00Z",
+    } as Permit, { timezone: "UTC" } as Settings, 300, "confirmation:second");
+  });
+  await email.sendPermitEmail("confirmation", {
+    id: staffId, plate: "FIRST", email: "first-guest@example.test", endsAt: "2026-12-04T18:00:00Z",
+  } as Permit, { timezone: "UTC" } as Settings, 300, "confirmation:first");
+  expect(smtp.authAttempts).toEqual([second.login, login]);
+  expect(smtp.messages[0].from?.value[0].address).toBe(second.address);
+  expect(smtp.messages[0].replyTo?.value[0].address).toBe(second.replyTo);
+  expect(smtp.messages[0].from?.value[0].name).toBe("Other 101 Parking");
+  expect(smtp.messages[1].from?.value[0].address).toBe(address);
+  expect(smtp.messages[1].replyTo?.value[0].address).toBe(address);
+  expect(smtp.messages[0].text).toContain("SECOND");
+  expect(smtp.messages[1].text).toContain("FIRST");
+  await withProperty(102, async () => {
+    expect(await getMailAccountHealth()).toBe(false);
+    await expect(sendTestEmail("nobody@example.test")).rejects.toMatchObject({ code: "mail_not_configured" });
+  });
+  expect(smtp.messages).toHaveLength(2);
+  smtp.accounts.delete(second.login);
+  await withProperty(101, async () => {
+    await expect(sendTestEmail("second-staff@example.test")).rejects.toThrow("Brevo did not accept that login and key. Check both and try again.");
+    expect(await getMailAccountHealth()).toBe(false);
+  });
+  expect(await getMailAccountHealth()).toBe(true);
+  await flushIncidents();
+  expect(slack.messages.some(message => message.text.includes("Other 101") && message.text.includes("mail_delivery_failed"))).toBe(true);
+});
+
+test("legacy address-bound keys send and become property-bound on save", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update(process.env.MAIL_SECRET_KEY!).digest(), iv);
+  cipher.setAAD(Buffer.from(address));
+  const bytes = Buffer.concat([cipher.update(smtpKey), cipher.final()]);
+  const legacy = Buffer.concat([iv, cipher.getAuthTag(), bytes]).toString("base64");
+  await database.pool.query("UPDATE mail_account SET password_ciphertext=$1", [legacy]);
+  await sendTestEmail("staff@example.test");
+  expect(smtp.messages).toHaveLength(1);
+  await saveMailAccount({ login, address, senderName }, staffId);
+  const { rows: [saved] } = await database.pool.query("SELECT password_ciphertext FROM mail_account");
+  expect(saved.password_ciphertext).toMatch(/^v2:/);
+  await withProperty(101, async () => {
+    await saveMailAccount(smtpAccount, staffId);
+    await database.ownerPool.query("UPDATE mail_account SET password_ciphertext=$1 WHERE property_id=101", [saved.password_ciphertext]);
+    await expect(sendTestEmail("other@example.test")).rejects.toMatchObject({ code: "configuration_error" });
+    expect(await getMailAccountHealth()).toBe(false);
+  });
+  expect(smtp.authAttempts).toEqual([login]);
+});
+
+function verifiedUser(id: string, address: string, name = "New Staff") {
+  getUser.mockResolvedValue({ data: { user: { id, email: address, email_confirmed_at: "2026-01-01", user_metadata: { name } } }, error: null });
+}
+
+test("saving email settings sends a real test email, supports defaults and reports Brevo failures", async () => {
+  await database.ownerPool.query("INSERT INTO staff(user_id,email,property_id) VALUES ($1,$2,1)", [staffId, "staff@example.test"]);
+  verifiedUser(staffId, "staff@example.test");
+  const form = new FormData();
+  form.set("login", login);
+  form.set("address", address);
+  form.set("smtpKey", smtpKey);
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { senderName: "Sense28 Parking", replyTo: address } });
+  expect(smtp.messages).toHaveLength(1);
+  expect(smtp.messages[0].to).toMatchObject({ value: [{ address: "staff@example.test" }] });
+  expect(smtp.messages[0].subject).toBe("Avant Parking test email");
+  form.set("senderName", "Front Desk");
+  form.set("replyTo", "desk@example.test");
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true });
+  expect(smtp.messages[1].from?.value[0].name).toBe("Front Desk");
+  expect(smtp.messages[1].replyTo?.value[0].address).toBe("desk@example.test");
+  smtp.state.rejectSender = true;
+  expect(await saveEmailAccount(form)).toEqual({ ok: false, error: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
+  expect(await getMailAccountHealth()).toBe(false);
+  smtp.state.rejectSender = false;
+  form.set("smtpKey", "wrong");
+  expect(await saveEmailAccount(form)).toEqual({ ok: false, error: "Brevo did not accept that login and key. Check both and try again." });
+  expect(smtp.messages).toHaveLength(2);
+  form.set("smtpKey", smtpKey);
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true });
+  expect(await getMailAccountHealth()).toBe(true);
+});
+
+test("joining a property sends only its current staff email and remains successful during SMTP failure", async () => {
+  await withProperty(101, () => saveMailAccount(smtpAccount, staffId));
+  await database.ownerPool.query(`INSERT INTO staff(user_id,email,property_id) VALUES
+    ('00000000-0000-4000-8000-000000000011','first@example.test',101),
+    ('00000000-0000-4000-8000-000000000012','second@example.test',101),
+    ('00000000-0000-4000-8000-000000000013','outside@example.test',1)`);
+  const form = new FormData();
+  form.set("propertyId", "101");
+  verifiedUser("00000000-0000-4000-8000-000000000014", "joiner@example.test");
+  await expect(joinProperty("", form)).rejects.toThrow("/staff/setup");
+  expect(smtp.messages.map(message => (Array.isArray(message.to) ? message.to[0] : message.to)?.value[0].address).sort())
+    .toEqual(["first@example.test", "second@example.test"]);
+  for (const message of smtp.messages) {
+    expect(message.text).toContain("joiner@example.test");
+    expect(message.subject).toContain("New Staff joined Other 101");
+  }
+  smtp.state.deliveryError = "Mail unavailable";
+  verifiedUser("00000000-0000-4000-8000-000000000015", "another@example.test");
+  await expect(joinProperty("", form)).rejects.toThrow("/staff/setup");
+  expect((await database.ownerPool.query("SELECT property_id FROM staff WHERE email='another@example.test'")).rows).toEqual([{ property_id: 101 }]);
+  expect(smtp.messages).toHaveLength(2);
 });

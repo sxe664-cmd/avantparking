@@ -4,16 +4,18 @@ import { reportIncident } from "@/lib/server/incidents";
 import { revalidatePath } from "next/cache";
 import { withStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
-import { getMailAccount, saveMailAccount, sendTestEmail } from "@/lib/server/mail-account";
-import type { ActionResult, MailAccount } from "@/lib/types";
+import { getMailAccount, saveMailAccount, sendTestEmail, type PropertyMailAccount } from "@/lib/server/mail-account";
 import { mailAccountSchema } from "@/lib/validation";
+import type { ActionResult } from "@/lib/types";
 
-export async function saveEmailAccount(form: FormData): Promise<ActionResult<MailAccount>> {
-  return withStaff(async ({ userId }): Promise<ActionResult<MailAccount>> => {
-    const parsed = mailAccountSchema.safeParse({
+
+export async function saveEmailAccount(form: FormData): Promise<ActionResult<PropertyMailAccount>> {
+  return withStaff(async ({ userId, email }): Promise<ActionResult<PropertyMailAccount>> => {
+    const parsed = mailAccountSchema.extend({ senderName: mailAccountSchema.shape.senderName.optional(), replyTo: mailAccountSchema.shape.address.optional() }).safeParse({
       login: form.get("login"),
+      replyTo: form.get("replyTo") || form.get("address"),
       address: form.get("address"),
-      senderName: form.get("senderName"),
+      senderName: form.get("senderName") || undefined,
       smtpKey: form.get("smtpKey") ?? undefined,
     });
     if (!parsed.success) {
@@ -21,8 +23,9 @@ export async function saveEmailAccount(form: FormData): Promise<ActionResult<Mai
     }
     try {
       const account = await saveMailAccount(parsed.data, userId);
+      await sendTestEmail(email);
       revalidatePath("/staff/settings");
-      return { ok: true, data: { login: account.login, address: account.address, senderName: account.senderName, hasPassword: account.hasPassword } };
+      return { ok: true, data: { login: account.login, address: account.address, senderName: account.senderName, replyTo: account.replyTo, hasPassword: account.hasPassword } };
     } catch (error) {
       reportIncident({ kind: "settings_save_failed", error });
       return { ok: false, error: error instanceof AppError ? error.message : "Email settings could not be saved. Try again." };

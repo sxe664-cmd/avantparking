@@ -16,7 +16,7 @@ import { saveEmailAccount, sendStaffTestEmail } from "./mail-actions";
 import { EmailForm } from "@/components/staff/settings/email-form";
 import { fakeMail } from "@/tests/e2e/local-stack";
 
-const account = { login: fakeMail.login, address: fakeMail.address, senderName: "Hotel Parking", hasPassword: true };
+const account = { login: fakeMail.login, address: fakeMail.address, senderName: "Hotel Parking", replyTo: fakeMail.address, hasPassword: true };
 function form(password: string = fakeMail.key) {
   const data = new FormData();
   data.set("login", account.login);
@@ -38,7 +38,8 @@ describe("email settings actions", () => {
     const serviceResult = { ...account, smtpKey: fakeMail.key };
     vi.mocked(saveMailAccount).mockResolvedValue(serviceResult);
     expect(await saveEmailAccount(form())).toEqual({ ok: true, data: account });
-    expect(saveMailAccount).toHaveBeenCalledWith({ login: account.login, address: account.address, senderName: account.senderName, smtpKey: fakeMail.key }, "staff-id");
+    expect(sendTestEmail).toHaveBeenCalledExactlyOnceWith("staff@hotel.com");
+    expect(saveMailAccount).toHaveBeenCalledWith({ login: account.login, address: account.address, senderName: account.senderName, replyTo: account.address, smtpKey: fakeMail.key }, "staff-id");
   });
 
   it("allows a blank password so the existing password can be kept", async () => {
