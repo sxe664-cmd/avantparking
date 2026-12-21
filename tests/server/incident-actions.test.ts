@@ -8,7 +8,7 @@ vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({ userId: "
 vi.mock("../../lib/server/property-scope", () => ({
   withPropertySlug: (_slug: string, fn: () => Promise<unknown>) => fn(), withPermitToken: (token: string, fn: (token: string) => Promise<unknown>) => fn(token), propertyBrand: async () => ({ slug: "sense28", name: "Sense28", hasLogo: false }),
 }));
-vi.mock("../../lib/server/mail-account", () => ({ saveMailAccount: vi.fn(), getMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
+vi.mock("../../lib/server/mail-account", () => ({ saveMailAccount: vi.fn(), getMailAccount: vi.fn(), getMailAccountHealth: vi.fn(), sendTestEmail: vi.fn() }));
 vi.mock("../../lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("../../lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), resumeCheckout: vi.fn(), releaseHold: vi.fn(),
@@ -73,12 +73,12 @@ test("email settings save retains wording and reports", async () => {
 });
 test("test email reports an unexpected failure but not an expected refusal", async () => {
   vi.mocked(getMailAccount).mockRejectedValueOnce(new Error("private@example.test"));
-  expect(await sendStaffTestEmail()).toEqual({ok:false,error:"The test email could not be sent. Try again."});
+  expect(await sendStaffTestEmail()).toEqual({ok:false,healthy:false,error:"The test email could not be sent. Try again."});
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"mail_delivery_failed"'));
   log.mockClear();
   vi.mocked(getMailAccount).mockResolvedValueOnce({ hasPassword: true } as never);
   vi.mocked(sendTestEmail).mockRejectedValueOnce(new AppError("mail_send_failed","Brevo could not send the email."));
-  expect(await sendStaffTestEmail()).toEqual({ok:false,error:"Brevo could not send the email."});
+  expect(await sendStaffTestEmail()).toEqual({ok:false,healthy:false,error:"Brevo could not send the email."});
   expect(log).not.toHaveBeenCalled();
 });
 test("valid quote reaches checkout creation failure", async () => {
@@ -100,4 +100,10 @@ test("valid extension reaches checkout creation failure", async () => {
   expect(await extendAction("token", {ok:true}, f)).toMatchObject({ok:false});
   expect(checkout.startExtension).toHaveBeenCalled();
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"guest_checkout_failed"'));
+});
+
+test.each(["mail_password_required", "invalid_input"])("staff email refusal %s is not an incident", async code => {
+  vi.mocked(saveMailAccount).mockRejectedValue(new AppError(code, "Check the email settings."));
+  expect(await saveEmailAccount(form())).toMatchObject({ ok: false, error: "Check the email settings." });
+  expect(log).not.toHaveBeenCalled();
 });

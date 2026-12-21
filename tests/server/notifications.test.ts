@@ -259,7 +259,7 @@ test("stores encrypted credentials, keeps them on a blank save and authenticates
   expect(await getMailAccount()).toBeNull();
   await expect(saveMailAccount({ login, address, senderName }, staffId))
     .rejects.toMatchObject({ code: "mail_password_required" });
-  const account = { login, address, senderName, replyTo: address, hasPassword: true };
+  const account = { login, address, senderName, replyTo: address, hasPassword: true, healthy: false };
   expect(await saveMailAccount(smtpAccount, staffId)).toEqual(account);
   expect(await getMailAccount()).toEqual(account);
   const stored = await database.pool.query("SELECT password_ciphertext, updated_by FROM mail_account");
@@ -271,7 +271,7 @@ test("stores encrypted credentials, keeps them on a blank save and authenticates
   await expect(saveMailAccount({ login, address, senderName: "Front Desk", smtpKey: " " }, staffId))
     .resolves.toEqual({ ...account, senderName: "Front Desk" });
   expect((await database.pool.query("SELECT password_ciphertext FROM mail_account")).rows[0].password_ciphertext)
-    .not.toBe(stored.rows[0].password_ciphertext);
+    .toBe(stored.rows[0].password_ciphertext);
   await sendTestEmail("staff@example.com");
   expect(smtp.authAttempts).toEqual([login]);
   expect(smtp.messages[0]).toMatchObject({
@@ -446,7 +446,7 @@ test("properties use distinct SMTP accounts, defaults and reply-to without shari
   expect(slack.messages.some(message => message.text.includes("Other 101") && message.text.includes("mail_delivery_failed"))).toBe(true);
 });
 
-test("legacy address-bound keys send and become property-bound on save", async () => {
+test("legacy address-bound keys send and become property-bound on rotation", async () => {
   await saveMailAccount(smtpAccount, staffId);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update(process.env.MAIL_SECRET_KEY!).digest(), iv);
@@ -457,6 +457,8 @@ test("legacy address-bound keys send and become property-bound on save", async (
   await sendTestEmail("staff@example.test");
   expect(smtp.messages).toHaveLength(1);
   await saveMailAccount({ login, address, senderName }, staffId);
+  expect((await database.pool.query("SELECT password_ciphertext FROM mail_account")).rows[0].password_ciphertext).toBe(legacy);
+  await saveMailAccount(smtpAccount, staffId);
   const { rows: [saved] } = await database.pool.query("SELECT password_ciphertext FROM mail_account");
   expect(saved.password_ciphertext).toMatch(/^v2:/);
   await withProperty(101, async () => {
@@ -479,7 +481,7 @@ test("saving email settings sends a real test email, supports defaults and repor
   form.set("login", login);
   form.set("address", address);
   form.set("smtpKey", smtpKey);
-  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { senderName: "Sense28 Parking", replyTo: address } });
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { senderName: "Sense28 Parking", replyTo: address, healthy: true } });
   expect(smtp.messages).toHaveLength(1);
   expect(smtp.messages[0].to).toMatchObject({ value: [{ address: "staff@example.test" }] });
   expect(smtp.messages[0].subject).toBe("Avant Parking test email");
@@ -489,11 +491,11 @@ test("saving email settings sends a real test email, supports defaults and repor
   expect(smtp.messages[1].from?.value[0].name).toBe("Front Desk");
   expect(smtp.messages[1].replyTo?.value[0].address).toBe("desk@example.test");
   smtp.state.rejectSender = true;
-  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true }, testError: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true, healthy: false }, testError: "Brevo does not allow sending from that address yet. Verify it in Brevo." });
   expect(await getMailAccountHealth()).toBe(false);
   smtp.state.rejectSender = false;
   form.set("smtpKey", "wrong");
-  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true }, testError: "Brevo did not accept that login and key. Check both and try again." });
+  expect(await saveEmailAccount(form)).toMatchObject({ ok: true, data: { hasPassword: true, healthy: false }, testError: "Brevo did not accept that login and key. Check both and try again." });
   expect(smtp.messages).toHaveLength(2);
   form.set("smtpKey", smtpKey);
   expect(await saveEmailAccount(form)).toMatchObject({ ok: true });
@@ -551,5 +553,98 @@ test("staff credential and sender refusals never page Slack, but SMTP outages pa
     incidentMessage("mail_delivery_failed");
   } finally {
     transport.mockRestore();
+  }
+});
+
+test("staff missing key is a field refusal without Slack, but a bad guest key alerts", async () => {
+  await database.ownerPool.query("INSERT INTO staff(user_id,email,property_id) VALUES ($1,$2,1)", [staffId, "staff@example.test"]);
+  verifiedUser(staffId, "staff@example.test");
+  const form = new FormData();
+  form.set("login", login);
+  form.set("address", address);
+  expect(await saveEmailAccount(form)).toMatchObject({
+    ok: false, fieldErrors: { smtpKey: ["Enter the Brevo SMTP key to set up email or change the sender email."] },
+  });
+  await flushIncidents();
+  expect(slack.messages).toEqual([]);
+  form.set("smtpKey", "wrong");
+  await saveEmailAccount(form);
+  await expect(sendAccountEmail({ to: "guest@example.test", subject: "Parking", text: "Parking confirmed." })).rejects.toMatchObject({ code: "mail_send_failed" });
+  await flushIncidents();
+  incidentMessage("mail_delivery_failed");
+});
+
+test("new and changed credentials remain unhealthy until a send succeeds", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  expect(await getMailAccountHealth()).toBe(false);
+  await sendTestEmail("staff@example.test");
+  expect(await getMailAccountHealth()).toBe(true);
+  await saveMailAccount({ login, address, senderName }, staffId);
+  expect(await getMailAccountHealth()).toBe(true);
+  await saveMailAccount({ login: "changed-login", address, senderName }, staffId);
+  expect(await getMailAccountHealth()).toBe(false);
+  await saveMailAccount(smtpAccount, staffId);
+  expect(await getMailAccountHealth()).toBe(false);
+  await sendTestEmail("staff@example.test");
+  expect(await getMailAccountHealth()).toBe(true);
+  await saveMailAccount({ ...smtpAccount, smtpKey: "wrong" }, staffId);
+  expect(await getMailAccountHealth()).toBe(false);
+});
+
+test("a blank-key save preserves a key rotated concurrently", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const rotated = "rotated-test-key";
+  // Obtain a valid ciphertext for the rotated key, then restore the old key before the race.
+  await saveMailAccount({ ...smtpAccount, smtpKey: rotated }, staffId);
+  const { rows: [newKey] } = await database.pool.query("SELECT password_ciphertext FROM mail_account");
+  await saveMailAccount(smtpAccount, staffId);
+  const locker = await database.ownerPool.connect();
+  let pending: Promise<unknown> | undefined;
+  try {
+    await locker.query("BEGIN");
+    await locker.query("UPDATE mail_account SET password_ciphertext=$1 WHERE property_id=1", [newKey.password_ciphertext]);
+    pending = saveMailAccount({ login, address, senderName: "Front Desk" }, staffId);
+    // The competing write must be waiting on the rotation before it commits.
+    await vi.waitFor(async () => {
+      const { rows } = await database.ownerPool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE '%mail_account%'");
+      expect(rows.length).toBeGreaterThan(0);
+    }, { timeout: 2000, interval: 20 });
+    await locker.query("COMMIT");
+    await pending;
+  } finally {
+    await locker.query("ROLLBACK");
+    locker.release();
+    await pending?.catch(() => {});
+  }
+  smtp.accounts.set(login, rotated);
+  try {
+    await sendTestEmail("staff@example.test");
+    expect(smtp.messages[0].from?.value[0].name).toBe("Front Desk");
+  } finally {
+    smtp.accounts.set(login, smtpKey);
+  }
+});
+
+test("a guest email accepted by SMTP is marked sent even when its health write fails", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  await sendTestEmail("staff@example.test");
+  smtp.messages.length = 0;
+  await notification();
+  await database.ownerPool.query(`CREATE FUNCTION reject_mail_health() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.delivery_failed_at IS NULL THEN RAISE EXCEPTION 'synthetic health write failure'; END IF; RETURN NEW; END $$;
+    CREATE TRIGGER reject_mail_health BEFORE UPDATE OF delivery_failed_at ON mail_account FOR EACH ROW EXECUTE FUNCTION reject_mail_health();`);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await runNotificationJob(cronDeadline());
+    expect(await currentNotification()).toMatchObject({ status: "sent", last_error: null });
+    expect(await getMailAccountHealth()).toBe(true);
+    await runNotificationJob(cronDeadline());
+    expect(smtp.messages).toHaveLength(1);
+    await flushIncidents();
+    expect(slack.messages.some(message => message.text.includes("mail_delivery_failed"))).toBe(false);
+    expect(warn).toHaveBeenCalledWith("Could not update email delivery health for property", 1);
+  } finally {
+    warn.mockRestore();
+    await database.ownerPool.query("DROP TRIGGER reject_mail_health ON mail_account; DROP FUNCTION reject_mail_health()");
   }
 });

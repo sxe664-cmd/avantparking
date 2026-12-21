@@ -49,7 +49,9 @@ export function EmailForm({ account, staffEmail, loadError, propertyName }: {
     setTestResult(null);
     startTest(async () => {
       try {
-        setTestResult(await sendStaffTestEmail());
+        const result = await sendStaffTestEmail();
+        setTestResult(result);
+        setSavedAccount(current => current && { ...current, healthy: result.healthy });
       } catch {
         setTestResult({ ok: false, error: "The test response was interrupted. Check your inbox before trying again." });
       }
@@ -64,8 +66,10 @@ export function EmailForm({ account, staffEmail, loadError, propertyName }: {
       </div>
       {loadError ? (
         <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>
-      ) : !configured && (
+      ) : !configured ? (
         <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">Not set up yet: guests will not receive emails.</p>
+      ) : !savedAccount.healthy && (
+        <p role="status" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-sm text-warning">Email sending has not been confirmed. Guests may not receive emails.</p>
       )}
       <form method="post" noValidate onSubmit={submit} onChange={() => { setSaveResult(null); setTestResult(null); }}>
         <fieldset disabled={saving || testing || !!loadError} className="min-w-0 space-y-5">

@@ -7,16 +7,16 @@ vi.mock("@/lib/server/auth", () => {
   const requireStaff = vi.fn();
   return { requireStaff, withStaff: async (fn: (staff: unknown) => unknown) => fn(await requireStaff()) };
 });
-vi.mock("@/lib/server/mail-account", () => ({ getMailAccount: vi.fn(), saveMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
+vi.mock("@/lib/server/mail-account", () => ({ getMailAccount: vi.fn(), getMailAccountHealth: vi.fn(), saveMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
 
 import { requireStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
-import { getMailAccount, saveMailAccount, sendTestEmail } from "@/lib/server/mail-account";
+import { getMailAccount, getMailAccountHealth, saveMailAccount, sendTestEmail } from "@/lib/server/mail-account";
 import { saveEmailAccount, sendStaffTestEmail } from "./mail-actions";
 import { EmailForm } from "@/components/staff/settings/email-form";
 import { fakeMail } from "@/tests/e2e/local-stack";
 
-const account = { login: fakeMail.login, address: fakeMail.address, senderName: "Hotel Parking", replyTo: fakeMail.address, hasPassword: true };
+const account = { login: fakeMail.login, address: fakeMail.address, senderName: "Hotel Parking", replyTo: fakeMail.address, hasPassword: true, healthy: true };
 function form(password: string = fakeMail.key) {
   const data = new FormData();
   data.set("login", account.login);
@@ -31,6 +31,7 @@ describe("email settings actions", () => {
     vi.resetAllMocks();
     vi.mocked(requireStaff).mockResolvedValue({ userId: "staff-id", email: "staff@hotel.com", propertyId: 1 });
     vi.mocked(getMailAccount).mockResolvedValue(account);
+    vi.mocked(getMailAccountHealth).mockResolvedValue(true);
     vi.mocked(saveMailAccount).mockResolvedValue(account);
   });
 
@@ -45,8 +46,8 @@ describe("email settings actions", () => {
   it("returns saved settings after a refused test and allows retrying the test", async () => {
     const error = "Brevo did not accept that login and key. Check both and try again.";
     vi.mocked(sendTestEmail).mockRejectedValueOnce(new AppError("mail_send_failed", error));
-    expect(await saveEmailAccount(form())).toEqual({ ok: true, data: account, testError: error });
-    expect(await sendStaffTestEmail()).toEqual({ ok: true });
+    expect(await saveEmailAccount(form())).toEqual({ ok: true, data: { ...account, healthy: false }, testError: error });
+    expect(await sendStaffTestEmail()).toEqual({ ok: true, healthy: true });
   });
 
   it("allows a blank password so the existing password can be kept", async () => {
@@ -64,7 +65,7 @@ describe("email settings actions", () => {
   });
 
   it("sends the test only to the authenticated staff member", async () => {
-    expect(await sendStaffTestEmail()).toEqual({ ok: true });
+    expect(await sendStaffTestEmail()).toEqual({ ok: true, healthy: true });
     expect(sendTestEmail).toHaveBeenCalledWith("staff@hotel.com");
   });
 
@@ -87,7 +88,7 @@ describe("email settings actions", () => {
     vi.mocked(saveMailAccount).mockRejectedValue(new AppError("mail_configuration", "Email setup is unavailable. Contact your administrator."));
     expect(await saveEmailAccount(form())).toEqual({ ok: false, error: "Email setup is unavailable. Contact your administrator." });
     vi.mocked(sendTestEmail).mockRejectedValue(new Error("private provider details"));
-    expect(await sendStaffTestEmail()).toEqual({ ok: false, error: "The test email could not be sent. Try again." });
+    expect(await sendStaffTestEmail()).toEqual({ ok: false, healthy: false, error: "The test email could not be sent. Try again." });
   });
 
   it("warns about missing setup and disables testing until saved", () => {
@@ -118,4 +119,9 @@ describe("email settings actions", () => {
     expect(html).toMatch(/<fieldset[^>]*disabled=""/);
     expect(html).not.toContain("Not set up yet");
   });
+});
+
+it("warns that saved credentials have not been confirmed", () => {
+  const html = renderToStaticMarkup(createElement(EmailForm, { account: { ...account, healthy: false }, staffEmail: "staff@hotel.com" }));
+  expect(html).toContain("Email sending has not been confirmed. Guests may not receive emails.");
 });
