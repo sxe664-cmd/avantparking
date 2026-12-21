@@ -36,6 +36,8 @@ test('each kind of drift from the design is reported', async () => {
     await client.query('ALTER TABLE public.orders DISABLE ROW LEVEL SECURITY');
     await client.query('CREATE OR REPLACE FUNCTION public.current_property_id() RETURNS integer LANGUAGE sql STABLE AS $$ SELECT 1 $$');
     await client.query('ALTER ROLE parking_app BYPASSRLS');
+    await client.query('GRANT ALL ON public.notifications TO parking_app');
+    await client.query('GRANT CREATE ON SCHEMA public TO parking_app');
     await client.query('CREATE VIEW public.permit_directory AS SELECT property_id, id, email FROM public.permits');
     await client.query('GRANT SELECT ON public.permit_directory TO parking_app');
     await client.query('CREATE SCHEMA side; CREATE TABLE side.notes(x int); GRANT USAGE ON SCHEMA side TO parking_app; GRANT SELECT (x) ON side.notes TO parking_app');    expect(await separationProblems(client)).toEqual(expect.arrayContaining([
@@ -46,6 +48,8 @@ test('each kind of drift from the design is reported', async () => {
       'parking_app can reach public.permit_directory, which is not a property table',
       'parking_app can reach side.notes, which is not a property table',
       'parking_app can use schema side',
+      'parking_app holds TRUNCATE, TRIGGER or REFERENCES on notifications',
+      'parking_app can create objects in schema public',
     ]));
   } finally { await client.query('ROLLBACK'); client.release(); }
 });

@@ -41,12 +41,14 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
     `EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='${catalog}'::regclass AND d.objid=${oid} AND d.deptype='e')`;  const reach = `(has_any_column_privilege('${APP_ROLE}', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
     OR has_table_privilege('${APP_ROLE}', c.oid, 'DELETE,TRUNCATE,TRIGGER'))`;
   for (const t of await rows(`SELECT n.nspname, c.relname, c.relkind, c.relrowsecurity,
+        (has_table_privilege('${APP_ROLE}', c.oid, 'TRUNCATE,TRIGGER,REFERENCES')
+          OR has_any_column_privilege('${APP_ROLE}', c.oid, 'REFERENCES')) AS bypass_privilege,
         array_agg(p.polcmd::text || ' ' || pg_get_expr(p.polqual, p.polrelid) || ' ' || pg_get_expr(p.polwithcheck, p.polrelid))
           FILTER (WHERE p.oid IS NOT NULL) AS policies
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_policy p ON p.polrelid=c.oid
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${reach}
         AND has_schema_privilege('${APP_ROLE}', n.oid, 'USAGE') AND NOT ${extensionMember('pg_class', 'c.oid')}
-      GROUP BY c.oid, 1, 2, 3, 4 ORDER BY 1, 2`)) {
+      GROUP BY c.oid, 1, 2, 3, 4, 5 ORDER BY 1, 2`)) {
     if (t.nspname !== 'public' || t.relkind !== 'r' || t.relname in UNSCOPED_TABLES) {
       problems.push(`${APP_ROLE} can reach ${t.nspname}.${t.relname}, which is not a property table`);
       continue;
@@ -55,13 +57,17 @@ export async function separationProblems(client: ClientBase): Promise<string[]> 
     if (!t.relrowsecurity || JSON.stringify(t.policies) !== JSON.stringify(expected)) {
       problems.push(`${t.relname} does not have exactly the property policy with row level security on`);
     }
-  }
+    // TRUNCATE, TRIGGER and REFERENCES act on the whole table and ignore row level security.
+    if (t.bypass_privilege) problems.push(`${APP_ROLE} holds TRUNCATE, TRIGGER or REFERENCES on ${t.relname}`);  }
   for (const schema of await rows(`SELECT nspname FROM pg_namespace WHERE has_schema_privilege('${APP_ROLE}', oid, 'USAGE')
       AND nspname NOT IN ('public', 'pg_catalog', 'information_schema') AND nspname !~ '^pg_(toast_)?temp_'
       AND NOT ${extensionMember('pg_namespace', 'pg_namespace.oid')} ORDER BY 1`)) {
     problems.push(`${APP_ROLE} can use schema ${schema.nspname}`);
   }
-  for (const link of await rows(`SELECT c.conname FROM pg_constraint c
+  for (const schema of await rows(`SELECT nspname FROM pg_namespace WHERE has_schema_privilege('${APP_ROLE}', oid, 'CREATE')
+      AND nspname !~ '^pg_(toast_)?temp_' ORDER BY 1`)) {
+    problems.push(`${APP_ROLE} can create objects in schema ${schema.nspname}`);
+  }  for (const link of await rows(`SELECT c.conname FROM pg_constraint c
       WHERE c.contype='f' AND c.connamespace='public'::regnamespace AND c.confrelid<>'public.properties'::regclass
         AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id')
         AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attname='property_id' AND a.attnum=ANY(c.conkey))
