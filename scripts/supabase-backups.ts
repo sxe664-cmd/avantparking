@@ -1,4 +1,4 @@
-﻿import { z } from 'zod';
+import { z } from 'zod';
 
 const backupStatus = z.object({
   pitr_enabled: z.boolean(),
@@ -38,8 +38,9 @@ export async function backupProblem(
 
     const result = backupStatus.safeParse(await response.json());
     if (!result.success) return unavailable;
-    const { pitr_enabled, walg_enabled, backups } = result.data;
-    if (pitr_enabled || (walg_enabled && backups.some(backup => backup.status === 'COMPLETED'))) {
+    const { pitr_enabled, backups } = result.data;
+    // Older projects keep logical backups without WAL-G; any completed backup is a restore point.
+    if (pitr_enabled || backups.some(backup => backup.status === 'COMPLETED')) {
       return undefined;
     }
     return 'Enable database backups in your Supabase project and wait for a backup to complete or enable Point-in-Time Recovery before going live.';

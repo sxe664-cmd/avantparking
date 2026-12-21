@@ -17,6 +17,11 @@ describe('shared hosting validation', () => {
     expect(hostingProblems({ ...valid, DATABASE_URL_DIRECT: '', NEXT_PUBLIC_SITE_URL: '' })).toEqual([]);
   });
 
+  it.each(['https://127.0.0.2', 'https://localhost.', 'https://app.localhost', 'https://[::1]', 'https://10.0.0.5', 'https://0.0.0.0'])('never deploys to the local or IP address %s', site => {
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site }, { siteRequired: true }).join(' ')).toContain('NEXT_PUBLIC_SITE_URL');
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site })).toEqual([]);
+  });
+
   it('lets setup replace the local development address but never deploys it', () => {
     const env = { ...valid, NEXT_PUBLIC_SITE_URL: 'http://localhost:3000' };
     expect(hostingProblems(env)).toEqual([]);

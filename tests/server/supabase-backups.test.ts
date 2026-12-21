@@ -1,4 +1,4 @@
-﻿import { expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { backupProblem } from '../../scripts/supabase-backups';
 
 const token = 'fake-personal-access-token';
@@ -36,6 +36,11 @@ test('accepts point-in-time recovery and sends the request to the project backup
   });
 });
 
+test('accepts a completed logical backup on an older project without WAL-G', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ...disabled, backups: [{ ...completed, is_physical_backup: false }] }));
+  await expect(backupProblem(env, fetchImpl)).resolves.toBeUndefined();
+});
+
 test('accepts WAL-G with a completed backup, including extra fields and other backup statuses', async () => {
   const fetchImpl = reply({
     ...disabled,
@@ -48,7 +53,6 @@ test('accepts WAL-G with a completed backup, including extra fields and other ba
 
 test.each([
   ['both disabled', disabled],
-  ['completed backup with WAL-G disabled', { ...disabled, backups: [completed] }],
   ['WAL-G without backups', { ...disabled, walg_enabled: true }],
   ['WAL-G with only incomplete backups', { ...disabled, walg_enabled: true, backups: [{ ...completed, status: 'PENDING' }] }],
 ])('refuses going live when %s', async (_name, body) => {

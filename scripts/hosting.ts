@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
@@ -23,6 +24,12 @@ export function lightsailTarget(env: Env) {
   if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Error('AWS_REGION must be an AWS region such as us-east-1.');
   if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(service)) throw new Error('LIGHTSAIL_SERVICE must be lowercase letters, digits and hyphens.');
   return { region, service };
+}
+
+/** Guests reach the site by a domain name, so any IP address or localhost form is local, trailing dot included. */
+export function localAddress(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost') || isIP(host) !== 0;
 }
 
 export function origin(value: string) {
@@ -87,8 +94,9 @@ export function hostingProblems(env: Env, { siteRequired = false }: { siteRequir
   }
   const site = env.NEXT_PUBLIC_SITE_URL;
   // At setup a blank or local-development address means: use the Lightsail address.
-  const local = !siteRequired && ['localhost', '127.0.0.1', '[::1]'].includes(origin(site ?? '')?.hostname ?? '');
-  if ((siteRequired || site) && !local && (origin(site ?? '')?.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(origin(site ?? '')?.hostname ?? ''))) {
+  const siteOrigin = origin(site ?? '');
+  const local = Boolean(siteOrigin && localAddress(siteOrigin.hostname));
+  if ((siteRequired || site) && !(local && !siteRequired) && (siteOrigin?.protocol !== 'https:' || local)) {
     problems.push('NEXT_PUBLIC_SITE_URL must be a bare HTTPS origin without a path, query, fragment or credentials.');
   }
   const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
