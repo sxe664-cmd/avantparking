@@ -345,3 +345,5 @@ Settings include pay_within_minutes, an integer from 5 to 240 with default 30, a
 ## Guest terms acceptance
 Initial online bookings require explicit acceptance of the current TERMS_VERSION in the server action. The shared terms template and version live in components/guest/quote-confirmation.ts. Bump the version and its text fingerprint together whenever terms change. Plates are kept for 13 months for parking records.
 Migration 0035 adds nullable terms_version and terms_accepted_at to orders. New initial Stripe orders require both; old rows and offline staff orders remain valid. Reservation records the server timestamp in the same insert. Extensions require no acceptance and show no terms controls.
+
+Staff pay links contain only plate and email query parameters on the normal property booking page. Each value is validated with the shared form rules; invalid values are ignored. Sending uses the authenticated staff property and its Brevo account, creates no permit or hold, and records pay_link_sent with null permit_id. Drivers choose duration, accept terms and pay normally. Links need no expiry.

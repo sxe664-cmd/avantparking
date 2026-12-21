@@ -60,3 +60,26 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   });
 }
 
+
+export async function sendPayLinkEmail(guest: { plate: string; email: string }): Promise<void> {
+  const brand = await propertyBrand();
+  const site = process.env.NEXT_PUBLIC_SITE_URL;
+  if (!site) throw new AppError("configuration_error", "NEXT_PUBLIC_SITE_URL is required.");
+  const link = new URL(`/${brand.slug}`, site);
+  link.searchParams.set("plate", guest.plate);
+  link.searchParams.set("email", guest.email);
+  const line = "Choose how long you need, agree to the terms and pay for parking.";
+  try {
+    await sendAccountEmail({
+      to: guest.email,
+      subject: `Pay for parking at ${brand.name}`,
+      text: `${line}\n${link.href}`,
+      html: `<p>${line}</p><a href="${escape(link.href)}" style="display:inline-block;background:${navy};color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:8px">Pay for parking</a>`,
+    });
+  } catch (error) {
+    if (error instanceof AppError && error.code === "mail_not_configured") {
+      throw new AppError("mail_not_configured", "Guest emails are off. Connect Brevo in Settings first.");
+    }
+    throw error;
+  }
+}

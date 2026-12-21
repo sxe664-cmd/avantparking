@@ -3,7 +3,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
-import { createPermit } from "@/app/staff/actions";
+import { createPermit, sendPayLink } from "@/app/staff/actions";
 import { HourlyDuration } from "@/components/hourly-duration";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -22,7 +22,7 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
   const defaultQuantity = defaultMode === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault;
   const formId = useId();
   const [open, setOpen] = useState(false);
-  const [source, setSource] = useState<"manual" | "complimentary">("manual");
+  const [source, setSource] = useState<"manual" | "complimentary" | "pay_link">("manual");
   const [mode, setMode] = useState<ParkingMode>(defaultMode);
   const [quantity, setQuantity] = useState(defaultQuantity);
   const [now, setNow] = useState<Date | null>(null);
@@ -55,6 +55,18 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    if (source === "pay_link") {
+      setPending(true);
+      setError("");
+      try {
+        const result = await sendPayLink(Object.fromEntries(fields));
+        if (!result.ok) { setError(result.error); return; }
+        toast.success("Pay link sent.");
+        setOpen(false);
+      } catch { setError("Could not confirm the email was sent. Check with the guest before trying again."); }
+      finally { setPending(false); }
+      return;
+    }
     const parsed = staffCreateSchema.safeParse({
       ...Object.fromEntries(fields), source, mode, quantity,
       amountCents: source === "manual" ? usdToCents(fields.get("amount")) : 0,
@@ -94,12 +106,13 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
         <form method="post" onSubmit={submit}>
           <fieldset disabled={pending} className="grid min-w-0 gap-3">
             <Label htmlFor={`${formId}-source`} className="grid gap-1.5">Permit type
-              <select id={`${formId}-source`} className={selectClass} value={source} onChange={(event) => setSource(event.target.value === "manual" ? "manual" : "complimentary")}>
-                <option value="manual">Manual (paid at desk)</option><option value="complimentary">Complimentary</option>
+              <select id={`${formId}-source`} className={selectClass} value={source} onChange={(event) => setSource(event.target.value === "pay_link" ? "pay_link" : event.target.value === "manual" ? "manual" : "complimentary")}>
+                <option value="manual">Manual (paid at desk)</option><option value="complimentary">Complimentary</option><option value="pay_link">Send pay link</option>
               </select>
             </Label>
             <Label className="grid gap-1.5">Guest email<Input name="email" type="email" required maxLength={254} /></Label>
-            <VehicleFields />
+            {source === "pay_link" ? <Label className="grid gap-1.5">License plate<Input name="plate" required maxLength={20} autoCapitalize="characters" /></Label> : <VehicleFields />}
+            {source !== "pay_link" && <>
             <div className={mode === "overnight" ? "grid grid-cols-2 gap-2" : undefined}>
               <Label className="grid gap-1.5">Parking type
                 <select className={selectClass} value={mode} onChange={(event) => {
@@ -127,8 +140,9 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
               <p className="font-medium">{preview ? formatDateTime(preview.endsAt, settings.timezone) : "Choose a parking duration."}</p>
               {preview && source === "manual" && <p className="mt-1 text-muted-foreground">Parking rate total: {formatMoney(preview.amountCents)}</p>}
             </div>
+            </>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={!preview || pending}>{pending ? "Creating…" : "Create permit"}</Button>
+            <Button type="submit" disabled={(source !== "pay_link" && !preview) || pending}>{source === "pay_link" ? (pending ? "Sending..." : "Send pay link") : (pending ? "Creating..." : "Create permit")}</Button>
           </fieldset>
         </form>
       </DialogContent>

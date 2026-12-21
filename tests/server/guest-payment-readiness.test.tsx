@@ -4,7 +4,7 @@ const state = vi.hoisted(() => ({ minutes: 45, account: null as {chargesEnabled:
 vi.mock("@/lib/server/stripe-account", () => ({getStripeAccount: async () => state.account}));
 vi.mock("@/lib/server/property-scope", () => ({withPropertySlug: (_slug:string, fn:()=>unknown) => fn(), propertyBrand: async()=>({slug:"hotel",name:"Hotel",hasLogo:false})}));
 vi.mock("@/lib/server/settings", () => ({getSettings: async()=>({payWithinMinutes:state.minutes,propertyName:"Hotel",capacity:20,hourlyRateCents:300,nightlyRateCents:2500,hourlyEnabled:true,overnightEnabled:true,hourlyDurations:[1],overnightDurations:[1],checkoutTime:"11:00",timezone:"UTC",reminderMinutes:30,notifyExpiring:true,notifyExpired:true})}));
-vi.mock("@/components/guest/parking-form", () => ({ParkingForm:()=> <form><input name="plate" /></form>}));
+vi.mock("@/components/guest/parking-form", () => ({ParkingForm:({prefill}: {prefill?: {plate:string;email:string}})=> <form><input name="plate" defaultValue={prefill?.plate} /><input name="email" defaultValue={prefill?.email} /></form>}));
 vi.mock("@/app/(guest)/[property]/remembered-parking", () => ({RememberedParking:()=>null}));
 vi.mock("@/app/(guest)/actions", () => ({registerAction:vi.fn()}));
 import RegistrationPage from "@/app/(guest)/[property]/page";
@@ -31,3 +31,15 @@ test.each([15,90])("guest page and printed sign show this property's %i minute w
   const sign=renderToStaticMarkup(<ParkingSign brand={{slug:"hotel",name:"Hotel",hasLogo:false}} qr={{png:"data:image/png;base64,AA",url:"https://parking.example/hotel"}} settings={await getSettings()} />);
   expect(sign).toContain(`Pay within ${minutes} minutes of parking.`);
 });
+
+ test.each([
+ [{plate:"ab-123",email:"guest+parking@example.test"},"AB123","guest+parking@example.test"],
+ [{plate:"<script>",email:"bad"},"",""],
+ [{plate:["AB123","CD456"],email:["a@example.test"]},"",""],
+ [{plate:"AB123",email:"bad"},"AB123",""],
+ ])("booking prefills only valid query values %j", async (query,plate,email)=>{
+ state.account={chargesEnabled:true};
+ const html=renderToStaticMarkup(await RegistrationPage({params:Promise.resolve({property:"hotel"}),searchParams:Promise.resolve(query)}));
+ expect(html).toContain(`name="plate" value="${plate}"`);
+ expect(html).toContain(`name="email" value="${email}"`);
+ });
