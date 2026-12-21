@@ -18,6 +18,7 @@ let creates = 0;
 let webhookFails = false;
 vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ...await importOriginal(), getMailAccount: vi.fn().mockResolvedValue(null), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
 import { getMailAccount, sendAccountEmail } from "../../lib/server/mail-account";
+import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 beforeAll(async () => {
  db = await startDatabase();
  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
@@ -216,7 +217,7 @@ test("first guest checkout uses the account kept when its order commits",async()
   committed.resolve(); await openNow.promise;
   return rows;
  });
- const checkout=startCheckout({plate:"RACE1",make:"Ford",email:"race@example.com",mode:"hourly",quantity:60});
+ const checkout=startCheckout({plate:"RACE1",make:"Ford",email:"race@example.com",mode:"hourly",quantity:60}, TERMS_VERSION);
  try {
   await Promise.race([before.promise,checkout]);
   accountId="acct_new";
@@ -266,7 +267,7 @@ test("same-account key rotation keeps payments open with readiness and account e
   await Promise.race([eventStarted.promise,update]);
   expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
   expect(await webhook()).toEqual(endpoint);
-  await expect(startCheckout({plate:"ROTATE1",make:"Ford",email:"rotate@example.com",mode:"hourly",quantity:60})).resolves.toMatchObject({url:"https://checkout.example/session"});
+  await expect(startCheckout({plate:"ROTATE1",make:"Ford",email:"rotate@example.com",mode:"hourly",quantity:60}, TERMS_VERSION)).resolves.toMatchObject({url:"https://checkout.example/session"});
   const restricted=()=>Response.json({id:accountId,charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}});
   // The background check started before the save's own Stripe check: its late answer lands while the save is still running.
   jobResponse.resolve(restricted());

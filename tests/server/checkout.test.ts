@@ -48,7 +48,7 @@ it("voids checkout and preserves its exception before slow incident delivery com
   slack.state.hang = true;
   const start = performance.now();
   try {
-    await expect(startCheckout(registration)).rejects.toBe(original);
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toBe(original);
     expect(performance.now() - start).toBeLessThan(800);
     expect((await db.pool.query("SELECT status FROM orders")).rows).toEqual([{ status: "void" }]);
   } finally { spy.mockRestore(); expire.mockRestore(); slack.state.hang = false; }
@@ -192,7 +192,7 @@ beforeEach(async () => {
 });
 
 async function open(plate: string = registration.plate) {
-  const { url } = await startCheckout({ ...registration, plate });
+  const { url } = await startCheckout({ ...registration, plate }, TERMS_VERSION);
   const session = [...sessions.values()].find((item) => item.url === url);
   if (!session) throw new Error("No synthetic session for returned URL.");
   const token = new URL(session.form.get("cancel_url") ?? "").pathname.split("/").at(-1)!;
@@ -214,7 +214,7 @@ it("refuses repeat guest payment with guidance to extend the existing permit", a
   const { session, token } = await open();
   markPaid(session);
   expect((await deliver(session)).status).toBe(200);
-  await expect(startCheckout(registration)).rejects.toMatchObject({
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({
     code: "already_has_parking",
     message: "This car already has parking. Add time from your parking permit on this phone or the link in your confirmation email, or ask the front desk.",
   });
@@ -236,7 +236,7 @@ it("settles a replaced paid checkout before refusing a second payment in a one-s
   await db.pool.query('UPDATE settings SET capacity=1');
   const { session, token } = await open();
   markPaid(session);
-  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'already_has_parking' });
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: 'already_has_parking' });
   expect(sessions.size).toBe(1);
   expect(refundCalls).toHaveLength(0);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'active', orders: [{ status: 'paid' }] });
@@ -251,7 +251,7 @@ it("does not claim parking when a replaced paid checkout needs a refund", async 
   await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1", [permit!.id]);
   await db.pool.query("UPDATE orders SET new_ends_at=now()-interval '1 hour' WHERE id=$1", [session.metadata.order_id]);
   markPaid(session);
-  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'checkout_replaced' });
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: 'checkout_replaced' });
   expect(sessions.size).toBe(1);
   expect(refundCalls).toHaveLength(1);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'refund_due' }] });
@@ -261,7 +261,7 @@ it.each(['open', 'complete'] as const)("still opens replacement when expiry fail
   const { session, token } = await open();
   session.status = status;
   declineExpiry = true;
-  await expect(startCheckout(registration)).resolves.toHaveProperty('url');
+  await expect(startCheckout(registration, TERMS_VERSION)).resolves.toHaveProperty('url');
   expect(sessions.size).toBe(2);
   expect(refundCalls).toHaveLength(0);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'void' }] });
@@ -496,7 +496,7 @@ describe("synthetic checkout against embedded Postgres", () => {
 
   it("voids a hold when Stripe session creation fails", async () => {
     declineCreation = true;
-    await expect(startCheckout(registration)).rejects.toThrow("Synthetic creation failure");
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toThrow("Synthetic creation failure");
     expect((await db.pool.query("SELECT status FROM orders")).rows).toEqual([{ status: "void" }]);
     expect((await db.pool.query("SELECT status FROM permits")).rows).toEqual([{ status: "void" }]);
   });
@@ -863,7 +863,7 @@ it("defers unidentified legacy submissions instead of recording a duplicate Dash
 
 
 it("stops asking about checkouts Stripe no longer knows, such as test ones after going live", async () => {
-  await startCheckout(registration);
+  await startCheckout(registration, TERMS_VERSION);
   slack.messages.length = 0;
   await db.pool.query("TRUNCATE incident_alert_limits");
   sessions.clear();
@@ -903,7 +903,7 @@ it("dates a Stripe refund by when Stripe made it, not when the app noticed", asy
 it("incident checkout_expiry_failed comes from real Stripe SDK rejection without guest data", async () => {
   const { session } = await open();
   declineExpiry = true;
-  await startCheckout(registration);
+  await startCheckout(registration, TERMS_VERSION);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
@@ -933,7 +933,7 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
 it("a property without a key gets a plain refusal and no incident", async () => {
   await db.pool.query("DELETE FROM stripe_accounts");
   try {
-    await expect(startCheckout(registration)).rejects.toMatchObject({ code: "payments_not_configured", message: "This lot is not taking payments yet." });
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: "payments_not_configured", message: "This lot is not taking payments yet." });
     const { rows: [property] } = await db.pool.query("SELECT slug FROM properties WHERE id=1");
     const form = new FormData();
     form.set("accepted", "true");
@@ -980,7 +980,7 @@ it("property webhook settles its own paid order and rejects another property's s
   await db.ownerPool.query("UPDATE settings SET capacity=10 WHERE property_id=101");
   const { session: first } = await open();
   const second = await database.withProperty(101, async () => {
-    const result = await startCheckout({ ...registration, plate: "SECOND" });
+    const result = await startCheckout({ ...registration, plate: "SECOND" }, TERMS_VERSION);
     return [...sessions.values()].find(s => s.url === result.url)!;
   });
   for (const session of [first, second]) { session.status = "complete"; session.payment_status = "paid"; }
@@ -1004,9 +1004,17 @@ it("disabled Stripe charges refuse checkout before creating a hold without incid
   resetIncidentLimits();
   const log = vi.spyOn(console, "error");
   try {
-    await expect(startCheckout(registration)).rejects.toMatchObject({code:"payments_not_configured",message:"This lot is not taking payments yet."});
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({code:"payments_not_configured",message:"This lot is not taking payments yet."});
     expect((await db.pool.query("SELECT * FROM orders")).rows).toEqual([]);
     await flushIncidents();
     expect(log).not.toHaveBeenCalled();
   } finally { log.mockRestore(); await db.pool.query("UPDATE stripe_accounts SET charges_enabled=true"); }
+});
+
+it("refuses a booking whose terms version is not the current one, before reserving anything", async () => {
+  const count = async () => (await db.pool.query("SELECT count(*)::int AS n FROM orders")).rows[0].n;
+  const before = await count();
+  await expect(startCheckout(registration, "an-older-version")).rejects.toMatchObject({ code: "terms_changed" });
+  expect(await count()).toBe(before);
+  expect(sessions.size).toBe(0);
 });

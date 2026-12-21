@@ -21,7 +21,7 @@ function failure(error: unknown): ActionResult {
 }
 
 export async function registerAction(slug: string, _previous: CheckoutResult, form: FormData): Promise<CheckoutResult> {
-  if (form.get("termsVersion") !== TERMS_VERSION) return { ok: false, error: "The terms changed. Review them and try again." };
+  if (form.get("termsVersion") !== TERMS_VERSION) return { ok: false, error: expectedReservationErrors.terms_changed };
   if (form.get("accepted") !== "true") return { ok: false, error: "Please agree to the terms before paying." };
   const parsed = registrationSchema.safeParse({ ...Object.fromEntries(form), quantity: Number(form.get("quantity")) });
   if (!parsed.success) return { ok: false, error: "Please check the highlighted fields.", fieldErrors: parsed.error.flatten().fieldErrors };

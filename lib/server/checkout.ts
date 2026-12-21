@@ -20,6 +20,7 @@ type Reservation = { orderId: string; replacedSessionIds: string[] };
 // The only list of failure wording guests see. A code missing here shows a generic message.
 export const expectedReservationErrors: Record<string, string> = {
   payments_not_configured: "This lot is not taking payments yet.",
+  terms_changed: "The terms changed. Review them and try again.",
   property_not_found: "This parking page doesn’t exist. Scan the parking sign at your lot, or ask the front desk.",
   already_extended: "Your previous payment already added time. Refresh your permit to see the new end time before paying again.",
   checkout_replaced: "This checkout is no longer available. Please try again.",
@@ -168,7 +169,9 @@ async function openCheckout(
   }
 }
 
-export async function startCheckout(registrationInput: RegistrationInput, termsVersion: string = TERMS_VERSION): Promise<{ url: string; token: string }> {
+/** termsVersion is the version the guest ticked "I agree" for; there is no default, so no caller can book without it. */
+export async function startCheckout(registrationInput: RegistrationInput, termsVersion: string): Promise<{ url: string; token: string }> {
+  if (termsVersion !== TERMS_VERSION) throw new AppError("terms_changed", expectedReservationErrors.terms_changed);
   const parsed = registrationSchema.safeParse(registrationInput);
   if (!parsed.success) throw new AppError("invalid_registration", parsed.error.issues[0].message);
   const { plate, make, email, mode, quantity } = parsed.data;

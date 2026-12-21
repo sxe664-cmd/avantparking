@@ -9,6 +9,7 @@ import { startCheckout, startExtension, resumeCheckout, releaseHold, settleCheck
 import { cancelPermit, refundOrder } from '@/lib/server/staff';
 import { seedOtherProperties, startDatabase } from '../db/harness';
 import { useTestProperty } from '@/lib/db';
+import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 
 // Independent provider ledger: failed responses do not roll back accepted money movements.
 type Session = { id: string; url: string; status: string; payment_status: string; payment_intent: string;
@@ -147,9 +148,9 @@ async function act(a: Action) {
   const registration = { plate: `CAR${a.target % 3}`, make: 'Toyota',
     email: a.caps ? `GUEST${a.target % 3}@EXAMPLE.COM` : `guest${a.target % 3}@example.com`, mode: 'hourly' as const, quantity: 60 };
   switch (a.kind) {
-    case 'book': reachable.add((await startCheckout(registration)).url); break;
+    case 'book': reachable.add((await startCheckout(registration, TERMS_VERSION)).url); break;
     case 'double': {
-      const results = await Promise.allSettled([startCheckout(registration), startCheckout(registration)]);
+      const results = await Promise.allSettled([startCheckout(registration, TERMS_VERSION), startCheckout(registration, TERMS_VERSION)]);
       for (const result of results) if (result.status === 'fulfilled') reachable.add(result.value.url);
       break;
     }

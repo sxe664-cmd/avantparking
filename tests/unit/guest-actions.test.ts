@@ -8,6 +8,7 @@ vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("@/lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),
   releaseHold: vi.fn(), resumeCheckout: vi.fn(),
+  expectedReservationErrors: { terms_changed: "The terms changed. Review them and try again." },
 }));
 
 import { TERMS_VERSION } from "../../components/guest/quote-confirmation";

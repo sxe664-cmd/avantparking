@@ -15,6 +15,7 @@ import { getStripe, stripeIdempotencyKey } from "../../lib/server/stripe";
 import { getStripeAccount, saveStripeAccount, ensureStripeWebhookEndpoint, readStripeWebhookSecret } from "../../lib/server/stripe-account";
 import { seedStripeAccount } from "../../scripts/setup-supabase";
 import { separationProblems } from "../../scripts/property-separation";
+import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 
 let db: Awaited<ReturnType<typeof startDatabase>>;
 const staffId = "00000000-0000-0000-0000-000000000001";
@@ -332,5 +333,5 @@ test("guests cannot start checkout after webhook registration fails", async () =
     ? Response.json({id:"acct_paused",charges_enabled:true})
     : Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503})));
   await saveStripeAccount({secretKey:"sk_test_paused"},staffId);
-  await expect(startCheckout({plate:"TEST1",make:"Toyota",email:"guest@example.com",mode:"hourly",quantity:60})).rejects.toMatchObject({code:"payments_not_configured"});
+  await expect(startCheckout({plate:"TEST1",make:"Toyota",email:"guest@example.com",mode:"hourly",quantity:60}, TERMS_VERSION)).rejects.toMatchObject({code:"payments_not_configured"});
 });
