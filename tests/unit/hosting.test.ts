@@ -22,6 +22,10 @@ describe('shared hosting validation', () => {
     expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: site })).toEqual([]);
   });
 
+  it('accepts an uppercase public hostname as a bare origin', () => {
+    expect(hostingProblems({ ...valid, NEXT_PUBLIC_SITE_URL: 'https://Parking.Example.COM' }, { siteRequired: true })).toEqual([]);
+  });
+
   it('lets setup replace the local development address but never deploys it', () => {
     const env = { ...valid, NEXT_PUBLIC_SITE_URL: 'http://localhost:3000' };
     expect(hostingProblems(env)).toEqual([]);

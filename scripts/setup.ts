@@ -8,7 +8,7 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
 import { staffEmailDomain } from '../lib/server/staff-email-domain';
-import { createdService, deployedEnv, findService, lightsailTarget, deploymentProblems, hostingProblems, origin, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
+import { localAddress, createdService, deployedEnv, findService, lightsailTarget, deploymentProblems, hostingProblems, origin, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
 import { deploy } from './deploy';
 import { backupProblem } from './supabase-backups';
 
@@ -16,7 +16,6 @@ const events = [
   'checkout.session.completed', 'checkout.session.expired', 'refund.created',
   'refund.updated', 'refund.failed', 'charge.refund.updated',
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
-const loopback = ['localhost', '127.0.0.1', '[::1]'];
 
 const config = z.looseObject({
   STAFF_EMAIL: z.union([z.email(), z.literal('')]).optional(),
@@ -147,7 +146,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     let service = hosting.status === 'fulfilled' ? hosting.value : undefined;
     const remote = deployedEnv(service);
     const specified = origin(local.NEXT_PUBLIC_SITE_URL ?? '');
-    const customSite = specified?.protocol === 'https:' && !loopback.includes(specified.hostname) ? specified.origin : undefined;
+    const customSite = specified?.protocol === 'https:' && !localAddress(specified.hostname) ? specified.origin : undefined;
     const candidate: Record<string, string | undefined> = { ...env, STAFF_EMAIL_DOMAIN: domain,
       NEXT_PUBLIC_SITE_URL: customSite ?? serviceOrigin(service),
     };

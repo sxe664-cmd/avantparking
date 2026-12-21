@@ -215,6 +215,12 @@ describe('npm run setup', () => {
     expect(fake.read()).toBe(fake.original);
   });
 
+  it.each(['http://localhost:3000', 'https://127.0.0.2', 'https://localhost.', 'https://app.localhost', 'https://10.0.0.5', 'https://[::ffff:7f00:1]', 'https://[::ffff:127.0.0.1]', 'https://LOCALHOST'])('replaces the local address %s with the Lightsail address', async local => {
+    const fake = fixture(`NEXT_PUBLIC_SITE_URL=${local}\n`);
+    await fake.run();
+    expect(parseEnv(fake.read()).NEXT_PUBLIC_SITE_URL).toBe(site);
+  });
+
   it('preserves multiline env values and deploys in order without secrets in arguments or logs', async () => {
     const multiline = 'MISC="first\r\nPERMIT_LINK_SECRET=inside\r\nlast"\r\n# retain this comment\r\n';
     const fake = fixture(`${multiline}NEXT_PUBLIC_SITE_URL=http://localhost:3000\r\n`);
