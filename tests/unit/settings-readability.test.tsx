@@ -70,9 +70,9 @@ it("shows friendly US time zones while submitting the IANA value", async () => {
 it.each([
   [false, true, null, "Test mode \u00b7 Taking payments"],
   [true, true, null, "Live \u00b7 Taking payments"],
-  [true, false, "Webhook not registered yet", "Not taking payments: Completing the payment connection. We retry within five minutes."],
-  [false, false, "requirements.pending_verification", "Not taking payments: Stripe is reviewing your account. Check your Stripe dashboard."],
-  [true, false, "requirements.past_due", "Not taking payments: Complete the account requirements in your Stripe dashboard."],
+  [true, false, "Webhook not registered yet", "Live \u00b7 Not taking payments: Completing the payment connection. We retry within five minutes."],
+  [false, false, "requirements.pending_verification", "Test mode \u00b7 Not taking payments: Stripe is reviewing your account. Check your Stripe dashboard."],
+  [true, false, "requirements.past_due", "Live \u00b7 Not taking payments: Complete the account requirements in your Stripe dashboard."],
 ] as const)("shows one colored payment status for live=%s enabled=%s reason=%s", async (livemode, chargesEnabled, detailsReason, label) => {
   await page.setContent(renderToStaticMarkup(<PaymentsForm account={{ propertyId: 1, livemode, chargesEnabled, detailsReason, stripeAccountId: "acct_1", updatedAt: "" }} />));
   const status = page.getByRole("status").first();
@@ -92,4 +92,10 @@ it("shows email once when it is the name, keeps distinct names and marks you", a
   }
   expect(await page.getByText("desk@example.com (you)", { exact: true }).count()).toBe(1);
   expect(await page.getByText("Sam", { exact: true }).count()).toBe(1);
+});
+
+
+it("keeps the payment status unchanged when no key is saved", async () => {
+  await page.setContent(renderToStaticMarkup(<PaymentsForm account={null} />));
+  expect(await page.getByRole("status").innerText()).toBe("Not taking payments: Connect your Stripe account.");
 });

@@ -37,7 +37,7 @@ export const expectedReservationErrors: Record<string, string> = {
   stale_quote: "Your permit has changed. Refresh this page to see the latest end time before paying.",
 };
 
-async function requireCheckoutCharges(): Promise<void> {
+export async function requireCheckoutCharges(): Promise<void> {
   if (!(await getStripeAccount())?.chargesEnabled) {
     throw new AppError("payments_not_configured", expectedReservationErrors.payments_not_configured);
   }

@@ -26,7 +26,7 @@ beforeEach(async()=>{
  vi.stubEnv("NEXT_PUBLIC_SITE_URL","https://parking.example");
  vi.stubEnv("MAIL_SECRET_KEY","pay-link-test-secret-with-at-least-32-characters");
  mail.property=1;mail.send.mockClear();mail.transport.mockClear();mail.transport.mockReturnValue({sendMail:mail.send});
- await database.ownerPool.query("DELETE FROM mail_account; DELETE FROM audit_events; UPDATE properties SET name='Hotel One',slug='hotel-one' WHERE id=1");
+ await database.ownerPool.query("DELETE FROM stripe_accounts; INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,charges_enabled) VALUES(1,'test-ciphertext',false,true); DELETE FROM mail_account; DELETE FROM audit_events; UPDATE properties SET name='Hotel One',slug='hotel-one' WHERE id=1");
 });
 async function connect(id:number){await withProperty(id,()=>saveMailAccount({login:`account-${id}`,address:`desk${id}@example.test`,senderName:`Hotel ${id}`,smtpKey:`smtp-key-${id}`},actor));}
 test("action sends one email through its property's account and records one audit without a permit",async()=>{
@@ -50,4 +50,37 @@ test("another property's staff cannot select this property's account or booking 
  await connect(1);mail.property=101;
  expect(await sendPayLink({plate:"AB123",email:"guest@example.test",propertyId:1,property:"hotel-one"})).toMatchObject({ok:false});
  expect(mail.send).not.toHaveBeenCalled();
+});
+
+const guest = {plate:"AB123",email:"guest@example.test"};
+test.each(["missing", "paused"])("refuses a pay link when payments are %s", async state => {
+ await connect(1);mail.send.mockClear();
+ if(state === "missing") await database.ownerPool.query("DELETE FROM stripe_accounts");
+ else await database.ownerPool.query("UPDATE stripe_accounts SET charges_enabled=false");
+ await database.ownerPool.query("DELETE FROM audit_events");
+ expect(await sendPayLink(guest)).toEqual({ok:false,error:"This lot is not taking payments yet. Finish Stripe setup in Settings first."});
+ expect(mail.send).not.toHaveBeenCalled();
+ expect((await database.ownerPool.query("SELECT * FROM audit_events")).rows).toEqual([]);
+});
+async function seedLinks(count:number, age="0 minutes", property=1) {
+ await database.ownerPool.query("INSERT INTO audit_events(property_id,actor,action,created_at) SELECT $1,$2,'pay_link_sent',clock_timestamp()-$3::interval FROM generate_series(1,$4::int)",[property,actor,age,count]);
+}
+test("limits each property to 30 pay links in a rolling hour",async()=>{
+ await connect(1);mail.send.mockClear();await database.ownerPool.query("DELETE FROM audit_events");
+ await seedLinks(30,"61 minutes");await seedLinks(30,"0 minutes",101);await seedLinks(29);
+ expect(await sendPayLink(guest)).toEqual({ok:true,data:undefined});
+ expect(await sendPayLink(guest)).toEqual({ok:false,error:"This property sent 30 pay links in the last hour. Try again later."});
+ expect(mail.send).toHaveBeenCalledTimes(1);
+});
+test("two concurrent sends cannot both take the 30th allowance",async()=>{
+ await connect(1);mail.send.mockClear();await database.ownerPool.query("DELETE FROM audit_events");await seedLinks(29);
+ await database.ownerPool.query(`CREATE OR REPLACE FUNCTION slow_pay_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.2); RETURN NEW; END $$;
+ CREATE TRIGGER slow_pay_link BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION slow_pay_link()`);
+ try {
+ const results=await Promise.all([sendPayLink(guest),sendPayLink(guest)]);
+ expect(results.filter(result=>result.ok)).toHaveLength(1);
+ expect(results.filter(result=>!result.ok)).toEqual([{ok:false,error:"This property sent 30 pay links in the last hour. Try again later."}]);
+ expect(mail.send).toHaveBeenCalledTimes(1);
+ expect((await database.ownerPool.query("SELECT count(*)::int AS count FROM audit_events WHERE property_id=1 AND action='pay_link_sent'")).rows).toEqual([{count:30}]);
+ } finally { await database.ownerPool.query("DROP TRIGGER slow_pay_link ON audit_events; DROP FUNCTION slow_pay_link()"); }
 });

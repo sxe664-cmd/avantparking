@@ -347,3 +347,5 @@ Initial online bookings require explicit acceptance of the current TERMS_VERSION
 Migration 0035 adds nullable terms_version and terms_accepted_at to orders. New initial Stripe orders require both; old rows and offline staff orders remain valid. Reservation records the server timestamp in the same insert. Extensions require no acceptance and show no terms controls.
 
 Staff pay links contain only plate and email query parameters on the normal property booking page. Each value is validated with the shared form rules; invalid values are ignored. Sending uses the authenticated staff property and its Brevo account, creates no permit or hold, and records pay_link_sent with null permit_id. Drivers choose duration, accept terms and pay normally. Links need no expiry.
+
+Staff pay links require the shared checkout readiness check. Each property reserves at most 30 pay links per rolling hour from pay_link_sent audit events under the property row lock before email delivery. Failed or interrupted delivery consumes the allowance so retries cannot bypass the limit. Missing email configuration reserves nothing. Paused payment status retains the saved test or live mode.

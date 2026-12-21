@@ -32,7 +32,7 @@ export function PaymentsForm({ account }: { account: StripeAccountStatus | null 
     <div role="status">
       <Badge className={`max-w-full whitespace-normal text-sm ${saved?.chargesEnabled
         ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
-        {saved?.chargesEnabled ? `${saved.livemode ? "Live" : "Test mode"} \u00b7 Taking payments` : `Not taking payments: ${!saved
+        {saved?.chargesEnabled ? `${saved.livemode ? "Live" : "Test mode"} \u00b7 Taking payments` : `${saved ? `${saved.livemode ? "Live" : "Test mode"} \u00b7 ` : ""}Not taking payments: ${!saved
           ? "Connect your Stripe account."
           : saved.detailsReason === "Webhook not registered yet"
           ? "Completing the payment connection. We retry within five minutes."
