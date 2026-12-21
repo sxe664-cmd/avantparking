@@ -1,17 +1,18 @@
 import Image from "next/image";
 import Link from "next/link";
-import avantStayLogo from "@/components/guest/avantstay-logo.png";
+import { brandLogo } from "@/components/brand-logo";
 import { PrintSign } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
 import { Button } from "@/components/ui/button";
-import { requireStaff } from "@/lib/server/auth";
+import { withStaff } from "@/lib/server/auth";
+import { propertyBrand } from "@/lib/server/property-scope";
 import styles from "./signage.module.css";
 
 export const metadata = { title: "Parking signage | Avant Parking" };
 
 export default async function SignagePage() {
-  await requireStaff();
-  const qr = await getGuestQrCode();
+  const brand = await withStaff(() => propertyBrand());
+  const qr = await getGuestQrCode(brand.slug);
 
   return (
     <main className="mx-auto max-w-3xl space-y-5 print:max-w-none print:space-y-0">
@@ -25,7 +26,8 @@ export default async function SignagePage() {
 
       {qr ? (
         <article className={styles.sign} aria-labelledby="sign-title">
-          <Image src={avantStayLogo} alt="AvantStay" unoptimized loading="eager" className={styles.logo} />
+          <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={192} height={96} unoptimized loading="eager" className={styles.logo} style={{ height: 96, objectFit: "contain" }} />
+          <p className="mb-4 text-xl font-semibold">{brand.name}</p>
           <h2 id="sign-title" className={styles.title}>Pay for parking</h2>
           <Image
             src={qr.png}

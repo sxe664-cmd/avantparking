@@ -6,6 +6,7 @@ import { createPermitToken } from "../token";
 import type { NotificationKind, Permit, Settings } from "../types";
 import { AppError } from "./errors";
 import { sendAccountEmail } from "./mail-account";
+import { propertyBrand, propertyLogo } from "./property-scope";
 
 const titles: Record<NotificationKind, string> = {
   confirmation: "Parking confirmed", extension: "Parking extended", expiring: "Your parking expires soon", expired: "Your parking has expired",
@@ -19,7 +20,7 @@ const intros: Record<NotificationKind, string> = {
 const navy = "#02254a";
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 // Tables and inline styles because mail apps ignore most CSS.
-function layout(title: string, intro: string, [property, ...details]: string[], link: string): string {
+function layout(title: string, intro: string, [property, ...details]: string[], link: string, logoLabel: string): string {
   // Label above value, so a long date never wraps awkwardly on a phone.
   const rows = details.map((line) => {
     const [label, ...value] = line.split(": ");
@@ -28,7 +29,7 @@ function layout(title: string, intro: string, [property, ...details]: string[], 
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;font-family:Helvetica,Arial,sans-serif">
 <tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #e5e5e5;border-top:4px solid ${navy};border-radius:12px">
-<tr><td align="center" style="padding:32px 32px 8px"><img src="cid:logo" width="120" alt="AvantStay" style="display:block;border:0;color:${navy};font-size:20px"></td></tr>
+<tr><td align="center" style="padding:32px 32px 8px"><img src="cid:logo" width="120" alt="${escape(logoLabel)}" style="display:block;border:0;color:${navy};font-size:20px"></td></tr>
 <tr><td align="center" style="padding:16px 24px 0">
 <p style="margin:0;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#595959">${escape(property)}</p>
 <h1 style="margin:8px 0;font-size:22px;color:${navy}">${escape(title)}</h1>
@@ -44,13 +45,17 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   if (!site) throw new AppError("configuration_error", "NEXT_PUBLIC_SITE_URL is required.");
   const link = `${site.replace(/\/$/, "")}/p/${createPermitToken(permit.id)}`;
   const title = titles[kind];
-  const lines = [settings.propertyName, `Plate: ${permit.plate}`,
+  const brand = await propertyBrand();
+  const logo = brand.hasLogo ? await propertyLogo(brand.slug) : undefined;
+  const lines = [brand.name, `Plate: ${permit.plate}`,
     `Valid until: ${formatDateTime(permit.endsAt, settings.timezone)}`, `Amount: ${formatMoney(amountCents)}`];
   const messageId = `<${createHash("sha256").update(dedupeKey).digest("hex")}@avantparking>`;
   await sendAccountEmail({ to: permit.email, subject: title, messageId,
     text: [title, ...lines, `View your permit: ${link}`].join("\n"),
-    html: layout(title, intros[kind], lines, link),
-    attachments: [{ filename: "avantstay.png", path: join(process.cwd(), "components/guest/avantstay-logo.png"), cid: "logo" }],
+    html: layout(title, intros[kind], lines, link, logo ? brand.name : "AvantStay"),
+    attachments: [logo
+      ? { filename: `${brand.slug}.${logo.type === "image/jpeg" ? "jpg" : logo.type.split("/")[1]}`, path: `data:${logo.type};base64,${logo.bytes.toString("base64")}`, cid: "logo" }
+      : { filename: "avantstay.png", path: join(process.cwd(), "components/guest/avantstay-logo.png"), cid: "logo" }],
   });
 }
 

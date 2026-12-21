@@ -32,7 +32,9 @@
 
 ## Tables
 - `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
-  with optional separating hyphens), name text, timezone text, logo_path text nullable, created_at timestamptz.
+  with optional separating hyphens, 1 to 63 characters, never one of `RESERVED_SLUGS` in `lib/property-slug.ts`;
+  `0023_property_pages.sql` refuses the same list), name text, timezone text, logo bytea and logo_type text
+  (both null, or PNG, JPEG or WebP up to 256 KB; `npm run property:add -- … --logo <file>` sets it), created_at timestamptz.
   Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
   `properties.name` is the only property name (`0019_property_name.sql`); the settings form saves it there.
 - Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
@@ -45,7 +47,7 @@
   row level security, so every SQL function that changes data starts with `require_property_scope()`, which refuses a
   superuser or a role that bypasses row level security (`0021_function_property_guard.sql`). Run them through the app.
   Requests get the property only from trusted records, in `lib/server/auth.ts` (`withStaff`: the staff row) and
-  `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, the booking page's slug, the cron
+  `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, `withPropertySlug` for the address `/<slug>`, the cron
   property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
   `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
 - `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
@@ -189,8 +191,11 @@ SMTP overrides work only for loopback hosts. Otherwise delivery uses `smtp-relay
 Missing configuration must produce a clear error, never a fake success.
 
 ## Routes
-`/` guest registration (the permanent QR target is `NEXT_PUBLIC_SITE_URL + "/"`).
-`/p/[token]` permit status and extension. `/api/stripe/webhook`, `/api/cron`.
+`/<slug>` guest registration for one property; its sign's QR code encodes `NEXT_PUBLIC_SITE_URL + "/<slug>"`.
+`/<slug>/terms`, `/<slug>/privacy` and `/<slug>/refunds` name that property as the operator. `/<slug>/logo` serves its logo.
+`/`, `/terms`, `/privacy` and `/refunds` redirect to the only property when there is one, otherwise ask the guest to scan the sign.
+The registration action takes the slug bound by the page and resolves it again on the server.
+`/p/[token]` permit status and extension; the token finds the property, and its links go back to `/<slug>`. `/api/stripe/webhook`, `/api/cron`.
 `/staff/login`, `/staff/signup`, `/staff/confirm?token_hash=…`, and `/staff/set-password?token_hash=…` are public. The dashboard at `/staff`,
 `/staff/settings`, and `/staff/signage` (print) require staff access.
 Protected staff pages and actions call `requireStaff()`; the proxy refreshes the session and redirects.

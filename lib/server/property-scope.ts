@@ -6,31 +6,12 @@ import { verifyPermitToken } from "../token";
 
 // Each request finds its property from a record the server trusts, never from the browser.
 
-// shortcut: guest pages have no property address yet, so the booking page serves this property;
-// the property-pages branch replaces it with the /[slug] in the address.
-const GUEST_PROPERTY_SLUG = "sense28";
-
-async function propertyBySlug(slug: string): Promise<number> {
-  const [property] = await unscopedQuery<{ id: number }>("SELECT id FROM properties WHERE slug=$1", [slug]);
-  if (!property) throw new AppError("configuration_error", "The parking property for this page does not exist.");
-  return property.id;
-}
-
-/** The booking page, before a guest has a permit. */
-export async function withGuestProperty<T>(fn: () => Promise<T>): Promise<T> {
-  return withProperty(await propertyBySlug(GUEST_PROPERTY_SLUG), fn);
-}
-
-/**
- * A guest holding a permit link. A forged token never reaches the database: fn runs unscoped and
- * its own token check finds nothing. A valid token for a missing permit runs under the booking
- * page's property, where the lookup finds nothing, so the caller shows its usual not-found result.
- */
-export async function withPermitToken<T>(token: string, fn: () => Promise<T>): Promise<T> {
+/** Missing permits use an empty token so the caller's token check returns its normal not-found result. */
+export async function withPermitToken<T>(token: string, fn: (token: string) => Promise<T>): Promise<T> {
   const permitId = verifyPermitToken(token);
-  if (!permitId) return fn();
+  if (!permitId) return fn("");
   const [permit] = await unscopedQuery<{ propertyId: number }>("SELECT property_id FROM permits WHERE id=$1", [permitId]);
-  return permit ? withProperty(permit.propertyId, fn) : withGuestProperty(fn);
+  return permit ? withProperty(permit.propertyId, () => fn(token)) : fn("");
 }
 
 /**

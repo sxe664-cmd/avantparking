@@ -10,11 +10,13 @@ import { startServerClock } from "@/lib/countdown";
 import { DurationDial } from "./duration-dial";
 import { PaymentPolicyNotice } from "./legal-links";
 import type { CheckoutResult } from "./quote-confirmation";
-import { extendAction, registerAction } from "@/app/(guest)/actions";
+import { extendAction } from "@/app/(guest)/actions";
 
 const selectedButton = "aria-pressed:bg-[#02254a] aria-pressed:hover:bg-[#02254a]/90";
 
-export function ParkingForm({ settings, initialNow, extension }: { settings: Settings; initialNow: string; extension?: { token: string; endsAt: string } }) {
+type Register = (previous: CheckoutResult, form: FormData) => Promise<CheckoutResult>;
+// A booking form gets `register` already bound to its property by the page; an extension form gets the permit token.
+export function ParkingForm({ settings, initialNow, register, extension }: { settings: Settings; initialNow: string } & ({ register: Register; extension?: undefined } | { register?: undefined; extension: { token: string; endsAt: string } })) {
   const parkingTypeLabel = useId();
   const modes = (["hourly", "overnight"] as const).filter((value) =>
     value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled,
@@ -29,7 +31,7 @@ export function ParkingForm({ settings, initialNow, extension }: { settings: Set
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
   const [fields, setFields] = useState({ plate: "", make: "", email: "" });
-  const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : registerAction, { ok: true });
+  const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : register, { ok: true });
   useEffect(() => {
     const readNow = isExtension ? startServerClock(serverNow) : Date.now;
     const update = () => setClock({ serverNow, now: readNow() });

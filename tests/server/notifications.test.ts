@@ -213,7 +213,9 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
     expect(message.to).toMatchObject({ value: [{ address: permit.email }] });
     expect(message.html).toContain("&lt;script&gt;");
     expect(message.html).not.toContain("<script>");
-    expect(message.html).toContain("Hotel &amp; Spa");
+    const { rows: [property] } = await database.pool.query("SELECT name FROM properties");
+    expect(message.text).toContain(property.name);
+    expect(message.attachments[0].filename).toBe("avantstay.png");
     expect(message.html).toContain("View your permit");
     expect(message.attachments.map((file) => file.contentType)).toEqual(["image/png"]);
     expect(message.text).toContain("$12.34");
@@ -370,4 +372,25 @@ test("incident mail_account_unreadable follows corrupt saved key", async () => {
   await expect(sendTestEmail("distinctive-guest@example.test")).rejects.toThrow();
   await flushIncidents();
   incidentMessage("mail_account_unreadable");
+});
+
+
+test("property logo bytes arrive as the inline email attachment", async () => {
+  await saveMailAccount(smtpAccount, staffId);
+  const { rows: [original] } = await database.pool.query("SELECT name, logo, logo_type FROM properties");
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  try {
+    await database.pool.query("UPDATE properties SET name=$1,logo=$2,logo_type='image/jpeg'", ["Hotel & Spa", bytes]);
+    await email.sendPermitEmail("confirmation", {
+      id: staffId, plate: "ABC", email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
+    } as Permit, { timezone: "UTC" } as Settings, 0, "confirmation:property-logo");
+    const [message] = smtp.messages;
+    expect(message.html).toContain('alt="Hotel &amp; Spa"');
+    expect(message.text).toContain("Hotel & Spa");
+    expect(message.attachments).toHaveLength(1);
+    expect(message.attachments[0]).toMatchObject({ contentType: "image/jpeg", contentId: "<logo>", content: bytes });
+    expect(message.attachments[0].filename).toMatch(/\.jpg$/);
+  } finally {
+    await database.pool.query("UPDATE properties SET name=$1,logo=$2,logo_type=$3", [original.name, original.logo, original.logo_type]);
+  }
 });

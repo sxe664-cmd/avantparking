@@ -1,10 +1,11 @@
+import { GuestPropertyProvider } from "@/components/guest/legal-links";
 import { PermitCountdown } from "@/components/guest/permit-countdown";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getPermitByToken } from "@/lib/server/checkout";
 import { getSettings } from "@/lib/server/settings";
-import { withPermitToken } from "@/lib/server/property-scope";
+import { withPermitToken, propertyBrand } from "@/lib/server/property-scope";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import { settingsSchema } from "@/lib/validation";
 import { GuestShell, Unavailable } from "@/components/guest/shell";
@@ -22,21 +23,21 @@ export const metadata: Metadata = { title: "Your parking permit", robots: { inde
 export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[] }> }) {
   const { token } = await params;
   const search = await searchParams;
-  const loaded = await withPermitToken(token, async () => {
+  const loaded = await withPermitToken(token, async (token) => {
     const first = await getPermitByToken(token);
     if (!first) return null;
     const returned = await settleReturn(first, search.session_id);
     const permit = returned === "skipped" ? first : await getPermitByToken(token);
-    return permit && { permit, settlementFailed: returned === "failed", settings: await getSettings().catch(() => null) };
+    return permit && { brand: await propertyBrand(), permit, settlementFailed: returned === "failed", settings: await getSettings().catch(() => null) };
   });
   if (!loaded) notFound();
-  const { permit, settlementFailed, settings } = loaded;
-  if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell><Unavailable /></GuestShell>;
+  const { permit, settlementFailed, settings, brand } = loaded;
+  if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell brand={brand}><Unavailable /></GuestShell>;
   const now = new Date();
   const { state, pendingOrder, refundNotice, paid, vehicleDetails, version } = guestPermitStatus(permit, now.getTime(), settings.reminderMinutes);
   const active = state === "active" || state === "expiring";
   const labels = { active: "Active", expiring: "Expiring soon", expired: "Expired", pending: "Payment pending", released: "Payment not completed", cancelled: "Cancelled", refund_due: refundNotice === "failed" ? "Refund failed" : refundNotice === "pending" ? "Refund in progress" : "Refund needs attention", refunded: "Refunded" };
-  return <GuestShell>
+  return <GuestPropertyProvider property={brand.slug}><GuestShell brand={brand}>
     <div className="mb-6 flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">Your parking permit</h1><Badge variant="outline" className={`px-3 py-1 ${active ? state === "expiring" ? "border-amber-200 bg-amber-50 text-warning" : "border-green-200 bg-green-50 text-success" : ""}`}>{labels[state]}</Badge></div>
     <section className="rounded-xl border bg-white p-6 sm:p-7">
       <p className="text-xs font-medium uppercase tracking-widest text-muted-foreground">Permit {permit.code}</p><p className="mt-4 break-all text-4xl font-semibold tracking-tight">{permit.plate}</p>
@@ -54,8 +55,8 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
       {settlementFailed && <p role="status" className="mt-4 text-sm text-muted-foreground">We couldn’t confirm the returned payment yet. Refresh to check again; please avoid paying twice.</p>}
       <RefreshStatus key={token} token={token} version={version} sessionId={typeof search.session_id === "string" ? search.session_id : undefined} fast={pendingOrder || state === "pending"} showControls={state === "pending" || pendingOrder || settlementFailed} />
       {pendingOrder && <HoldControls token={token} extension={permit.status === "active"} />}
-      {!active && state !== "pending" && <Button asChild variant="outline" className="mt-5 min-h-12 w-full"><Link href="/">Register again</Link></Button>}
+      {!active && state !== "pending" && <Button asChild variant="outline" className="mt-5 min-h-12 w-full"><Link href={`/${brand.slug}`}>Register again</Link></Button>}
     </section>
     {active && !pendingOrder && <section className="mt-6 rounded-xl border bg-white p-5 sm:p-7"><h2 className="text-lg font-semibold">Extend your parking</h2><p className="mb-6 mt-2 text-sm leading-6 text-muted-foreground">Extra time starts at your current expiry. Today’s rates apply.</p><ParkingForm settings={settings} initialNow={now.toISOString()} extension={{ token, endsAt: permit.endsAt }} /></section>}
-  </GuestShell>;
+  </GuestShell></GuestPropertyProvider>;
 }

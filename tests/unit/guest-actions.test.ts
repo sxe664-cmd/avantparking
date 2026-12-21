@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: vi.fn() }));
-vi.mock("@/lib/server/property-scope", () => ({ withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/server/property-scope", () => ({ withPropertySlug: (_slug: string, fn: () => Promise<unknown>) => fn(), withPermitToken: (token: string, fn: (token: string) => Promise<unknown>) => fn(token), propertyBrand: async () => ({ slug: "sense28", name: "Sense28", hasLogo: false }) }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("@/lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),
@@ -41,11 +41,11 @@ describe("guest quote confirmation actions", () => {
   afterEach(() => vi.useRealTimers());
 
   it("returns the changed overnight quote without opening payment, then accepts confirmation", async () => {
-    const result = await registerAction({ ok: true }, form("2027-03-14T15:00:00Z"));
+    const result = await registerAction("sense28", { ok: true }, form("2027-03-14T15:00:00Z"));
     expect(result).toMatchObject({ ok: false, updatedQuote: { endsAt: "2027-03-15T15:00:00.000Z", amountCents: 2500 } });
     expect(startCheckout).not.toHaveBeenCalled();
     expect(redirect).not.toHaveBeenCalled();
-    await registerAction(result, form(result.updatedQuote!.endsAt));
+    await registerAction("sense28", result, form(result.updatedQuote!.endsAt));
     expect(redirect).toHaveBeenCalledWith("https://checkout.example/test");
   });
 
@@ -58,7 +58,7 @@ describe("guest quote confirmation actions", () => {
   });
 
   it("requires confirmation when the price changes even if expiry is unchanged", async () => {
-    const result = await registerAction({ ok: true }, form("2027-03-15T15:00:00Z", "2000"));
+    const result = await registerAction("sense28", { ok: true }, form("2027-03-15T15:00:00Z", "2000"));
     expect(result).toMatchObject({ ok: false, updatedQuote: { amountCents: 2500 } });
     expect(startCheckout).not.toHaveBeenCalled();
   });

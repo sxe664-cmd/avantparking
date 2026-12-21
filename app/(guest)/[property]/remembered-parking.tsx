@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { getPermitByToken } from "@/lib/server/checkout";
-import { withPermitToken } from "@/lib/server/property-scope";
+import { withPermitToken, propertyBrand } from "@/lib/server/property-scope";
 import { getSettings } from "@/lib/server/settings";
 import type { GuestPermit } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
@@ -10,15 +10,15 @@ import { permitState } from "@/components/guest/permit-state";
 import { guestPermitCookie, readPermitTokens } from "@/components/guest/remembered-permits";
 
 // Each remembered permit shows in its own property's timezone and reminder window.
-export async function RememberedParking() {
+export async function RememberedParking({ property }: { property: string }) {
   let tokens: string[];
   try { tokens = readPermitTokens((await cookies()).get(guestPermitCookie)?.value); } catch { return null; }
   const permits = await Promise.all(tokens.map(async token => {
     let found: { permit: GuestPermit; timezone: string; reminderMinutes: number } | null;
     try {
-      found = await withPermitToken(token, async () => {
+      found = await withPermitToken(token, async (token) => {
         const permit = await getPermitByToken(token);
-        return permit && { permit, ...await getSettings() };
+        return permit && (await propertyBrand()).slug === property ? { permit, ...await getSettings() } : null;
       });
     } catch { return null; }
     if (!found) return null;

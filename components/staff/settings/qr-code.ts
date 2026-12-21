@@ -1,15 +1,17 @@
 import "server-only";
 import QRCode from "qrcode";
+import { propertyBrand } from "@/lib/server/property-scope";
 import { guestPortalUrl } from "./portal-url";
 
 export const qrConfigurationWarning =
-  "Set NEXT_PUBLIC_SITE_URL to the public address of the guest portal to generate a QR code.";
+  "The guest parking address is not set up yet. Please contact your parking administrator.";
 
 const pngByUrl = new Map<string, Promise<string>>();
 
-export async function getGuestQrCode() {
-  const url = guestPortalUrl(process.env.NEXT_PUBLIC_SITE_URL);
-  if (!url) return null;
+export async function getGuestQrCode(slug?: string) {
+  const portal = guestPortalUrl(process.env.NEXT_PUBLIC_SITE_URL);
+  if (!portal) return null;
+  const url = `${portal}${slug ?? (await propertyBrand()).slug}`;
 
   let png = pngByUrl.get(url);
   if (!png) {

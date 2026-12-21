@@ -55,8 +55,8 @@ test('assigns existing parking data to property 1 and preserves legacy booking a
         }
 
         await applyMigrations(client);
-        expect((await client.query('SELECT id,slug,name,timezone,logo_path FROM properties')).rows).toEqual([
-          { id: 1, slug: 'sense28', name: 'Sense28', timezone: 'America/Chicago', logo_path: null },
+        expect((await client.query('SELECT id,slug,name,timezone,logo,logo_type FROM properties')).rows).toEqual([
+          { id: 1, slug: 'sense28', name: 'Sense28', timezone: 'America/Chicago', logo: null, logo_type: null },
         ]);
         for (const table of tables) {
           expect(await snapshot(table, true), table).toEqual(before.get(table));

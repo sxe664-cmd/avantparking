@@ -69,7 +69,7 @@ async function capture(page: Page, name: string, overlay = false) {
   }
 }
 async function login(page: Page, email='staff@avantstay.com', password='test-password') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill(password); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'outsider@example.test' ? /reason=unauthorized/ : `${urls.app}/staff`); }
-async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
+async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/sense28'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 // The local stack rewrites this file in place, so a read can land mid-write; read again until it parses.
 async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> {
@@ -108,7 +108,7 @@ test('staff email settings keep credentials private and send a test email', asyn
 
 // Separate from the purchase journey: next dev compiling a new route can reload an open page.
 test('policy pages load with their titles', async ({ request }) => {
-  for (const [path, title] of [['/terms', 'Parking Terms'], ['/privacy', 'Privacy Policy'], ['/refunds', 'Refund Policy']]) {
+  for (const [path, title] of [['/sense28/terms', 'Parking Terms'], ['/sense28/privacy', 'Privacy Policy'], ['/sense28/refunds', 'Refund Policy']]) {
     const response = await request.get(path);
     await expect(response).toBeOK();
     expect(await response.text()).toContain(`<title>${title}</title>`);
@@ -117,7 +117,7 @@ test('policy pages load with their titles', async ({ request }) => {
 
 test('purchase hourly, confirmation link, extension, overnight and responsive guest evidence',async({page})=>{
   await page.setViewportSize(sizes[0]);
-  await page.goto('/');
+  await page.goto('/sense28');
   await capture(page,'guest-hourly');
   await page.setViewportSize(sizes[0]);
   const plate = page.getByRole('textbox', { name: 'License plate', exact: true });
@@ -132,9 +132,9 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
   const policyNotice = page.getByText('By continuing, you agree to the Terms, Privacy Policy and Refund Policy.', { exact: true });
   const policies = [
-    { href: '/terms', label: 'Terms', title: 'Parking Terms' },
-    { href: '/privacy', label: 'Privacy Policy', title: 'Privacy Policy' },
-    { href: '/refunds', label: 'Refund Policy', title: 'Refund Policy' },
+    { href: '/sense28/terms', label: 'Terms', title: 'Parking Terms' },
+    { href: '/sense28/privacy', label: 'Privacy Policy', title: 'Privacy Policy' },
+    { href: '/sense28/refunds', label: 'Refund Policy', title: 'Refund Policy' },
   ];
   await expect(policyNotice).toBeVisible();
   // The policies are linked from the payment notice only, not again under "Need a hand?".
@@ -238,7 +238,7 @@ test('cancel and decline never activate; capacity full; tampered token 404',asyn
   await page.getByRole('button',{name:'Release my space'}).click(); await expect(page.getByText('Payment not completed',{exact:true})).toBeVisible();
   expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('void');
   const original=(await pool.query('select capacity from settings')).rows[0].capacity;
-  try { await pool.query('update settings set capacity=1'); await page.goto('/'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
+  try { await pool.query('update settings set capacity=1'); await page.goto('/sense28'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
   const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
 });
 
@@ -337,12 +337,12 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
 test('settings new rates preserve existing orders; QR download decodes and bytes remain stable; signage print',async({page})=>{
   await login(page); await page.goto('/staff/settings'); await capture(page,'settings');
   const downloadEvent=page.waitForEvent('download'); await page.getByRole('link',{name:'Download PNG'}).click(); const download=await downloadEvent; await download.saveAs('artifacts/guest-parking-qr.png');
-  const before=await readFile('artifacts/guest-parking-qr.png'); const png=PNG.sync.read(before); expect(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data).toBe(`${urls.app}/`);
+  const before=await readFile('artifacts/guest-parking-qr.png'); const png=PNG.sync.read(before); expect(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data).toBe(`${urls.app}/sense28`);
   const snapshot=(await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows;
   await page.getByLabel('Hourly rate (USD)').fill('9.00'); await page.getByRole('button',{name:'Save settings',exact:true}).click(); await expect(page.getByRole('status').filter({ hasText:'Settings saved.' })).toBeVisible();
   expect((await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows).toEqual(snapshot);
   await page.reload(); const href=await page.getByRole('link',{name:'Download PNG'}).getAttribute('href'); expect(Buffer.from(href!.split(',')[1],'base64')).toEqual(before);
-  await page.goto('/'); await expect(page.locator('form')).toContainText('$9.00');
+  await page.goto('/sense28'); await expect(page.locator('form')).toContainText('$9.00');
   await page.goto('/staff/signage'); await expect(page.getByText('Enter your vehicle details and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
 });
 
@@ -360,7 +360,7 @@ test('remembered parking survives reload, stays private to the browser, and expi
   await purchase(page, 'E2ERET');
   await pay(page);
   const permitUrl = page.url();
-  await page.goto('/');
+  await page.goto('/sense28');
   const remembered = page.getByRole('link', { name: /View your parking.*E2ERET/ });
   await expect(remembered).toBeVisible();
   await page.reload();
@@ -368,7 +368,7 @@ test('remembered parking survives reload, stays private to the browser, and expi
   const fresh = await browser.newContext();
   try {
     const other = await fresh.newPage();
-    await other.goto(urls.app);
+    await other.goto(`${urls.app}/sense28`);
     await expect(other.getByRole('navigation', { name: 'Your parking' })).toHaveCount(0);
   } finally { await fresh.close(); }
   await remembered.click();
@@ -379,10 +379,10 @@ test('remembered parking survives reload, stays private to the browser, and expi
   await expect(page.getByText(/Extension not paid/)).toBeVisible();
   // starts_at moves too: the database requires ends_at > starts_at.
   await pool.query("update permits set starts_at=now()-interval '1 hour',ends_at=now()-interval '1 second' where plate='E2ERET'");
-  await page.goto('/');
+  await page.goto('/sense28');
   await expect(page.getByRole('link', { name: /Finish your payment.*E2ERET/ })).toBeVisible();
   await pool.query("update orders set hold_expires_at=now()-interval '1 second' where status='pending' and permit_id=(select id from permits where plate='E2ERET')");
-  await page.goto('/');
+  await page.goto('/sense28');
   await expect(remembered).toHaveCount(0);
   await pool.query("update permits set ends_at=now()+interval '1 hour',status='cancelled' where plate='E2ERET'");
   await page.reload();
@@ -406,7 +406,7 @@ test('permit countdown advances and expiry updates the status by itself', async 
     return Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s);
   };
   const before = await secondsLeft();
-  await page.getByRole('link', { name: 'AvantStay' }).click();
+  await page.getByRole('link', { name: /Sense28/ }).click();
   await expect(page.getByRole('textbox', { name: 'License plate', exact: true })).toBeVisible();
   await page.waitForTimeout(6_000);
   await page.goBack();
@@ -421,7 +421,7 @@ test('permit countdown advances and expiry updates the status by itself', async 
 
 test('text typed before the booking page finishes loading is kept', async ({ context, page }) => {
   await context.route(/\/_next\/static\/.*\.js/, async route => { await new Promise(done => setTimeout(done, 3000)); await route.continue(); });
-  await page.goto('/', { waitUntil: 'commit' });
+  await page.goto('/sense28', { waitUntil: 'commit' });
   const plate = page.getByLabel('License plate');
   await plate.fill('EARLY1');
   await waitForHydration(page);
@@ -432,7 +432,7 @@ test('text typed before the booking page finishes loading is kept', async ({ con
 test('a second booking for a car that already has parking says why', async ({ page }) => {
   await purchase(page, 'E2ETWICE');
   await pay(page);
-  await page.goto('/');
+  await page.goto('/sense28');
   await waitForHydration(page);
   await page.getByLabel('License plate').fill('E2ETWICE');
   await page.getByLabel('Vehicle make').fill('Toyota');
@@ -625,4 +625,27 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await expect(page).toHaveURL(`${urls.app}/staff`);
   await expect(page.getByRole('region', { name: 'Parking metrics' })).toContainText('0 of 12');
   await expect(page.getByText('FIRSTLOT', { exact: true })).toHaveCount(0);
+});
+
+
+test('a second property address shows its own brand and rates and books its own lot', async ({ page }) => {
+  await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(2,'signup-property','Signup Property','America/New_York') ON CONFLICT(id) DO NOTHING");
+  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes)
+    VALUES(2,2,12,1234,1950,ARRAY[1,2,4],ARRAY[1,2,3],'11:00','America/New_York',30)
+    ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
+  await page.goto('/signup-property');
+  await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Continue to payment/ })).toContainText('$12.34');
+  await page.getByLabel('License plate').fill('SECONDLT');
+  await page.getByLabel('Vehicle make').fill('Toyota');
+  await page.getByLabel('Email address').fill('secondlot@example.test');
+  await page.getByRole('button', { name: /Continue to payment/ }).click();
+  await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/'));
+  await pay(page);
+  expect((await pool.query("SELECT property_id FROM permits WHERE plate='SECONDLT'")).rows).toEqual([{ property_id: 2 }]);
+  await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
+  await page.goto('/sense28');
+  await expect(page.getByRole('navigation', { name: 'Your parking' })).toHaveCount(0);
+  await page.goto('/signup-property');
+  await expect(page.getByRole('navigation', { name: 'Your parking' })).toContainText('SECONDLT');
 });
