@@ -16,7 +16,7 @@ vi.mock("@/lib/server/incidents", () => ({ reportIncident: vi.fn() }));
 vi.mock("@/lib/server/property-scope", () => ({ propertyBrand: async () => ({ name: "Palm House", slug: "palm", hasLogo: true }) }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ hourlyEnabled: true, overnightEnabled: true, hourlyRateCents: 300, nightlyRateCents: 2000 }) }));
 vi.mock("@/components/staff/settings/qr-code", () => ({ getGuestQrCode: async () => ({ url: "https://parking.test/palm", png: "data:image/png;base64,AA" }), qrConfigurationWarning: "Missing address" }));
-import { saveSetupPayments, saveSetupEmail, finishSetup, setupPaymentsReady } from "@/app/staff/setup/actions";
+import { saveSetupPayments, saveSetupEmail, finishSetup, setupPaymentsReady, setupHasPermits } from "@/app/staff/setup/actions";
 import SetupScreen from "@/app/staff/setup/[step]/page";
 beforeEach(() => { vi.clearAllMocks(); mocks.jar.clear(); mocks.set.mockImplementation((key: string, value: string) => mocks.jar.set(key, value)); });
 it("checks Stripe and sends a ready account to guest emails", async () => {
@@ -63,4 +63,19 @@ it.each(["payments", "email", "sign"])("renders %s with property identity and pr
   } else {
     expect(html).toContain("6 of 6"); expect(html).toContain("Print sign"); expect(html).toContain("Go to dashboard"); expect(html).toContain("parking.test/palm"); expect(html).toContain("$3.00 per hour"); expect(html).toContain("Scan the QR code");
   }
+});
+
+it("offers one primary action on the sign screen and an outline print button", async () => {
+  const html = renderToStaticMarkup(await SetupScreen({ params: Promise.resolve({ step: "sign" }) }));
+  const print = html.match(/<button[^>]*data-variant="outline"[^>]*>(?:(?!<\/button>)[\s\S])*?Print sign<\/button>/);
+  expect(print).not.toBeNull();
+  expect(html).toMatch(/<button[^>]*data-variant="default"[^>]*>Go to dashboard<\/button>/);
+  expect(html.match(/data-variant="default"/g)).toHaveLength(1);
+});
+
+it("reads whether any permit exists for the staff property", async () => {
+  vi.mocked(query).mockResolvedValueOnce([{ hasPermits: false }]);
+  expect(await setupHasPermits()).toBe(false);
+  vi.mocked(query).mockResolvedValueOnce([{ hasPermits: true }]);
+  expect(await setupHasPermits()).toBe(true);
 });

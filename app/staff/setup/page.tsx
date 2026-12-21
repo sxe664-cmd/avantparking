@@ -1,13 +1,9 @@
 import { setupDestination } from "./state";
-﻿import { SetupProgress } from "./progress";
 import { cookies } from "next/headers";
 import { setupStep } from "./steps";
-import Image from "next/image";
 import { redirect } from "next/navigation";
-import { brandLogo } from "@/components/brand-logo";
-import { SignOutButton } from "@/components/staff/auth-forms";
 import { findStaff, hasParkingSettings, listSetupProperties, requireVerifiedStaffUser, setupProperty } from "@/lib/server/auth";
-import styles from "../staff.module.css";
+import { SetupFrame } from "./frame";
 import { LotForm, PropertyForm } from "./forms";
 
 export default async function SetupPage({ searchParams }: { searchParams?: Promise<{ step?: string }> } = {}) {
@@ -28,27 +24,15 @@ export default async function SetupPage({ searchParams }: { searchParams?: Promi
   const current = setupStep(property && !back ? "lot" : "property");
   const properties = await Promise.all(catalog.map(async property => ({ ...property, ready: await hasParkingSettings(property.id) })));
   return (
-    <main className={`${styles.staff} grid min-h-dvh place-items-center px-4 py-10`}>
-      <section className="w-full max-w-lg rounded-xl border bg-card p-6 sm:p-8">
-        <div className="mb-5 flex items-center justify-between">
-          <Image src={brandLogo(property || undefined).src} alt={brandLogo(property || undefined).alt} width={80} height={44} unoptimized className="h-11 w-20 object-contain" />
-          <SignOutButton compact />
-        </div>
-        <SetupProgress step={current.id} />
-        {property && !back ? (
-          <>
-            <h1 className="text-2xl font-semibold tracking-tight">{current.title}</h1>
-            <p className="mt-2 mb-6 text-sm text-muted-foreground">{property.name} · {property.timezone}</p>
-            <LotForm draft={draft} draftKey={`${user.id}-${property.id}`} />
-          </>
-        ) : (
-          <>
-            <h1 className="text-2xl font-semibold tracking-tight">{current.title}</h1>
-            <p className="mt-2 mb-6 text-sm text-muted-foreground">Join the property where you work to manage its parking.</p>
-            <PropertyForm properties={properties} />
-          </>
-        )}
-      </section>
-    </main>
+    <SetupFrame
+      step={current.id}
+      brand={property && !back ? property : undefined}
+      signedIn
+      description={current.id === "property" ? "Join the property where you work to manage its parking." : undefined}
+    >
+      {property && !back
+        ? <LotForm draft={draft} draftKey={`${user.id}-${property.id}`} />
+        : <PropertyForm properties={properties} />}
+    </SetupFrame>
   );
 }

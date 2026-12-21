@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import Link from "next/link";
+import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,4 +30,11 @@ export function SetupServiceForm({ step, draftKey }: { step: "payments" | "email
     <Button asChild variant="outline"><Link href={setupStep(step === "payments" ? "email" : "sign").href}>Skip for now</Link></Button>
     <Button asChild variant="outline"><Link href={step === "payments" ? "/staff/setup?step=lot" : previousSetupStep(step).href}>Back</Link></Button>
   </form>;
+}
+
+export function PrintSetupSign() {
+  return <Button type="button" variant="outline" onClick={() => window.print()}>
+    <Printer aria-hidden="true" />
+    Print sign
+  </Button>;
 }
