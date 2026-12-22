@@ -184,7 +184,7 @@ Exhausted guest notification retries alert as `notification_gave_up`.
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
-CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup). `MAIL_SECRET_KEY` must have at least 32 characters. The shared SMTP account requires `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
+CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup), STAFF_EMAIL_ALLOW (optional exact addresses allowed besides the domain, test sites only; setup copies it to `signup_policy.allowed_emails`). `MAIL_SECRET_KEY` must have at least 32 characters. The shared SMTP account requires `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
 `STRIPE_SECRET_KEY` accepts `sk_test_`, `rk_test_`, `sk_live_` and `rk_live_` keys. For a restricted key, grant
 **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds**
 (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID

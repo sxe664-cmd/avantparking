@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { Client, type ClientBase } from 'pg';
 import { z } from 'zod';
 import { databaseConnectionOptions } from '../lib/database-tls';
-import { staffEmailDomain } from '../lib/server/staff-email-domain';
+import { staffEmailAllow, staffEmailDomain } from '../lib/server/staff-email-domain';
 
 export async function applyMigrations(client: ClientBase, directory = join(process.cwd(), 'supabase/migrations')) {
   for (const file of (await readdir(directory)).filter(name => name.endsWith('.sql')).sort()) {
@@ -93,12 +93,13 @@ export class StaffSetupError extends Error {}
 
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
   let domain: string | null;
-  try { domain = staffEmailDomain(env.STAFF_EMAIL_DOMAIN); } catch (error) {
+  let allowed: string[];
+  try { domain = staffEmailDomain(env.STAFF_EMAIL_DOMAIN); allowed = staffEmailAllow(env.STAFF_EMAIL_ALLOW); } catch (error) {
     throw new StaffSetupError((error as Error).message);
   }
   await applyMigrations(client);
   await seedStripeAccount(client, env);
-  await client.query('UPDATE public.signup_policy SET email_domain = $1', [domain]);
+  await client.query('UPDATE public.signup_policy SET email_domain = $1, allowed_emails = $2', [domain, allowed]);
   if (env.STAFF_EMAIL) {
     if (domain && !env.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) {
       throw new StaffSetupError('STAFF_EMAIL must use @' + domain + '.');

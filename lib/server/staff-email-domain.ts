@@ -8,3 +8,12 @@ export function staffEmailDomain(value: string | undefined): string | null {
   }
   return domain;
 }
+
+/** Exact addresses allowed in addition to the domain, such as one tester's own inbox on a test site. Blank means none. */
+export function staffEmailAllow(value: string | undefined): string[] {
+  const emails = (value ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+  for (const email of emails) {
+    if (!/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email)) throw new Error('STAFF_EMAIL_ALLOW must be email addresses separated by commas.');
+  }
+  return emails;
+}
