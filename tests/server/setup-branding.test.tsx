@@ -43,7 +43,7 @@ test("setup shows progress, lot defaults and Back", async () => {
   auth.findStaff.mockResolvedValue({ userId: "user", propertyId: hotel.id });
   auth.setupProperty.mockResolvedValue(hotel);
   const markup = renderToStaticMarkup(await SetupPage());
-  expect(markup).toContain("3 of 6");
+  expect(markup).toContain("3 of 5");
   expect(markup).toContain('value="Public lot"');
   expect(markup).toContain(">Back</button>");
 });
@@ -51,7 +51,7 @@ test("Back opens the previous property screen without changing membership", asyn
   auth.findStaff.mockResolvedValue({ userId: "user", propertyId: hotel.id });
   auth.setupProperty.mockResolvedValue(hotel);
   const markup = renderToStaticMarkup(await SetupPage({ searchParams: Promise.resolve({ step: "property" }) }));
-  expect(markup).toContain("2 of 6");
+  expect(markup).toContain("2 of 5");
   expect(markup).toContain("Which property?");
 });
 test("the picker identifies properties already set up", async () => {
@@ -67,14 +67,14 @@ test("signing back in resumes property selection before membership", async () =>
   auth.listSetupProperties.mockResolvedValue([hotel]);
   const html = renderToStaticMarkup(await SetupPage());
   expect(html).toContain("Which property?");
-  expect(html).toContain("2 of 6");
+  expect(html).toContain("2 of 5");
 });
 test("signing back in resumes the unfinished lot after membership", async () => {
   auth.findStaff.mockResolvedValue({ userId: "user", propertyId: hotel.id });
   auth.setupProperty.mockResolvedValue(hotel);
   const html = renderToStaticMarkup(await SetupPage());
   expect(html).toContain("Your lot");
-  expect(html).toContain("3 of 6");
+  expect(html).toContain("3 of 5");
 });
 
 test("the property picker lists properties needing setup first, alphabetically in both groups", async () => {

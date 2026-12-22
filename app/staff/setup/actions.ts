@@ -8,7 +8,6 @@ import { previousSetupStep, setupStep } from "./steps";
 import { withStaff } from "@/lib/server/auth";
 import { getStripeAccount } from "@/lib/server/stripe-account";
 import { savePaymentAccount } from "../(app)/settings/payment-actions";
-import { saveEmailAccount } from "../(app)/settings/mail-actions";
 import { redirect } from "next/navigation";
 import { query, withProperty } from "@/lib/db";
 import { findStaff, hasParkingSettings, requireVerifiedStaffUser, setupProperty } from "@/lib/server/auth";
@@ -97,13 +96,6 @@ export async function saveSetupPayments(_previous: string, form: FormData): Prom
   if (!result.ok) return result.error.startsWith("Stripe did not accept")
     ? "Stripe did not accept that key. Copy it again from Stripe." : result.error;
   if (!result.data?.chargesEnabled) return "Stripe needs a few more details on this account. Finish them in Stripe.";
-  redirect(setupStep("email").href);
-}
-
-export async function saveSetupEmail(_previous: string, form: FormData): Promise<string> {
-  const result = await saveEmailAccount(form);
-  if (!result.ok) return result.error;
-  if (result.testError) return result.testError;
   redirect(setupStep("sign").href);
 }
 

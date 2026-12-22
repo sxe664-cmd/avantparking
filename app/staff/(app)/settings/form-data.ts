@@ -46,6 +46,7 @@ export function parseSettingsForm(form: FormData) {
   const fieldErrors = parsed.success ? {} : z.flattenError(parsed.error).fieldErrors;
   if (input.lotDirections.length > 500) Object.assign(fieldErrors, { lotDirections: ["Keep directions to 500 characters or fewer."] });
   const messages: Record<string, string> = {
+    replyTo: "Enter a valid email address for guest replies.",
     propertyName: "Enter a property name of 160 characters or fewer.",
     capacity: "Enter the capacity as a non-negative whole number.",
     hourlyRateCents: "Enter a dollar amount with up to two decimal places.",

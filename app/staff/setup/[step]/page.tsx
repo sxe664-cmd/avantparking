@@ -14,13 +14,14 @@ import { SetupFrame } from "../frame";
 
 export default async function SetupScreen({ params }: { params: Promise<{ step: string }> }) {
   const { step } = await params;
-  if (step !== "payments" && step !== "email" && step !== "sign") notFound();
+  if (step === "email") redirect("/staff/setup/sign");
+  if (step !== "payments" && step !== "sign") notFound();
   const { brand, staff, settings } = await withStaff(async staff => ({ staff, brand: await propertyBrand(), settings: await getSettings() }));
   const destination = await setupDestination(staff.propertyId);
   if (destination === "/staff" || destination === "/staff/setup") redirect(destination);
   const qr = step === "sign" ? await getGuestQrCode(brand.slug) : null;
   const description = step === "payments" ? "Guests pay into this property's own Stripe account."
-    : step === "email" ? "Guests get their permit and reminders by email from this property's own address." : undefined;
+    : undefined;
   return <SetupFrame step={step} brand={brand} signedIn description={description}>
       {step !== "sign" ? <SetupServiceForm key={step} step={step} draftKey={`${staff.userId}-${staff.propertyId}`} /> : <>
         {qr ? <><ParkingSign brand={brand} qr={qr} settings={settings} /><div className="grid print:hidden"><PrintSetupSign /></div></> : <p role="status">{qrConfigurationWarning}</p>}

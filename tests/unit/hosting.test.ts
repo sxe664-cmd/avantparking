@@ -4,6 +4,9 @@ import { deploymentProblems, hostingProblems, optionalRuntimeVars, overrides, ru
 
 const valid = {
   STRIPE_SECRET_KEY: 'sk_test_example',
+  SMTP_LOGIN: 'shared-login',
+  SMTP_KEY: 'shared-key',
+  MAIL_FROM: 'parking@example.test',
   DATABASE_URL: 'postgresql://postgres.original:privatePassword@aws-0.pooler.supabase.com/postgres',
   DATABASE_URL_DIRECT: 'postgres://postgres:privatePassword@db.original.supabase.co/postgres',
   NEXT_PUBLIC_SUPABASE_URL: 'https://original.supabase.co',

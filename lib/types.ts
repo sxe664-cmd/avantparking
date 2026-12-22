@@ -22,13 +22,6 @@ export interface Settings {
   notifyExpired: boolean;
 }
 
-export interface MailAccount {
-  login: string;
-  address: string;
-  senderName: string;
-  hasPassword: boolean;
-}
-
 export interface RegistrationInput {
   plate: string;
   make: string;

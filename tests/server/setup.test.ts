@@ -12,6 +12,9 @@ const required = {
   NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example.com',
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_example',
   STRIPE_SECRET_KEY: 'rk_test_example',
+  SMTP_LOGIN: 'shared-login',
+  SMTP_KEY: 'shared-key',
+  MAIL_FROM: 'parking@example.test',
   STAFF_EMAIL: 'staff@avantstay.com',
   SUPABASE_SECRET_KEY: 'sb_secret_setup_only',
 };
@@ -240,6 +243,9 @@ describe('npm run setup', () => {
     const deployed = Object.fromEntries(fake.uploads);
     expect(deployed).toEqual({
       DATABASE_URL: required.DATABASE_URL,
+      SMTP_LOGIN: required.SMTP_LOGIN,
+      SMTP_KEY: required.SMTP_KEY,
+      MAIL_FROM: required.MAIL_FROM,
       NEXT_PUBLIC_SUPABASE_URL: required.NEXT_PUBLIC_SUPABASE_URL,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: required.NEXT_PUBLIC_SUPABASE_ANON_KEY,
       NEXT_PUBLIC_SITE_URL: site,

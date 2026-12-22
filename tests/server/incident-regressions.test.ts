@@ -13,7 +13,6 @@ vi.mock("../../lib/db", () => {
 });
 import { reportIncident, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { query } from "../../lib/db";
-import { getMailAccount } from "../../lib/server/mail-account";
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
 let post = vi.fn<typeof fetch>();
 beforeEach(() => {
@@ -123,11 +122,6 @@ test("fourth review: a spoofed AppError name or a custom class cannot smuggle a 
   await flushIncidents();
   const all = JSON.stringify([log.mock.calls, post.mock.calls]);
   expect(all).not.toMatch(/private_plate|secretplate|appCode/);
-});
-test("a database failure reading the mail account is reported before it becomes a configuration error", async () => {
-  state.down = true;
-  await expect(getMailAccount()).rejects.toMatchObject({ code: "configuration_error" });
-  expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"mail_account_unreadable"'));
 });
 test("exhausted notification causes fingerprint separately", async () => {
   for (const responseCode of [450, 535]) {

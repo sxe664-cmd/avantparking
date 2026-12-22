@@ -5,8 +5,7 @@ import { fakeMail } from "../e2e/local-stack";
 
 export const smtpAccount = {
   login: fakeMail.login,
-  address: "parking@example.com",
-  senderName: "Hotel Parking",
+  address: fakeMail.address,
   smtpKey: fakeMail.key,
 };
 
@@ -14,13 +13,12 @@ export async function startFakeSmtp() {
   const messages: ParsedMail[] = [];
   const authAttempts: string[] = [];
   const state = { deliveryError: "", rejectSender: false };
-  const accounts = new Map<string, string>([[smtpAccount.login, smtpAccount.smtpKey]]);
   const server = new SMTPServer({
     disabledCommands: ["STARTTLS"],
     allowInsecureAuth: true,
     onAuth(auth, _session, callback) {
       authAttempts.push(auth.username ?? "");
-      if (accounts.get(auth.username ?? "") === auth.password) {
+      if (auth.username === smtpAccount.login && auth.password === smtpAccount.smtpKey) {
         callback(null, { user: auth.username });
       } else {
         callback(new Error("Synthetic SMTP authentication rejection"));
@@ -49,9 +47,12 @@ export async function startFakeSmtp() {
   if (!address || typeof address === "string") throw new Error("Fake SMTP server has no TCP port.");
   vi.stubEnv("SMTP_HOST", "127.0.0.1");
   vi.stubEnv("SMTP_PORT", String(address.port));
+  vi.stubEnv("SMTP_LOGIN", smtpAccount.login);
+  vi.stubEnv("SMTP_KEY", smtpAccount.smtpKey);
+  vi.stubEnv("MAIL_FROM", smtpAccount.address);
   vi.stubEnv("MAIL_SECRET_KEY", "synthetic mail encryption key for tests");
   return {
-    state, messages, authAttempts, accounts,
+    state, messages, authAttempts,
     stop: () => new Promise<void>((resolve) => server.close(resolve)),
   };
 }

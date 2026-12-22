@@ -12,6 +12,7 @@ function fixture() {
   env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_example';
   env.STRIPE_SECRET_KEY = 'sk_test_example';
   env.MAIL_SECRET_KEY = 'a'.repeat(32);
+  env.MAIL_FROM = 'parking@example.test';
   env.DATABASE_CA_CERT = '';
   env.SLACK_ALERT_WEBHOOK_URL = '';
   env.SETUP_ONLY_SECRET = 'never-deploy-this';

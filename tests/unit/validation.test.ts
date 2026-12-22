@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  cancelSchema, extensionSchema, mailAccountSchema, normalizePlate, refundSchema, registrationSchema,
+  cancelSchema, extensionSchema, normalizePlate, refundSchema, registrationSchema,
   settingsSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema,
 } from "../../lib/validation";
 
-// Brevo SMTP keys are long. The exact text does not matter here.
-const longKey = "k".repeat(100);
 const registrationFields = {
   plate: " ab-123 ", email: "guest@example.com", mode: "hourly", quantity: 120,
 };
@@ -28,9 +26,6 @@ const schemaCases = [
   ["cancel", cancelSchema, { reason: "Guest request" }],
   ["refund", refundSchema, { amountCents: 100, reason: "Duplicate" }],
   ["settings", settingsSchema, settings],
-  ["mail account", mailAccountSchema, {
-    login: "smtp-login", address: "parking@example.com", senderName: "Parking", smtpKey: longKey,
-  }],
 ] as const;
 
 describe("plain-English validation feedback", () => {
@@ -69,22 +64,6 @@ describe("plain-English validation feedback", () => {
     if (!result.success) {
       expect(result.error.flatten().fieldErrors.plate).toEqual(["Enter a license plate"]);
     }
-  });
-});
-
-describe("mail account validation", () => {
-  const account = { login: "smtp-login", address: "parking@example.com", senderName: "Parking" };
-  it("accepts a long Brevo SMTP key and treats a blank password as omitted", () => {
-    expect(mailAccountSchema.parse({ ...account, smtpKey: longKey }).smtpKey)
-      .toBe(longKey);
-    expect(mailAccountSchema.parse({ ...account, smtpKey: " " }).smtpKey).toBeUndefined();
-    expect(mailAccountSchema.parse(account).smtpKey).toBeUndefined();
-  });
-  it.each([
-    { address: "not an email" }, { senderName: "Parking\nBcc: another@example.com" }, { senderName: "\rParking" },
-    { senderName: "x".repeat(81) }, { smtpKey: "x".repeat(1025) }, { smtpKey: "invalid key" }, { login: "invalid login" },
-  ])("rejects invalid mail account fields %j", (change) => {
-    expect(mailAccountSchema.safeParse({ ...account, ...change }).success).toBe(false);
   });
 });
 

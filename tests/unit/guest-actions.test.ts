@@ -19,8 +19,8 @@ import { getPermitByToken, startCheckout, startExtension } from "../../lib/serve
 import { extendAction, registerAction } from "../../app/(guest)/actions";
 import type { GuestPermit, Settings } from "../../lib/types";
 
-const settings: Settings & {lotDirections:string} = {
-  lotDirections:"",
+const settings: Settings & {lotDirections:string; replyTo: string | null} = {
+  lotDirections:"", replyTo: null,
   id: 1, propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
