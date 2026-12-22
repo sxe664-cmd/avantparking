@@ -22,17 +22,21 @@ test("a chargeable lot offers guest registration",async()=>{
   expect(html).not.toContain("This lot is not taking payments yet.");
 });
 
-test("guest page shows the fixed five-minute window", async () => {
+test("guest page no longer shows a pay window above the form", async () => {
   state.account={chargesEnabled:true};
   const page=renderToStaticMarkup(await RegistrationPage({params:Promise.resolve({property:"hotel"})}));
-  expect(page).toContain("Pay within 5 minutes of parking.");
+  expect(page).not.toContain("Pay within");
 });
 
-test("printed sign shows the fixed five-minute window", async () => {
+test("printed sign shows the code, rates and steps, without the web address or a pay window", async () => {
   const {ParkingSign}=await import("@/components/staff/parking-sign");
   const {getSettings}=await import("@/lib/server/settings");
   const sign=renderToStaticMarkup(<ParkingSign brand={{slug:"hotel",name:"Hotel",hasLogo:false}} qr={{png:"data:image/png;base64,AA",url:"https://parking.example/hotel"}} settings={await getSettings()} />);
-  expect(sign).toContain("Pay within 5 minutes of parking.");
+  const text=sign.replace(/<[^>]+>/g," ");
+  expect(text).not.toContain("parking.example");
+  expect(text).not.toContain("Pay within");
+  expect(text).toContain("Scan the code");
+  expect(text).toContain("Pay for parking");
 });
 
  test.each([

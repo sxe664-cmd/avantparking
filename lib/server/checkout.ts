@@ -1,5 +1,6 @@
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 import "server-only";
+import { CHECKOUT_HOLD_MINUTES } from "../parking";
 import { reportIncident } from "@/lib/server/incidents";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, currentPropertyId, query } from "../db";
@@ -78,7 +79,6 @@ function checkoutQuote(settings: Settings, mode: ParkingMode, quantity: number, 
   return priced;
 }
 
-const CHECKOUT_HOLD_MINUTES = 5;
 
 function deadlines() {
   const expiresAt = Math.ceil(Date.now() / 1000) + 31 * 60;

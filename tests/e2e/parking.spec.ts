@@ -156,6 +156,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await moveAroundDial(217);
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await expect(page.getByRole('button', { name: /Continue to payment.*\$3\.75/ })).toBeVisible();
+  await expect(page.getByText('Your space is held for 5 minutes while you pay.')).toBeVisible();
   await page.mouse.up();
   const parkingType = page.getByRole('radiogroup', { name: 'Parking type' });
   const overnight = parkingType.getByRole('radio', { name: 'Overnight' });
@@ -335,7 +336,10 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
   expect((await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows).toEqual(snapshot);
   await page.reload(); const href=await page.getByRole('link',{name:'Download PNG'}).getAttribute('href'); expect(Buffer.from(href!.split(',')[1],'base64')).toEqual(before);
   await page.goto('/sense28'); await expect(page.locator('form')).toContainText('$9.00');
-  await page.goto('/staff/signage'); await expect(page.getByText('Enter your vehicle details and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
+  await page.goto('/staff/signage'); await expect(page.getByText('Enter your plate and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
+  // The sign must print on exactly one Letter page.
+  const pdf = (await page.pdf({ preferCSSPageSize: true, printBackground: true })).toString('latin1');
+  expect(pdf.match(/\/Type\s*\/Page(?!s)/g)).toHaveLength(1);
 });
 
 test('cron expiring and expired emails sent exactly once across two runs',async({request})=>{

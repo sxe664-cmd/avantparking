@@ -4,6 +4,8 @@ import { useActionState, useState } from "react";
 import Image from "next/image";
 import { brandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
+import { ArrowLeft } from "lucide-react";
+import { SetupActions } from "./setup-actions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { SetupProperty } from "@/lib/server/auth";
@@ -34,9 +36,9 @@ export function PropertyForm({ properties }: { properties: (SetupProperty & { re
         {!matching.length && <p className="py-3 text-sm text-muted-foreground">No properties found.</p>}
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <Button type="submit" disabled={pending}>
-        {pending ? "Joining…" : "Continue"}
-      </Button>
+      <SetupActions>
+        <Button type="submit" disabled={pending}>{pending ? "Joining…" : "Continue"}</Button>
+      </SetupActions>
     </form>
   );
 }
@@ -62,18 +64,21 @@ export function LotForm({ draftKey = "lot", draft = {} }: { draftKey?: string; d
         <Input id="capacity" name="capacity" type="number" min={1} step={1} required value={capacity} onChange={event => setCapacity(event.target.value)} />
         <p className="text-xs text-muted-foreground">Number of parking spaces available for permits.</p>
       </div>
-      <div className="grid gap-2">
-        <Label htmlFor="hourly-rate">Hourly rate ($)</Label>
-        <Input id="hourly-rate" name="hourlyRateCents" inputMode="decimal" placeholder="3.00" required value={hourly} onChange={event => setHourly(event.target.value)} />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="nightly-rate">Nightly rate ($)</Label>
-        <Input id="nightly-rate" name="nightlyRateCents" inputMode="decimal" placeholder="20.00" required value={nightly} onChange={event => setNightly(event.target.value)} />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-2">
+          <Label htmlFor="hourly-rate">Hourly rate ($)</Label>
+          <Input id="hourly-rate" name="hourlyRateCents" inputMode="decimal" placeholder="3.00" required value={hourly} onChange={event => setHourly(event.target.value)} />
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="nightly-rate">Nightly rate ($)</Label>
+          <Input id="nightly-rate" name="nightlyRateCents" inputMode="decimal" placeholder="20.00" required value={nightly} onChange={event => setNightly(event.target.value)} />
+        </div>
       </div>
       <p className="text-sm text-muted-foreground">You can adjust parking durations, checkout time and email reminders in Settings.</p>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Continue"}</Button>
-      <Button type="submit" variant="outline" formAction={saveLotDraft} formNoValidate disabled={pending}>Back</Button>
+      <SetupActions back={<Button type="submit" variant="ghost" className="sm:-ml-3" formAction={saveLotDraft} formNoValidate disabled={pending}><ArrowLeft aria-hidden="true" />Back</Button>}>
+        <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Continue"}</Button>
+      </SetupActions>
     </form>
   );
 }
