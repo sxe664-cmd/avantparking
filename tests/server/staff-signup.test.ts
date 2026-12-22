@@ -77,8 +77,9 @@ describe("staff signup", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => new URL(url).pathname.endsWith("/logout")
       ? new Response(null, { status: 204 })
       : Response.json({ access_token: "token", refresh_token: "refresh", expires_in: 3600, user: { ...user, email } })));
-    const response = await confirm(new Request("https://parking.test/staff/confirm?token_hash=verified"));
-    expect(response.headers.get("location")).toBe("https://parking.test" + path);
+    // Lightsail hands the app its internal host name; the browser must still land on the public site.
+    const response = await confirm(new Request("https://ip-172-26-24-25.us-east-2.compute.internal:3000/staff/confirm?token_hash=verified"));
+    expect(response.headers.get("location")).toBe(path);
     expect(writes.some(name => name.startsWith("sb-"))).toBe(saved);
   });
 });
