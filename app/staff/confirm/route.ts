@@ -1,10 +1,11 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { createPendingAuthClient } from "@/lib/supabase/server";
 import { isVerifiedWorkUser } from "@/lib/server/auth";
 import { recoveryToken } from "@/lib/validation";
 
 export async function GET(request: Request) {
-  const redirectTo = (path: string) => NextResponse.redirect(new URL(path, request.url));
+  // Relative, because behind Lightsail request.url carries the container's internal host name.
+  const redirectTo = (path: string) => new NextResponse(null, { status: 307, headers: { location: path } });
   const parsed = recoveryToken.safeParse(new URL(request.url).searchParams.get("token_hash"));
   if (!parsed.success) return redirectTo("/staff/signup/check-email?error=confirmation");
   const { client, saveSession } = await createPendingAuthClient();

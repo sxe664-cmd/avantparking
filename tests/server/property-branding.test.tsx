@@ -45,10 +45,10 @@ it("shows the property name and logo in the staff header and printed sign", asyn
     expect(markup).toContain('alt="Hotel &amp; Spa"');
   }
   expect(qr).toHaveBeenCalledWith("hotel");
-  // Guests whose phone cannot scan type the address printed under the code.
-  expect(renderToStaticMarkup(await SignagePage())).toContain(">parking.example/hotel</p>");
-  // The printed sign states only the rates the property offers.
   const sign = renderToStaticMarkup(await SignagePage());
+  // The QR code carries the address, so the sign does not print it.
+  expect(sign).not.toContain(">parking.example/hotel</p>");
+  // The printed sign states only the rates the property offers.
   expect(sign).toContain("$4.50 per hour");
   expect(sign).not.toContain("per night");
 });

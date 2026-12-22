@@ -13,12 +13,11 @@ import { registerAction } from "@/app/(guest)/actions";
 import * as database from "@/lib/db";
 import { getPermitByToken, runCheckoutJob, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { AppError } from "@/lib/server/errors";
-import { saveMailAccount } from "@/lib/server/mail-account";
 import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
 import { getSettings, updateSettings } from "@/lib/server/settings";
 import { cancelPermit, refundOrder } from "@/lib/server/staff";
 import { seedOtherProperties, startDatabase } from "../db/harness";
-import { smtpAccount, startFakeSmtp } from "./fake-smtp";
+import { startFakeSmtp } from "./fake-smtp";
 
 const webhookSecret = "whsec_synthetic_checkout";
 const cronSecret = "synthetic-cron";
@@ -158,7 +157,6 @@ beforeAll(async () => {
   vi.stubEnv("STRIPE_API_BASE", base);
   smtp = await startFakeSmtp();
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
-  await saveMailAccount(smtpAccount, staffId);
   await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId);
 }, 120_000);
 

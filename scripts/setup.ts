@@ -11,6 +11,7 @@ import { staffEmailDomain } from '../lib/server/staff-email-domain';
 import { localAddress, createdService, deployedEnv, findService, lightsailTarget, deploymentProblems, hostingProblems, origin, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
 import { deploy } from './deploy';
 import { backupProblem } from './supabase-backups';
+import { configureAuth } from './supabase-auth';
 
 const events = [
   'checkout.session.completed', 'checkout.session.expired', 'refund.created',
@@ -202,12 +203,18 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     step = 'provision database and cron';
     await deps.provision(env);
     step = 'deploy Lightsail app';
-    await deps.deploy(cwd);
+    await deps.deploy(cwd).catch((error: Error) => { throw new SetupError(error.message); });
     step = 'remove replaced Stripe webhooks';
     for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
-    deps.log(`Enable Supabase Auth sign-ups, configure the signup hook and confirmation email, and set the Auth Site URL to ${site}.`);
-    deps.log('In staff Settings, configure capacity, rates and timezone. Save Brevo credentials and send a test email.');
+    if (env.SUPABASE_ACCESS_TOKEN) {
+      step = 'configure Supabase Auth';
+      await configureAuth(env, site, deps.fetch).catch((error: Error) => { throw new SetupError(error.message); });
+      deps.log('Configured Supabase Auth: staff sign-up, the @' + domain + ' hook and confirmation emails through Brevo.');
+    } else {
+      deps.log(`Set SUPABASE_ACCESS_TOKEN and rerun setup to configure Supabase Auth, or set it by hand: sign-ups on, the signup hook, Brevo SMTP, the confirmation email and Site URL ${site}.`);
+    }
+    deps.log('Each property is set up by its front desk at /staff/signup.');
     deps.log('Make a test purchase, then print the sign from Staff > Signage.');
   } catch (error) {
     const detail = (error instanceof SetupError || error instanceof StaffSetupError) ? `\n${error.message}` : '';

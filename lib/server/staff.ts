@@ -39,7 +39,9 @@ export async function getDashboard(): Promise<Dashboard> {
 export async function listPermits(filters: PermitListFilters = {}): Promise<PermitListItem[]> {
   const escape = (value: string) => value.replace(/[\\%_]/g, "\\$&");
   const q = filters.q?.trim() ?? "";
-  return db<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits p WHERE
+  return db<PermitListItem>(`SELECT ${PERMIT_COLUMNS}, (SELECT coalesce(sum(greatest(o.amount_cents - (SELECT coalesce(sum(r.amount_cents),0)
+      FROM refunds r WHERE r.order_id=o.id AND r.status<>'failed'),0)),0)::int FROM orders o WHERE o.permit_id=p.id AND o.status IN ('paid','refund_due')) AS refundable_cents
+    FROM permits p WHERE
     ($1='' OR ($2<>'%%' AND plate ILIKE $2 ESCAPE '\\') OR email ILIKE $3 ESCAPE '\\' OR code ILIKE $3 ESCAPE '\\')
     AND ($4='all' OR ($4='now' AND status='active' AND ends_at>now()-interval '24 hours'
       AND (ends_at>now() OR NOT EXISTS (SELECT 1 FROM permits current WHERE current.plate=p.plate AND current.status='active' AND current.ends_at>now()))) OR ($4='expired' AND status='active' AND ends_at<=now()) OR ($4='active' AND status='active' AND ends_at>now()) OR ($4 NOT IN ('expired','active','now') AND status=$4))

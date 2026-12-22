@@ -198,6 +198,19 @@ test("disabled account saves Stripe's reason and ignores submitted readiness", a
   expect(await savePaymentAccount(form)).toMatchObject({ok:true,data:{chargesEnabled:false,detailsReason:"requirements.past_due"}});
 });
 
+test.each([
+  ["sk_test_not_activated", true],
+  ["sk_live_not_activated", false],
+])("an account Stripe has not activated yet takes payments with %s: %s", async (key, takesPayments) => {
+  // A new Stripe account reports charges_enabled false with no disabled reason until it is activated for live payments.
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async url => Response.json(
+    String(url).endsWith("/v1/account") ? { id: "acct_new", charges_enabled: false, requirements: { disabled_reason: null } }
+      : { id: "we_new", secret: "whsec_new" })));
+  vi.stubEnv("STRIPE_API_BASE", ""); // Live keys refuse a test API base.
+  const form = new FormData(); form.set("secretKey", key);
+  expect(await savePaymentAccount(form)).toMatchObject({ ok: true, data: { chargesEnabled: takesPayments } });
+});
+
 test("saving property two leaves property one's entire account row unchanged", async () => {
   await withProperty(1, () => saveStripeAccount({secretKey:"sk_test_property_one"},staffId));
   const before = (await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows;

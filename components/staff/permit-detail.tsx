@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDateTime, formatMoney } from "@/lib/format";
-import type { ActionResult, PermitDetail } from "@/lib/types";
+import type { ActionResult, PermitAction, PermitDetail } from "@/lib/types";
 import { cancelSchema, refundSchema, staffExtendSchema, vehicleUpdateSchema } from "@/lib/validation";
 import { AmountField, usdToCents, VehicleFields } from "./permit-fields";
 import { StaffStatus } from "./staff-status";
@@ -20,17 +20,19 @@ type Operation = "vehicle" | "extend" | "cancel" | { refund: string };
 
 const localMinute = "yyyy-MM-dd'T'HH:mm";
 
-export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
+export function PermitDetailSheet({ permit, status, timezone, closeHref, initialAction }: {
   permit: PermitDetail;
   status: string;
   timezone: string;
   closeHref: string;
+  /** Set when staff picked an action from the row menu: the panel opens at that step. */
+  initialAction?: PermitAction;
 }) {
   const router = useRouter();
   const headingId = useId();
   const returnFocus = useRef<HTMLElement | null>(null);
   const formHeading = useRef<HTMLLegendElement>(null);
-  const [operation, setOperation] = useState<Operation | null>(null);
+  const ordersHeading = useRef<HTMLHeadingElement>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const date = (value: string) => formatDateTime(value, timezone);
@@ -38,6 +40,16 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
     .filter((refund) => refund.orderId === id && refund.status !== "failed")
     .reduce((total, refund) => total + refund.amountCents, 0);
   const canExtend = permit.status === "active";
+  const canCancel = permit.status === "active" || permit.status === "pending";
+  const refundableOrders = permit.orders.filter((order) =>
+    (order.status === "paid" || order.status === "refund_due") && refundable(order.id, order.amountCents) > 0);
+  // One payment goes straight to its refund form; several need staff to pick which one.
+  const pickRefund = initialAction === "refund" && refundableOrders.length > 1;
+  const startAt: Operation | null = initialAction === "extend" && canExtend ? "extend"
+    : initialAction === "cancel" && canCancel ? "cancel"
+    : initialAction === "refund" && refundableOrders.length === 1 ? { refund: refundableOrders[0].id }
+    : null;
+  const [operation, setOperation] = useState<Operation | null>(startAt);
   const refundOrder = operation && typeof operation === "object"
     ? permit.orders.find((order) => order.id === operation.refund)
     : undefined;
@@ -48,6 +60,14 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
   useEffect(() => {
     if (operation) formHeading.current?.focus();
   }, [operation]);
+
+  useEffect(() => {
+    if (!initialAction) return;
+    // Drop the action from the address so a refresh reopens the panel, not the form.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("action");
+    window.history.replaceState(window.history.state, "", url);
+  }, [initialAction]);
 
   function choose(next: Operation | null) {
     setError("");
@@ -122,8 +142,13 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
   return (
     <Sheet open onOpenChange={(open) => { if (!open && !pending) router.replace(closeHref, { scroll: false }); }}>
       <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-xl"
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(event) => {
           if (document.activeElement instanceof HTMLElement) returnFocus.current = document.activeElement;
+          const start = operation ? formHeading.current : pickRefund ? ordersHeading.current : null;
+          if (start) {
+            event.preventDefault();
+            start.focus();
+          }
         }}
         onCloseAutoFocus={(event) => {
           const link = returnFocus.current?.isConnected && returnFocus.current !== document.body
@@ -150,7 +175,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => choose("vehicle")}>Correct vehicle</Button>
               {canExtend && <Button type="button" variant="outline" size="sm" onClick={() => choose("extend")}>Extend permit</Button>}
-              {(permit.status === "active" || permit.status === "pending") &&
+              {canCancel &&
                 <Button type="button" variant="outline" size="sm" className="text-destructive" onClick={() => choose("cancel")}>Cancel permit</Button>}
             </div>
           )}
@@ -186,7 +211,8 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
             </form>
           )}
           <section className="grid gap-2.5 border-t pt-4">
-            <h2 className="text-sm font-semibold">Orders</h2>
+            <h2 ref={ordersHeading} tabIndex={-1} className="text-sm font-semibold outline-none">Orders</h2>
+            {pickRefund && !operation && <p role="status" className="text-sm text-muted-foreground">Choose the payment to refund.</p>}
             {!permit.orders.length && <p className="text-sm text-muted-foreground">No orders.</p>}
             {permit.orders.map((order) => (
               <div key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
@@ -200,7 +226,7 @@ export function PermitDetailSheet({ permit, status, timezone, closeHref }: {
                 </div>
                 <div className="flex items-center gap-2">
                   <StaffStatus status={order.status} />
-                  {!operation && (order.status === "paid" || order.status === "refund_due") && refundable(order.id, order.amountCents) > 0 && (
+                  {!operation && refundableOrders.includes(order) && (
                     <Button type="button" variant="outline" size="sm" onClick={() => choose({ refund: order.id })}>Refund</Button>
                   )}
                 </div>

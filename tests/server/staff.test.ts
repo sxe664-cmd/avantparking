@@ -138,6 +138,17 @@ test('rejects a paid extension ending in the past without changing the permit, o
   expect(after.orders).toHaveLength(2);
   expect(after.notifications.some(n=>n.kind==='extension')).toBe(true);
 });
+test('the permit list carries what is left to refund, ignoring failed refunds and unpaid orders', async () => {
+  const paid = await create('LISTPAID',1000); const unpaid = await create('LISTVOID',500);
+  await database.pool.query("UPDATE orders SET status='void' WHERE permit_id=$1",[unpaid.id]);
+  const order = (await getPermitDetail(paid.id))!.orders[0];
+  await refundOrder(order.id,300,'Partial',staff);
+  await refundOrder(order.id,400,'Failed',staff);
+  await database.pool.query("UPDATE refunds SET status='failed' WHERE reason='Failed'");
+  const rows = await listPermits({ status: 'all' });
+  expect(rows.find(p=>p.id===paid.id)!.refundableCents).toBe(700);
+  expect(rows.find(p=>p.id===unpaid.id)!.refundableCents).toBe(0);
+});
 test('revenue subtracts only succeeded refunds of paid orders, including refunds on older purchases', async () => {
   const a = await create(); const b = await create('SECOND',2000); const c = await create('THIRD',700);
   const detail = await getPermitDetail(a.id);

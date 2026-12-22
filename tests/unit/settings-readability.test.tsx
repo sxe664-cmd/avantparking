@@ -25,7 +25,7 @@ const settings: LotSettings = {
   id: 1, propertyName: "Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
   hourlyRateCents: 300, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
   hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-  notifyExpiring: true, notifyExpired: true, lotDirections: "North entrance",
+  notifyExpiring: true, notifyExpired: true, lotDirections: "North entrance", replyTo: "desk@example.test",
 };
 const zones = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "UTC"];
 const form = () => renderToStaticMarkup(<SettingsForm settings={settings} timezones={zones} qrSection={<section>QR code</section>} />);
@@ -39,6 +39,12 @@ it("saves every field in the grouped settings form through its single save", asy
   await page.getByLabel("Property name", { exact: true }).fill("Updated Hotel");
   expect(await page.getByLabel("Pay within (minutes)").count()).toBe(0);
   await page.getByLabel("Directions to the lot").fill("South entrance");
+  const replyTo = page.getByLabel("Front desk email for guest replies", { exact: true });
+  expect(await replyTo.inputValue()).toBe("desk@example.test");
+  expect(await replyTo.getAttribute("type")).toBe("email");
+  expect(await replyTo.getAttribute("required")).toBeNull();
+  expect(await page.getByText("Guests who reply to a parking email reach this address. Leave empty to skip.", { exact: true }).count()).toBe(1);
+  await replyTo.fill("updated-desk@example.test");
   await page.getByLabel("Hourly rate (USD)").fill("9.00");
   const entries = await save.evaluate(button => Array.from(new FormData((button as HTMLButtonElement).form!).entries()));
   const data = new FormData();
@@ -48,7 +54,7 @@ it("saves every field in the grouped settings form through its single save", asy
     propertyName: "Updated Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
     hourlyRateCents: 900, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
     hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-    notifyExpiring: true, notifyExpired: true, lotDirections: "South entrance",
+    notifyExpiring: true, notifyExpired: true, lotDirections: "South entrance", replyTo: "updated-desk@example.test",
   }, "staff-1");
 });
 

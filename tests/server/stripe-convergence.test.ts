@@ -16,8 +16,8 @@ let endpointDisabled = false;
 let replayDeleted = false;
 let creates = 0;
 let webhookFails = false;
-vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ...await importOriginal(), getMailAccount: vi.fn().mockResolvedValue(null), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
-import { getMailAccount, sendAccountEmail } from "../../lib/server/mail-account";
+vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ...await importOriginal(), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
+import { sendAccountEmail } from "../../lib/server/mail-account";
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 beforeAll(async () => {
  db = await startDatabase();
@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterAll(async () => { await db.stop(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 beforeEach(async () => {
  await db.ownerPool.query("DELETE FROM notifications; DELETE FROM refunds; DELETE FROM orders; DELETE FROM permits; DELETE FROM stripe_accounts");
- webhookFails=false; vi.mocked(getMailAccount).mockResolvedValue(null); vi.mocked(sendAccountEmail).mockClear();
+ webhookFails=false; vi.stubEnv("SMTP_KEY", undefined); vi.mocked(sendAccountEmail).mockClear();
  calls=[]; enabled=true; accountId="acct_convergence"; endpointDisabled=false; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
@@ -97,7 +97,7 @@ test("webhook failure pauses payments until the minute job repairs the connectio
 
 test("changed keys notify every property staff member and email failure cannot block saving",async()=>{
  await db.ownerPool.query("INSERT INTO staff(user_id,email,name,property_id) VALUES ('00000000-0000-0000-0000-000000000001','changer@example.com','Key Changer',1),('00000000-0000-0000-0000-000000000002','other@example.com','Other',1),('00000000-0000-0000-0000-000000000003','foreign@example.com','Foreign',101) ON CONFLICT(user_id) DO UPDATE SET property_id=excluded.property_id,email=excluded.email,name=excluded.name");
- vi.mocked(getMailAccount).mockResolvedValue({login:"mail",address:"sender@example.com",senderName:"Hotel",hasPassword:true,replyTo:"sender@example.com",healthy:true});
+ vi.stubEnv("SMTP_LOGIN", "mail"); vi.stubEnv("SMTP_KEY", "test-key"); vi.stubEnv("MAIL_FROM", "sender@example.com");
  vi.mocked(sendAccountEmail).mockRejectedValueOnce(new Error("mail unavailable"));
  expect(await save()).toMatchObject({chargesEnabled:true});
  const messages=vi.mocked(sendAccountEmail).mock.calls.map(([message])=>message);

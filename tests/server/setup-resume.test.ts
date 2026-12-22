@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ query: vi.fn(), user: "first", completed: false, stripe: false, mail: false }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), user: "first", completed: false, stripe: false }));
 vi.mock("@/lib/db", () => ({
   query: mocks.query, DB_QUERY_BUDGET_MS: 5000,
   withProperty: (_id: number, fn: () => unknown) => fn(),
@@ -13,20 +13,18 @@ import { finishSetup } from "@/app/staff/setup/actions";
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
 beforeEach(() => {
   vi.stubEnv("STAFF_EMAIL_DOMAIN", "example.test");
-  mocks.user = "first"; mocks.completed = false; mocks.stripe = false; mocks.mail = false;
+  mocks.user = "first"; mocks.completed = false; mocks.stripe = false;
   mocks.query.mockImplementation(async (sql: string) => {
     if (sql.startsWith("UPDATE properties")) { mocks.completed = true; return []; }
-    return [{ lotSaved: true, completed: mocks.completed, stripeSaved: mocks.stripe, mailSaved: mocks.mail }];
+    return [{ lotSaved: true, completed: mocks.completed, stripeSaved: mocks.stripe }];
   });
 });
 it("a saved lot resumes payments in a new session with no progress cookie", async () => {
   await expect(SetupPage()).rejects.toThrow(/^\/staff\/setup\/payments$/);
   await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup\/payments$/);
 });
-it("saved Stripe resumes email and saved email resumes the sign", async () => {
+it("saved Stripe resumes the sign without an email setup step", async () => {
   mocks.stripe = true;
-  await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup\/email$/);
-  mocks.mail = true;
   await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup\/sign$/);
 });
 it("Go to dashboard releases later sessions and a second member at the property", async () => {
@@ -39,4 +37,3 @@ it("Go to dashboard releases later sessions and a second member at the property"
 
 vi.mock("@/lib/server/staff", () => ({ joinStaffProperty: vi.fn() }));
 vi.mock("@/app/staff/(app)/settings/payment-actions", () => ({ savePaymentAccount: vi.fn() }));
-vi.mock("@/app/staff/(app)/settings/mail-actions", () => ({ saveEmailAccount: vi.fn() }));

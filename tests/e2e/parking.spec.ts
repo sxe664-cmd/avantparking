@@ -85,46 +85,21 @@ async function login(page: Page, email='staff@avantstay.com', password='test-pas
 async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/sense28'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
 // The local stack rewrites this file in place, so a read can land mid-write; read again until it parses.
-async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> {
+async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string;from:{address:string;name:string}}>> {
   for (let attempt = 1; ; attempt++) {
     try { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
     catch (error) { if (!(error instanceof SyntaxError) || attempt === 20) throw error; await new Promise(resolve => setTimeout(resolve, 50)); }
   }
 }
 
-test('staff email settings keep credentials private and send a test email', async ({ page, request }) => {
-  const { address, key: password } = fakeMail;
+test('shared SMTP credentials stay private in staff and guest pages', async ({ page, request }) => {
   await login(page);
   await page.goto('/staff/settings');
   await waitForHydration(page);
-  await page.getByLabel('Brevo SMTP login', { exact: true }).fill(fakeMail.login);
-  await page.getByLabel('Sender email', { exact: true }).fill(address);
-  await page.getByLabel('Sender name', { exact: true }).fill('Parking Test');
-  await page.getByLabel('Brevo SMTP key', { exact: true }).fill('wrong-key');
-  await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
-  await expect(page.getByText('Email settings saved. The test email failed. Brevo did not accept that login and key. Check both and try again.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Not set up yet: guests will not receive emails.')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Send test email', exact: true })).toBeEnabled();
-  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
-  await page.getByLabel('Brevo SMTP key', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
-  await expect(page.getByText('Email settings saved. Brevo accepted the test email. Check your inbox.', { exact: true })).toBeVisible();
-  const testEmails = async () => (await emails()).filter(email =>
-    email.subject === 'Avant Parking test email' && email.to.includes('staff@avantstay.com')).length;
-  await expect.poll(testEmails).toBe(1);
-  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
-  await page.reload();
-  await expect(page.getByLabel('Sender email', { exact: true })).toHaveValue(address);
-  await expect(page.getByLabel('Brevo SMTP key', { exact: true })).toHaveValue('');
-  expect(await page.content()).not.toContain(password);
-  expect(await (await request.get('/staff/settings')).text()).not.toContain(password);
-  const guestHtml = await (await request.get('/')).text();
-  expect(guestHtml).not.toContain(address);
-  expect(guestHtml).not.toContain(password);
-  await page.getByRole('button', { name: 'Send test email', exact: true }).click();
-  await expect(page.getByText('Test email sent to staff@avantstay.com. Check your inbox. If nothing arrives within a minute, check that the sender email is verified in Brevo.', { exact: true })).toBeVisible();
-  await expect.poll(testEmails).toBe(2);
-  await capture(page, 'settings-email');
+  for (const html of [await page.content(), await (await request.get('/staff/settings')).text(), await (await request.get('/')).text()]) {
+    expect(html).not.toContain(fakeMail.key);
+    expect(html).not.toContain(fakeMail.login);
+  }
 });
 
 // Separate from the purchase journey: next dev compiling a new route can reload an open page.
@@ -181,6 +156,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await moveAroundDial(217);
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await expect(page.getByRole('button', { name: /Continue to payment.*\$3\.75/ })).toBeVisible();
+  await expect(page.getByText('Your space is held for 5 minutes while you pay.')).toBeVisible();
   await page.mouse.up();
   const parkingType = page.getByRole('radiogroup', { name: 'Parking type' });
   const overnight = parkingType.getByRole('radio', { name: 'Overnight' });
@@ -201,6 +177,7 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   expect(permitHtml).not.toContain(fakeMail.key);
   await expect.poll(async()=> (await emails()).filter(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR')).length).toBe(1);
   const email=(await emails()).find(e=>e.subject==='Parking confirmed'&&e.text.includes('E2EHOUR'))!;
+  expect(email.from).toEqual({ address: fakeMail.address, name: "Sense28 Parking" });
   expect(email.text).not.toMatch(/^Room:/m);
   const link=email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; await page.goto(link); await expect(page.getByText('E2EHOUR',{exact:true})).toBeVisible();
   // The "View your permit" button must lead a guest with nothing but the email to the right permit.
@@ -323,6 +300,30 @@ test('staff set a password before scripts load, change it in Settings, and canno
 
 test('staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue',async({page})=>{
   page.on('dialog',dialog=>dialog.accept()); await login(page); await expect(page.getByRole('heading',{name:'Parking dashboard'})).toBeVisible(); await capture(page,'dashboard');
+  // A click anywhere on a row opens the permit, and the row menu opens the panel at the chosen step.
+  const row = (plate: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name: new RegExp(`Open permit .*${plate}`) }) });
+  const closePanel = async () => { await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); };
+  await row('E2EEARLY').getByText('Active', { exact: true }).click(); // A click on any cell, not just the plate, opens the permit.
+  await expect(page.getByRole('dialog').getByRole('heading', { name: /E2EEARLY/ })).toBeVisible(); await closePanel();
+  await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await capture(page, 'row-menu');
+  await expect(page.getByRole('menuitem')).toHaveText(['Extend', 'Refund', 'Cancel permit']);
+  await page.getByRole('menuitem', { name: 'Refund' }).click();
+  await expect(page.getByRole('dialog').locator('legend', { hasText: /^Refund payment$/ })).toBeFocused();
+  await expect(page.getByLabel('Refund amount (USD)')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).searchParams.get('action')).toBeNull();
+  await closePanel();
+  // Keyboard only: Enter opens the menu on its first item, ArrowDown moves to Refund, Enter opens the refund form.
+  await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).focus(); await page.keyboard.press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Extend' })).toBeFocused();
+  await page.keyboard.press('ArrowDown'); await expect(page.getByRole('menuitem', { name: 'Refund' })).toBeFocused(); await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog').locator('legend', { hasText: /^Refund payment$/ })).toBeFocused(); await closePanel();
+  await row('E2EHOUR').getByRole('button', { name: 'Actions for E2EHOUR' }).click(); await page.getByRole('menuitem', { name: 'Refund' }).click();
+  await expect(page.getByText('Choose the payment to refund.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Refund amount (USD)')).toHaveCount(0); await closePanel();
+  for (const [item, form] of [['Extend', 'Extend permit'], ['Cancel permit', 'Cancel permit']] as const) {
+    await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await page.getByRole('menuitem', { name: item }).click();
+    await expect(page.getByRole('dialog').locator('legend', { hasText: new RegExp(`^${form}$`) })).toBeFocused(); await closePanel();
+  }
   await page.getByLabel('Search by plate, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
   const detail = page.getByRole('dialog');
   await expect(detail.getByText('Paid', { exact:true })).toHaveCount(2);
@@ -359,7 +360,10 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
   expect((await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows).toEqual(snapshot);
   await page.reload(); const href=await page.getByRole('link',{name:'Download PNG'}).getAttribute('href'); expect(Buffer.from(href!.split(',')[1],'base64')).toEqual(before);
   await page.goto('/sense28'); await expect(page.locator('form')).toContainText('$9.00');
-  await page.goto('/staff/signage'); await expect(page.getByText('Enter your vehicle details and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
+  await page.goto('/staff/signage'); await expect(page.getByText('Enter your plate and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
+  // The sign must print on exactly one Letter page.
+  const pdf = (await page.pdf({ preferCSSPageSize: true, printBackground: true })).toString('latin1');
+  expect(pdf.match(/\/Type\s*\/Page(?!s)/g)).toHaveLength(1);
 });
 
 test('cron expiring and expired emails sent exactly once across two runs',async({request})=>{
@@ -588,7 +592,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
     await expect(page).toHaveURL(`${urls.app}/staff/setup`);
     await expect(page.getByRole('heading', { name: 'Which property?' })).toBeVisible();
     await waitForHydration(page);
-    await expect(page.getByLabel('Setup progress')).toContainText('2 of 6');
+    await expect(page.getByLabel('Setup progress')).toContainText('2 of 5');
     await capture(page, 'setup-2-property');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(appAlert(page)).toContainText('Pick a property to continue.');
@@ -624,7 +628,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await expect(page).toHaveURL(urls.app + '/staff/setup');
   await expect(page.getByRole('heading', { name: 'Your lot' })).toBeVisible();
   await waitForHydration(page);
-  await expect(page.getByLabel('Setup progress')).toContainText('3 of 6');
+  await expect(page.getByLabel('Setup progress')).toContainText('3 of 5');
   await expect(page.getByLabel('Lot name', { exact: true })).toHaveValue('Public lot');
   await capture(page, 'setup-3-lot');
   await page.getByLabel('Spaces', { exact: true }).fill('12');
@@ -632,19 +636,15 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await page.getByLabel('Nightly rate ($)', { exact: true }).fill('19.50');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/payments`);
-  await expect(page.getByLabel('Setup progress')).toContainText('4 of 6');
+  await expect(page.getByLabel('Setup progress')).toContainText('4 of 5');
   await capture(page, 'setup-4-payments');
   await expect(page.getByRole('link', { name: 'Where do I find this?' })).toHaveAttribute('href', 'https://dashboard.stripe.com/apikeys');
   await page.getByRole('link', { name: 'Skip for now', exact: true }).click();
-  await expect(page).toHaveURL(`${urls.app}/staff/setup/email`);
-  await expect(page.getByLabel('Setup progress')).toContainText('5 of 6');
-  await capture(page, 'setup-5-email');
-  await page.getByRole('link', { name: 'Skip for now', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/sign`);
-  await expect(page.getByLabel('Setup progress')).toContainText('6 of 6');
+  await expect(page.getByLabel('Setup progress')).toContainText('5 of 5');
   await expect(page.getByRole('article')).toContainText('$4.25 per hour');
   await expect(page.getByRole('button', { name: 'Print sign' })).toBeVisible();
-  await capture(page, 'setup-6-sign');
+  await capture(page, 'setup-5-sign');
   await page.getByRole('button', { name: 'Go to dashboard', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff`);
   await expect(page.getByRole('heading', { name: 'Parking dashboard' })).toBeVisible();
@@ -742,14 +742,6 @@ test('front desk emails a pay link and the driver accepts terms and pays for the
   const plate = 'DESKLINK';
   const address = 'desk-link@example.test';
   await login(page, 'signup-second@avantstay.com', signupPassword);
-  await page.goto('/staff/settings');
-  await waitForHydration(page);
-  await page.getByLabel('Brevo SMTP login', { exact: true }).fill(fakeMail.login);
-  await page.getByLabel('Sender email', { exact: true }).fill(fakeMail.address);
-  await page.getByLabel('Sender name', { exact: true }).fill('Signup Property Parking');
-  await page.getByLabel('Brevo SMTP key', { exact: true }).fill(fakeMail.key);
-  await page.getByRole('button', { name: 'Save email settings', exact: true }).click();
-  await expect(page.getByText('Email settings saved. Brevo accepted the test email. Check your inbox.', { exact: true })).toBeVisible();
   await page.goto('/staff');
   await waitForHydration(page);
   await page.getByRole('button', { name: 'New permit', exact: true }).click();
@@ -762,6 +754,7 @@ test('front desk emails a pay link and the driver accepts terms and pays for the
   const sentLinks = async () => (await emails()).filter(email => email.to.includes(address) && email.subject === 'Pay for parking at Signup Property');
   await expect.poll(async () => (await sentLinks()).length).toBe(1);
   const email = (await sentLinks())[0];
+  expect(email.from).toEqual({ address: fakeMail.address, name: "Signup Property Parking" });
   const link = email.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/signup-property?`));
   expect(link).toBeDefined();
   await page.goto(link!);
@@ -778,4 +771,7 @@ test('front desk emails a pay link and the driver accepts terms and pays for the
   await pay(page);
   await expect(page.getByRole('heading', { name: 'Your parking permit' })).toBeVisible();
   await expect(page.getByText(plate, { exact: true })).toBeVisible();
+  const confirmations = async () => (await emails()).filter(email => email.subject === 'Parking confirmed' && email.to.includes(address) && email.text.includes(plate));
+  await expect.poll(async () => (await confirmations()).length).toBe(1);
+  expect((await confirmations())[0].from).toEqual({ address: fakeMail.address, name: 'Signup Property Parking' });
 });

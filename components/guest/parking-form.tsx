@@ -1,4 +1,5 @@
 "use client";
+import { CHECKOUT_HOLD_MINUTES } from "@/lib/parking";
 
 import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -164,6 +165,7 @@ export function ParkingForm({ settings, initialNow, register, extension, prefill
     </section>}
     {!state.ok && <p role="alert" className="rounded-lg border border-destructive/20 bg-red-50 p-4 text-sm leading-6 text-destructive">{state.error}</p>}
     {expired && <p role="alert" className="text-sm text-destructive">Your permit has expired. Please register again for parking.</p>}
+    {!extension && <p className="text-center text-xs text-muted-foreground">{`Your space is held for ${CHECKOUT_HOLD_MINUTES} minutes while you pay.`}</p>}
     <Button type="submit" className="h-13 w-full bg-[#02254a] text-base hover:bg-[#02254a]/90" disabled={pending || !preview || Boolean(expired) || (!extension && !accepted)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
   </form>;
 }

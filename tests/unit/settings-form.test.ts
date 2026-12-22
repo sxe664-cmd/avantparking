@@ -47,3 +47,10 @@ it("accepts empty and 500-character directions and refuses 501", () => {
   expect(parseSettings({lotDirections:"a".repeat(500)}).success).toBe(true);
   expect(parseSettings({lotDirections:"a".repeat(501)})).toEqual({success:false,fieldErrors:{lotDirections:["Keep directions to 500 characters or fewer."]}});
 });
+
+it("accepts optional guest reply addresses and trims the saved value", () => {
+  expect(parseSettings({ replyTo: "  desk@example.test  " })).toMatchObject({ success: true, data: { replyTo: "desk@example.test" } });
+  expect(parseSettings({ replyTo: "" })).toMatchObject({ success: true, data: { replyTo: null } });
+  expect(parseSettings()).toMatchObject({ success: true, data: { replyTo: null } });
+  expect(parseSettings({ replyTo: "invalid" })).toEqual({ success: false, fieldErrors: { replyTo: ["Enter a valid email address for guest replies."] } });
+});

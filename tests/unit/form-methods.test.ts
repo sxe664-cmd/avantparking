@@ -5,7 +5,6 @@ import { ParkingForm } from "@/components/guest/parking-form";
 import { LoginForm } from "@/components/staff/auth-forms";
 import { NewPermit } from "@/components/staff/new-permit";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
-import { EmailForm } from "@/components/staff/settings/email-form";
 import { SettingsForm } from "@/components/staff/settings/settings-form";
 import type { PermitDetail, Settings } from "@/lib/types";
 
@@ -23,9 +22,6 @@ vi.mock("@/app/(guest)/actions", () => ({
   extendAction: serverReference("extend"),
 }));
 vi.mock("@/app/staff/(app)/settings/actions", () => ({ saveSettings: vi.fn() }));
-vi.mock("@/app/staff/(app)/settings/mail-actions", () => ({
-  saveEmailAccount: vi.fn(), sendStaffTestEmail: vi.fn(),
-}));
 vi.mock("@/app/staff/actions", () => ({
   createPermit: vi.fn(), correctVehicle: vi.fn(), extendPermit: vi.fn(),
   cancelStaffPermit: vi.fn(), refundPayment: vi.fn(),
@@ -57,8 +53,8 @@ vi.mock("react", async (importOriginal) => {
 });
 
 const now = "2026-12-05T18:00:00Z";
-const settings: Settings & {lotDirections:string} = {
-  lotDirections:"",
+const settings: Settings & {lotDirections:string; replyTo: string | null} = {
+  lotDirections:"", replyTo: "desk@example.test",
   id: 1, propertyName: "Hotel", capacity: 20, hourlyRateCents: 500, nightlyRateCents: 2000,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 15,
@@ -72,7 +68,6 @@ const permit: PermitDetail = {
 };
 
 test.each([
-  { name: "staff email", form: createElement(EmailForm, { account: null, staffEmail: "staff@example.com" }), field: "smtpKey" },
   { name: "staff login", form: createElement(LoginForm), field: "password" },
   { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "propertyName" },
   { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now, register: serverReference("register") as never }), field: "email" },

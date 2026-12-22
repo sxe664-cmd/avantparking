@@ -10,7 +10,7 @@ import type { ActionResult, SettingsInput } from "@/lib/types";
 
 import type { LotSettings } from "@/lib/server/settings";
 
-type FieldName = keyof SettingsInput | "lotDirections";
+type FieldName = keyof SettingsInput | "lotDirections" | "replyTo";
 
 const sectionClass = "space-y-5 p-5 sm:p-6";
 const timezoneNames: Record<string, string> = {
@@ -142,6 +142,9 @@ export function SettingsForm({
             {textField("checkoutTime", "Overnight checkout time", {
               type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
             })}
+            {textField("replyTo", "Front desk email for guest replies", {
+              type: "email", defaultValue: settings.replyTo ?? "", maxLength: 254, autoComplete: "email",
+            }, "Guests who reply to a parking email reach this address. Leave empty to skip.")}
             <div className="min-w-0 space-y-2">
               <Label htmlFor="lotDirections">Directions to the lot</Label>
               <textarea {...fieldProps("lotDirections")} defaultValue={settings.lotDirections} maxLength={500} rows={3}
@@ -181,7 +184,7 @@ export function SettingsForm({
         <section aria-labelledby="notifications-heading" className={sectionClass}>
           <div className="space-y-1">
             <h2 id="notifications-heading" className="text-lg font-semibold">Notifications</h2>
-            <p className="text-sm text-muted-foreground">Guests receive confirmations when email sending is set up below.</p>
+            <p className="text-sm text-muted-foreground">Guests receive parking confirmations by email.</p>
           </div>
           <div className={gridClass}>
             {textField("reminderMinutes", "Reminder lead time (minutes)", {

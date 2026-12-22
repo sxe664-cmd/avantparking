@@ -53,19 +53,8 @@
 - `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
-  notify_expired bool. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
-- `mail_account` (one row per configured property): login, address, sender_name, reply_to text, password_ciphertext,
-  updated_by, updated_at, delivery_failed_at timestamptz. The sender name defaults to the property name plus " Parking".
-  Reply-To defaults to the sender address. Migration `0025_property_email.sql` adds nullable `reply_to` and
-  `delivery_failed_at` columns and preserves saved credentials.
-  New SMTP keys use AES-256-GCM with a fresh IV and the property ID and sender address as authenticated data.
-  The server still reads legacy address-bound ciphertext. Saving a key writes the property-bound `v2:` format.
-  A blank key keeps the saved ciphertext and requires the same sender address.
-  `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the key.
-  Saving a key or changing the SMTP login sets `delivery_failed_at` to the current time.
-  A decryption or SMTP delivery failure also sets it. SMTP acceptance clears it.
-  Delivery health updates apply only if the saved ciphertext and login still match the send.
-  A failed health update logs a warning and does not change the delivery outcome.
+  notify_expired bool, reply_to nullable text. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
+- `mail_account` is a legacy table. Migrations preserve existing rows and credentials. Migration 0038 copies the legacy reply-to address or sender address into settings. Email delivery uses the shared environment account.
 - `signup_policy`: one row with boolean primary key `id=true` and nullable `email_domain`. NULL allows any email domain. Supabase Auth reads it through `hook_staff_signup(event jsonb)`, a STABLE function that returns a 403 refusal for email addresses outside the configured domain.
 - `staff` (user_id uuid pk, email, name nullable for legacy members, property_id). A confirmed, signed-in user with an allowed email can join one property. The user_id primary key prevents a second membership. The row survives Auth user deletion to preserve history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
@@ -186,20 +175,16 @@ The job also runs best-effort after a settlement. Skip (mark
 sent with last_error='skipped: stale') an `expiring` notice whose permit was extended, cancelled,
 or has already expired.
 
-Each send uses the current property's Brevo account, sender name, sender address, and Reply-To.
-Saving email settings sends a test email to the signed-in staff member. A failed test leaves the saved settings
-in place and returns the error. Staff can retry with the saved credentials. SMTP acceptance confirms health.
-Staff validation refusals, including a missing required key, do not alert Slack.
-Permanent SMTP authentication or sender refusals during staff tests do not alert Slack.
-SMTP outages during staff tests and SMTP failures during guest or joined email delivery alert Slack as `mail_delivery_failed`.
-Unreadable saved credentials or account queries alert as `mail_account_unreadable`.
+All properties send through one Brevo SMTP account using `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
+The From name is the current property name followed by " Parking". Reply-To is included when
+`settings.reply_to` is set. SMTP delivery failures alert Slack as `mail_delivery_failed`.
 Unexpected settings save failures alert as `settings_save_failed`.
 Exhausted guest notification retries alert as `notification_gave_up`.
 
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
-CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup). `MAIL_SECRET_KEY` must have at least 32 characters. Brevo credentials are saved through staff Settings.
+CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup). `MAIL_SECRET_KEY` must have at least 32 characters. The shared SMTP account requires `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
 `STRIPE_SECRET_KEY` accepts `sk_test_`, `rk_test_`, `sk_live_` and `rk_live_` keys. For a restricted key, grant
 **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds**
 (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID
@@ -246,7 +231,7 @@ Staff may change their password in Settings by confirming their current password
   the staff authorization rules, and redirects. changePassword(previous, form) requires staff, checks the current
   password, and returns an action result without exposing provider errors.
 - `notifications.ts`: runNotificationJob(deadline, limit?) using a monotonic deadline in milliseconds
-- `mail-account.ts`: getMailAccount(), getMailAccountHealth(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)
+- `mail-account.ts`: mailConfigured(), sendAccountEmail(message)
 - Expected user errors are thrown as `AppError(code, message)`; actions return
   `{ ok: false, error, fieldErrors? }` and never leak internals.
 - Revenue today = paid order amounts with paid_at today (property timezone) minus succeeded
@@ -258,8 +243,6 @@ Staff may change their password in Settings by confirming their current password
 - `now` and `active` sort by end time ascending; other filters sort newest first. An unfiltered search covers all statuses; an explicitly chosen status is respected.
 - The permits table shares one browser timer anchored to the dashboard server timestamp. Active rows show time left, amber within the reminder window, or red elapsed overstay time. Other statuses have no countdown.
 - The dashboard reads `GET /staff/dashboard-data` (staff only, same view as the page) every 30 seconds while visible and online, and at once on visibility or connectivity recovery. It never refreshes the page. A failed read keeps the list and says it is old. Open dialogs keep what was typed. The staff error page retries once that read succeeds.
-- The dashboard data includes `mailHealthy`. It is true when the property has a saved SMTP key and
-  `delivery_failed_at` is null. The dashboard shows a warning linking to email settings when false.
   Polling responses show or clear the warning on the open dashboard.
 - A guest permit page reads `GET /p/{token}/status`, which returns only a fingerprint of what the page shows, and reloads once when it changes. With `session_id` it also confirms that permit's own unconfirmed checkout.
 - Supabase answers 408, 429 and 5xx count as network failures, so they never end a staff session.
@@ -292,9 +275,9 @@ Staff status responses exclude ciphertexts and plaintext secrets.
 
 Settings has a Payments section for saving test or live secret and restricted keys. It shows
 the saved mode and whether guests can pay. After the first Stripe order, the property's Stripe account cannot change. Keys for the same account can be rotated. Staff contact support to switch accounts.
-Each changed key emails every staff member of that property through its saved Brevo account.
+Each changed key emails every staff member of that property through the shared Brevo account.
 The email identifies who changed it, the mode and the account restriction.
-No Brevo account means no email. Delivery failure does not block saving.
+Missing shared SMTP configuration means no email. Delivery failure does not block saving.
 
 A save pauses payments with `charges_enabled=false` and `details_reason='Webhook not registered yet'`
 until webhook registration succeeds. Registration failure leaves that paused status visible in Settings.
@@ -316,12 +299,12 @@ An account changing from charges enabled to restricted is reported once per tran
 Expected guest refusals and repeated account restriction events do not alert.
 Failed and canceled Stripe refunds, including refused refund creation, report the property, order and refund IDs. Payment settlement,
 webhook, refund, restricted account and missing checkout incidents also go to optional ALERT_EMAIL
-through the property's Brevo account. Slack and email each use the same per-property, per-cause
+through the shared Brevo account. Slack and email each use the same per-property, per-cause
 30-minute repeat limit for recurring incidents. A refund entering failed status creates a durable
 alert obligation identified by its refund ID. Each configured channel records successful delivery
 in incident_alert_limits and the minute job retries outstanding deliveries. The guarantee starts
 with migration 0033: refunds that failed before it are marked handled, so a deploy replays no alerts.
-Email is skipped if the recipient or Brevo account is absent. A provider accepting a message
+Email is skipped if the recipient or shared SMTP configuration is absent. A provider accepting a message
 while its response is lost can cause a duplicate after recovery.
 Every authorized cron run records its completion on each property. Health checks query the latest
 finish across all properties at most once per minute per process and report one scheduled_job_missed
@@ -334,11 +317,11 @@ the live key in Settings and waiting for payments to be enabled.
 
 Stripe account IDs are unique across properties. A non-null account ID cannot change once the property has any Stripe order, in any status. The database trigger takes the same settings row lock as checkout before checking orders. Same-account key rotation is allowed. Account events retrieve current readiness. Readiness writes compare the fetch start time against readiness_checked_at and discard older results. Only an accepted change from enabled to restricted reports an incident. Failed checks also advance readiness_checked_at, so paused lots wait five minutes before retrying. The minute job retrieves readiness and the saved webhook every five minutes while paused, or six hours while enabled. Deleted or disabled endpoints are replaced. Stripe job failures use `stripe_account`.
 
-Staff access uses nullable staff.removed_at and retains historical staff rows. Active membership queries exclude removed rows. Setup must call joinStaffProperty({userId,email,name}) in the selected property scope with verified Auth identity, replacing direct membership insertion. It returns changed rows and atomically records staff_joined; repeated active joins change nothing. Settings, email saves and removals atomically record settings_saved, email_account_saved and staff_removed with staff actor, current property and null permit_id.
+Staff access uses nullable staff.removed_at and retains historical staff rows. Active membership queries exclude removed rows. Setup must call joinStaffProperty({userId,email,name}) in the selected property scope with verified Auth identity, replacing direct membership insertion. It returns changed rows and atomically records staff_joined; repeated active joins change nothing. Settings saves and removals atomically record settings_saved and staff_removed with staff actor, current property and null permit_id.
 
 Removed staff cannot rejoin through setup. Only active staff at that property can restore access. Restoration records staff_restored with null permit_id. Staff access changes serialize on the property row. Self-removal and removing the last active staff member are refused. Staff email recipients exclude removed rows. First-time lot creation records settings_saved atomically.
 
-Property setup completion is stored in `properties.setup_completed_at`. Migration 0034 completes properties with existing settings. New properties resume across browsers from saved state: property selection, lot, payments without a saved Stripe account, email without a saved mail account, then sign. Skip links open the next screen. Go to dashboard sets completion once for the whole property, including later members. Until then, signing in and opening the dashboard resume setup. A member who already saved the lot can still open Settings, Signage and permit actions directly: they act on their own property, and Settings holds the same Stripe and Brevo forms as setup.
+Property setup completion is stored in `properties.setup_completed_at`. Migration 0034 completes properties with existing settings. New properties resume across browsers from saved state: property selection, lot, payments without a saved Stripe account, then sign. Skip links open the next screen. Go to dashboard sets completion once for the whole property, including later members. Until then, signing in and opening the dashboard resume setup. A member who already saved the lot can still open Settings, Signage and permit actions directly: they act on their own property, and Settings holds the same Stripe form as setup.
 
 Every property has a fixed five-minute payment window. The sign and guest registration page show "Pay within 5 minutes of parking." Staff cannot change it. Settings include optional lot_directions of at most 500 characters. The existing settings save and settings_saved audit event cover directions. Confirmation emails include directions as escaped text only when set.
 
@@ -346,6 +329,6 @@ Every property has a fixed five-minute payment window. The sign and guest regist
 Initial online bookings require explicit acceptance of the current TERMS_VERSION in the server action. The shared terms template and version live in components/guest/quote-confirmation.ts. Bump the version and its text fingerprint together whenever terms change. Plates are kept for 13 months for parking records.
 Migration 0035 adds nullable terms_version and terms_accepted_at to orders. New initial Stripe orders require both; old rows and offline staff orders remain valid. Reservation records the server timestamp in the same insert. Extensions require no acceptance and show no terms controls.
 
-Staff pay links contain only plate and email query parameters on the normal property booking page. Each value is validated with the shared form rules; invalid values are ignored. Sending uses the authenticated staff property and its Brevo account, creates no permit or hold, and records pay_link_sent with null permit_id. Drivers choose duration, accept terms and pay normally. Links need no expiry.
+Staff pay links contain only plate and email query parameters on the normal property booking page. Each value is validated with the shared form rules; invalid values are ignored. Sending uses the authenticated staff property and shared Brevo account, creates no permit or hold, and records pay_link_sent with null permit_id. Drivers choose duration, accept terms and pay normally. Links need no expiry.
 
 Staff pay links require the shared checkout readiness check. Each property reserves at most 30 pay links per rolling hour from pay_link_sent audit events under the property row lock before email delivery. Failed or interrupted delivery consumes the allowance so retries cannot bypass the limit. Missing email configuration reserves nothing. Paused payment status retains the saved test or live mode.

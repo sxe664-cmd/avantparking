@@ -40,7 +40,7 @@ afterAll(async () => {
 });
 const kinds: Kind[] = ["guest_checkout_failed", "payment_settlement_failed", "stripe_webhook_failed", "scheduled_job_failed", "staff_mutation_failed", "settings_save_failed",
   "checkout_expiry_failed", "checkout_missing", "mail_delivery_failed", "notification_job_failed",
-  "notification_gave_up", "mail_account_unreadable", "unexpected_request_error", "database_connection_failed"];
+  "notification_gave_up", "unexpected_request_error", "database_connection_failed"];
 test.each(kinds)("serializes only allowed context for %s", async kind => {
   reportIncident({kind, orderId: id, error: new Error("distinctive-guest@example.test PRIVATEPLATE card=4242424242424242")});
   await flushIncidents();

@@ -5,7 +5,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { PaymentsForm } from "@/components/staff/settings/payments-form";
 import { getStripeAccount } from "@/lib/server/stripe-account";
-import { EmailForm } from "@/components/staff/settings/email-form";
 import { PasswordForm } from "@/components/staff/settings/password-form";
 import { CopyPortalUrl } from "@/components/staff/settings/qr-controls";
 import { getGuestQrCode, qrConfigurationWarning } from "@/components/staff/settings/qr-code";
@@ -14,29 +13,16 @@ import { Button } from "@/components/ui/button";
 import { withProperty } from "@/lib/db";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
-import { AppError } from "@/lib/server/errors";
-import { propertyBrand } from "@/lib/server/property-scope";
-import { getMailAccount } from "@/lib/server/mail-account";
 import styles from "../../staff.module.css";
 
 export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, { mailAccount, mailLoadError }, stripeAccount, brand, members, removedMembers] = await withProperty(staff.propertyId, () => Promise.all([
+  const [settings, qr, stripeAccount, members, removedMembers] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
-    getMailAccount().then(
-      (mailAccount) => ({ mailAccount, mailLoadError: undefined }),
-      (error: unknown) => ({
-        mailAccount: null,
-        mailLoadError: error instanceof AppError
-          ? `Email settings could not be loaded. ${error.message}`
-          : "Email settings could not be loaded. Refresh the page to try again. If this continues, ask your administrator to check the email configuration.",
-      }),
-    ),
     getStripeAccount(),
-    propertyBrand(),
     listStaff(),
     listRemovedStaff(),
   ]));
@@ -84,7 +70,6 @@ export default async function SettingsPage() {
         </section>
       } />
       <PaymentsForm account={stripeAccount} />
-      <EmailForm propertyName={brand.name} account={mailAccount} staffEmail={staff.email} loadError={mailLoadError} />
       <StaffList removedMembers={removedMembers} members={members} currentUserId={staff.userId} />
       <PasswordForm />
     </main>

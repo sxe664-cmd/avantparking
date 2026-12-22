@@ -99,22 +99,12 @@ export const staffExtendSchema = z.object({
 export const cancelSchema = z.object({ reason }, { error: "Enter a cancellation reason" });
 export const refundSchema = z.object({ amountCents: wholeNumber("the refund in cents", 1), reason }, { error: "Enter a refund amount and reason" });
 
-export const mailAccountSchema = z.object({
-  login: text("the Brevo SMTP login", 254)
-    .refine((value) => !/\s/.test(value), "Enter the Brevo SMTP login without spaces"),
-  address: text("the sender email", 254)
-    .pipe(z.email({ error: "Enter a valid sender email address" })),
-  senderName: z.string({ error: "Enter a sender name" })
-    .refine((value) => !/[\r\n]/.test(value), { error: "Enter the sender name on one line", abort: true })
-    .pipe(text("a sender name", 80)),
-  smtpKey: z.string({ error: "Enter the Brevo SMTP key" }).trim()
-    .max(1024, { error: "Keep the Brevo SMTP key to 1024 characters or fewer", abort: true })
-    .refine((value) => !/\s/.test(value), "Enter the Brevo SMTP key without spaces")
-    .transform((value) => value || undefined)
-    .optional(),
-}, { error: "Complete the mail account settings" });
+const senderAddress = text("the sender email", 254)
+  .pipe(z.email({ error: "Enter a valid sender email address" }));
 
 export const settingsSchema = z.object({
+  replyTo: z.string().trim().transform((value) => value || null).nullable().optional()
+    .pipe(senderAddress.nullable().optional()).transform((value) => value ?? null),
   propertyName: text("a property name", 160),
   capacity: wholeNumber("the capacity"),
   hourlyRateCents: wholeNumber("the hourly rate in cents"),

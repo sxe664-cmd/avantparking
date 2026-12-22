@@ -28,7 +28,7 @@ export default async function PrivacyPage({ params }: { params: Promise<{ proper
         <li>Amazon Web Services (Lightsail, in the United States) hosts the parking app and handles requests to it.</li>
         <li>Supabase stores parking records and handles staff sign-in.</li>
         <li>Stripe processes card payments and refunds. Stripe receives your email address and the order details needed for checkout. You enter your card details on Stripe’s checkout page. The parking app stores payment references and amounts and never stores card numbers.</li>
-        <li>Brevo delivers parking confirmations, extension notices and, when enabled, expiry reminders and notices. It processes your email address and the contents of those messages, including your permit link.</li>
+        <li>AvantStay&apos;s email provider, Brevo, delivers parking confirmations, extension notices and, when enabled, expiry reminders and notices. It processes your email address and the contents of those messages, including your permit link.</li>
       </ul>
     </section>
     <section>

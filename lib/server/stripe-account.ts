@@ -6,7 +6,7 @@ import { query, withProperty } from "../db";
 import { listPropertyIds } from "./property-scope";
 import { AppError } from "./errors";
 import { stripeAccountClient, verifyStripeAccount } from "../../scripts/setup-supabase";
-import { getMailAccount, sendAccountEmail } from "./mail-account";
+import { mailConfigured, sendAccountEmail } from "./mail-account";
 import { reportIncident } from "./incidents";
 
 export type StripeAccountStatus = {
@@ -73,7 +73,7 @@ export async function saveStripeAccount(input: {
     INSERT INTO audit_events(property_id, permit_id, actor, action)
     SELECT property_id, NULL, $6::text, 'stripe_account_saved' FROM saved
   ) SELECT * FROM saved`, [ciphertext, /^(sk|rk)_live_/.test(secretKey), verified.id,
-    false, "Webhook not registered yet", staffId, checkedAt, verified.charges_enabled === true, verified.requirements?.disabled_reason ?? null]);
+    false, "Webhook not registered yet", staffId, checkedAt, verified.charges_enabled === true || (!livemode && !verified.requirements?.disabled_reason), verified.requirements?.disabled_reason ?? null]);
   } catch (error) {
     const failure = error as { code?: string; message?: string; constraint?: string };
     if (failure.code === "23505" && failure.constraint === "stripe_accounts_account_unique") {
@@ -97,7 +97,7 @@ export async function saveStripeAccount(input: {
   }
   if (replacing) {
     try {
-      if (await getMailAccount()) {
+      if (mailConfigured()) {
         const staff = await query<{ userId: string; email: string; name: string | null }>("SELECT user_id,email,name FROM staff WHERE property_id=current_property_id() AND removed_at IS NULL");
         const actor = staff.find(member => member.userId === staffId);
         const who = actor ? actor.name ? `${actor.name} <${actor.email}>` : actor.email : "A staff member";
@@ -183,12 +183,13 @@ export async function refreshStripeReadiness(account: Stripe.Account, checkedAt:
   const [webhook] = await query<{ ready: boolean }>("SELECT webhook_endpoint_id IS NOT NULL AND webhook_secret_ciphertext IS NOT NULL AS ready FROM stripe_accounts WHERE property_id=current_property_id()");
   const ready = webhook?.ready === true;
   const reason = ready ? account.requirements?.disabled_reason ?? null : "Webhook not registered yet";
-  const rows = await query<{ chargesEnabled: boolean }>(`WITH previous AS MATERIALIZED (
-    SELECT charges_enabled FROM stripe_accounts WHERE property_id=current_property_id() AND stripe_account_id=$3 AND (readiness_checked_at IS NULL OR readiness_checked_at < $4) FOR UPDATE
-  ) UPDATE stripe_accounts SET charges_enabled=$1,details_reason=$2,readiness_checked_at=$4
+  // Test keys charge before Stripe activates the account for live payments, so only a disabled account blocks them.
+  const rows = await query<{ was: boolean; now: boolean }>(`WITH previous AS MATERIALIZED (
+    SELECT charges_enabled, livemode FROM stripe_accounts WHERE property_id=current_property_id() AND stripe_account_id=$3 AND (readiness_checked_at IS NULL OR readiness_checked_at < $4) FOR UPDATE
+  ) UPDATE stripe_accounts SET charges_enabled=$1 AND ($5 OR (NOT previous.livemode AND $2::text IS NULL)),details_reason=$2,readiness_checked_at=$4
     FROM previous WHERE property_id=current_property_id() AND stripe_account_id=$3 AND (readiness_checked_at IS NULL OR readiness_checked_at < $4)
-    RETURNING previous.charges_enabled`, [ready && account.charges_enabled === true, reason, account.id, checkedAt]);
-  if (rows[0]?.chargesEnabled && !(ready && account.charges_enabled === true)) reportIncident({ kind: "stripe_account_restricted", error: new AppError("configuration_error", reason ?? "Charges disabled") });
+    RETURNING previous.charges_enabled AS was, stripe_accounts.charges_enabled AS now`, [ready, reason, account.id, checkedAt, account.charges_enabled === true]);
+  if (rows[0]?.was && !rows[0].now) reportIncident({ kind: "stripe_account_restricted", error: new AppError("configuration_error", reason ?? "Charges disabled") });
 }
 
 export async function recordStripeReadinessFailure(checkedAt: Date): Promise<void> {

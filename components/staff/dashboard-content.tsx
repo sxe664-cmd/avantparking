@@ -37,7 +37,7 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
     }
   }, [redirect, responseStatus]);
 
-  const { dashboard, now, permits, payments, mailHealthy } = data && data.now > initial.now ? data : initial;
+  const { dashboard, now, permits, payments } = data && data.now > initial.now ? data : initial;
   const [canCharge, setCanCharge] = useState(paymentsReady);
   useEffect(() => {
     let active = true;
@@ -68,7 +68,6 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
   return (
     <>
       {!canCharge && <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm"><p>Payments are not set up yet</p><Button asChild><Link href="/staff/settings#payments-heading">Finish setup</Link></Button></div>}
-      {!mailHealthy && <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm"><p>Guest emails are off.</p><Button asChild><Link href="/staff/settings#email-heading">Connect Brevo</Link></Button></div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Parking dashboard</h1>
         <NewPermit settings={settings} serverNow={now} />

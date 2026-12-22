@@ -22,13 +22,6 @@ export interface Settings {
   notifyExpired: boolean;
 }
 
-export interface MailAccount {
-  login: string;
-  address: string;
-  senderName: string;
-  hasPassword: boolean;
-}
-
 export interface RegistrationInput {
   plate: string;
   make: string;
@@ -129,7 +122,10 @@ export interface Dashboard {
   held: number;
 }
 
-export type PermitListItem = Permit;
+/** refundableCents: what staff can still refund across the permit's paid orders, so the row menu offers Refund only when it can work. */
+export type PermitListItem = Permit & { refundableCents: number };
+export const permitActions = ["extend", "refund", "cancel"] as const;
+export type PermitAction = typeof permitActions[number];
 export interface PermitDetail extends Permit {
   orders: Order[];
   refunds: Refund[];

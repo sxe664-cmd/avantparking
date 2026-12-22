@@ -374,18 +374,19 @@ async function runLocalStack() {
   const stripe = createFakeStripeServer(site + '/api/stripe/webhook', webhookSecret, async response => {
     await writeFile('artifacts/last-webhook.json', JSON.stringify({ status: response.status, body: await response.text() }));
   });
+  const mailEnv = { SMTP_LOGIN: fakeMail.login, SMTP_KEY: fakeMail.key, MAIL_FROM: fakeMail.address };
   const smtp = new SMTPServer({
     secure: false,
     disabledCommands: ['STARTTLS'],
     onAuth(auth, _session, callback) {
-      if (auth.username !== fakeMail.login || auth.password !== fakeMail.key) {
+      if (auth.username !== mailEnv.SMTP_LOGIN || auth.password !== mailEnv.SMTP_KEY) {
         return callback(new Error('Invalid fake SMTP credentials'));
       }
       callback(null, { user: auth.username });
     },
     onData(stream, session, callback) {
       void simpleParser(stream, { skipImageLinks: true }).then(async message => {
-        emails.push({ subject: message.subject, text: message.text, html: message.html || '',
+        emails.push({ subject: message.subject, text: message.text, html: message.html || '', from: message.from?.value[0],
           to: session.envelope.rcptTo.map(recipient => recipient.address),
           idempotencyKey: message.messageId, id: randomUUID() });
         await saveEmails();
@@ -426,7 +427,7 @@ async function runLocalStack() {
     await stop();
     process.exit(1);
   }
-  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
+  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, ...mailEnv, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
   const args = server === 'dev'
     ? ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)]
     : server === 'standalone'
