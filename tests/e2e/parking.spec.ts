@@ -303,7 +303,7 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   // A click anywhere on a row opens the permit, and the row menu opens the panel at the chosen step.
   const row = (plate: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name: new RegExp(`Open permit .*${plate}`) }) });
   const closePanel = async () => { await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); };
-  await row('E2EEARLY').click(); // The plate link stretches over the row, so a click on any cell opens the permit.
+  await row('E2EEARLY').getByText('Active', { exact: true }).click(); // A click on any cell, not just the plate, opens the permit.
   await expect(page.getByRole('dialog').getByRole('heading', { name: /E2EEARLY/ })).toBeVisible(); await closePanel();
   await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await capture(page, 'row-menu');
   await expect(page.getByRole('menuitem')).toHaveText(['Extend', 'Refund', 'Cancel permit']);
@@ -312,6 +312,11 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await expect(page.getByLabel('Refund amount (USD)')).toBeVisible();
   await expect.poll(() => new URL(page.url()).searchParams.get('action')).toBeNull();
   await closePanel();
+  // Keyboard only: Enter opens the menu on its first item, ArrowDown moves to Refund, Enter opens the refund form.
+  await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).focus(); await page.keyboard.press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Extend' })).toBeFocused();
+  await page.keyboard.press('ArrowDown'); await expect(page.getByRole('menuitem', { name: 'Refund' })).toBeFocused(); await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog').locator('legend', { hasText: /^Refund payment$/ })).toBeFocused(); await closePanel();
   await row('E2EHOUR').getByRole('button', { name: 'Actions for E2EHOUR' }).click(); await page.getByRole('menuitem', { name: 'Refund' }).click();
   await expect(page.getByText('Choose the payment to refund.', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Refund amount (USD)')).toHaveCount(0); await closePanel();

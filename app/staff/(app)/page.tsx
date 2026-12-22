@@ -29,7 +29,7 @@ export default async function StaffDashboard({ searchParams }: {
     <main className="grid gap-6">
       <StaffDashboardView initial={snapshot} paymentsReady={paymentsReady} settings={settings} view={view} />
       {id && !detail && <p role="status" className="text-sm text-muted-foreground">This permit could not be found.</p>}
-      {detail && detailStatus && <PermitDetailSheet key={`${detail.id}-${action ?? ""}`} permit={detail} status={detailStatus} timezone={settings.timezone} closeHref={dashboardHref(view)} initialAction={action} />}
+      {detail && detailStatus && <PermitDetailSheet key={detail.id} permit={detail} status={detailStatus} timezone={settings.timezone} closeHref={dashboardHref(view)} initialAction={action} />}
     </main>
   );
 }

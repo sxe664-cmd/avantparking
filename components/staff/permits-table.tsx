@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { countdownStage, startServerClock } from "@/lib/countdown";
@@ -23,6 +24,7 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
   }, [serverNow]);
   const date = (value: string) => formatDateTime(value, timezone);
+  const router = useRouter();
   const permitHref = (id: string) => `${baseHref}${baseHref.includes("?") ? "&" : "?"}permit=${id}`;
   return (
     <Table className="table-fixed sm:table-auto">
@@ -35,11 +37,15 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
       <TableBody>
         {permits.map((permit) => {
           return (
-            <TableRow key={permit.id} className="relative cursor-pointer hover:bg-muted/50 has-[a:focus-visible]:bg-muted/50 has-[a:focus-visible]:shadow-[inset_0_0_0_2px_var(--ring)]">
+            // A click on any cell opens the permit. The plate stays the link for keyboards and screen readers.
+            <TableRow key={permit.id} className="cursor-pointer hover:bg-muted/50 has-[a:focus-visible]:bg-muted/50"
+              onClick={(event) => {
+                if (!(event.target as Element).closest("a, button, [role=menu]")) router.push(permitHref(permit.id), { scroll: false });
+              }}>
               <TableCell className="whitespace-normal">
                 <Link href={permitHref(permit.id)} prefetch={false} scroll={false} id={`permit-${permit.id}`}
                   aria-label={`Open permit ${permit.code} for ${permit.plate}`}
-                  className="font-semibold break-words outline-none after:absolute after:inset-0 after:content-['']">{permit.plate}</Link>
+                  className="font-semibold break-words hover:underline">{permit.plate}</Link>
                 <p className="text-xs text-muted-foreground">{permit.code}</p>
               </TableCell>
               <TableCell className="hidden whitespace-normal break-all lg:table-cell">{permit.email}</TableCell>
