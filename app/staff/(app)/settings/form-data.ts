@@ -25,7 +25,6 @@ export function parseSettingsForm(form: FormData) {
     return typeof value === "string" ? value.trim() : "";
   };
   const input = {
-    payWithinMinutes: form.has("payWithinMinutes") ? wholeNumber(read("payWithinMinutes")) : 30,
     lotDirections: read("lotDirections"),
     propertyName: read("propertyName"),
     capacity: wholeNumber(read("capacity")),
@@ -44,9 +43,6 @@ export function parseSettingsForm(form: FormData) {
 
   const parsed = settingsSchema.safeParse(input);
   const fieldErrors = parsed.success ? {} : z.flattenError(parsed.error).fieldErrors;
-  if (!Number.isInteger(input.payWithinMinutes) || input.payWithinMinutes < 5 || input.payWithinMinutes > 240) {
-    Object.assign(fieldErrors, { payWithinMinutes: ["Enter a whole number of minutes from 5 to 240."] });
-  }
   if (input.lotDirections.length > 500) Object.assign(fieldErrors, { lotDirections: ["Keep directions to 500 characters or fewer."] });
   const messages: Record<string, string> = {
     propertyName: "Enter a property name of 160 characters or fewer.",
@@ -85,6 +81,6 @@ export function parseSettingsForm(form: FormData) {
     fieldErrors.overnightDurations = ["Enter durations of 365 nights or less."];
   }
 
-  if (parsed.success && Object.keys(fieldErrors).length === 0) return { success: true as const, data: { ...parsed.data, payWithinMinutes: input.payWithinMinutes, lotDirections: input.lotDirections } };
+  if (parsed.success && Object.keys(fieldErrors).length === 0) return { success: true as const, data: { ...parsed.data, lotDirections: input.lotDirections } };
   return { success: false as const, fieldErrors };
 }

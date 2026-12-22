@@ -1,3 +1,4 @@
+import { PAY_WITHIN_MINUTES } from "@/lib/parking";
 import { RememberedParking } from "./remembered-parking";
 import { getStripeAccount } from "@/lib/server/stripe-account";
 import { expectedReservationErrors } from "@/lib/server/checkout";
@@ -27,5 +28,5 @@ export default async function RegistrationPage({ params, searchParams }: { param
   if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell brand={brand}><Unavailable /></GuestShell>;
   const account = await withPropertySlug(property, getStripeAccount);
   if (!account?.chargesEnabled) return <GuestShell brand={brand}><p role="status">{expectedReservationErrors.payments_not_configured}</p></GuestShell>;
-  return <GuestShell brand={brand}><div className="mb-7"><h1 className="text-2xl font-semibold tracking-tight">Register your parking</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">Enter your vehicle details and choose how long you need.</p></div><RememberedParking property={property} /><section className="rounded-xl border bg-white p-5 sm:p-7"><p className="mb-4 text-sm font-medium">Pay within {settings.payWithinMinutes} minutes of parking.</p><ParkingForm prefill={prefill} register={registerAction.bind(null, property)} settings={settings} initialNow={new Date().toISOString()} /></section></GuestShell>;
+  return <GuestShell brand={brand}><div className="mb-7"><h1 className="text-2xl font-semibold tracking-tight">Register your parking</h1><p className="mt-2 text-sm leading-6 text-muted-foreground">Enter your vehicle details and choose how long you need.</p></div><RememberedParking property={property} /><section className="rounded-xl border bg-white p-5 sm:p-7"><p className="mb-4 text-sm font-medium">Pay within {PAY_WITHIN_MINUTES} minutes of parking.</p><ParkingForm prefill={prefill} register={registerAction.bind(null, property)} settings={settings} initialNow={new Date().toISOString()} /></section></GuestShell>;
 }

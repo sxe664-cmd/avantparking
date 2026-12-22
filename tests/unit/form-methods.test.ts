@@ -57,8 +57,8 @@ vi.mock("react", async (importOriginal) => {
 });
 
 const now = "2026-12-05T18:00:00Z";
-const settings: Settings & {payWithinMinutes:number;lotDirections:string} = {
-  payWithinMinutes:30,lotDirections:"",
+const settings: Settings & {lotDirections:string} = {
+  lotDirections:"",
   id: 1, propertyName: "Hotel", capacity: 20, hourlyRateCents: 500, nightlyRateCents: 2000,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 15,

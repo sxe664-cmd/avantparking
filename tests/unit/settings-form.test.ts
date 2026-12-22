@@ -42,12 +42,6 @@ it("preserves existing saves for disabled modes", () => {
   expect(parseSettings({ overnightEnabled: "", nightlyRateCents: "1000.01" }).success).toBe(true);
 });
 
- it.each(["4", "241", "5.5", "no", ""])("rejects an invalid pay window %s", value => {
-  expect(parseSettings({payWithinMinutes:value})).toEqual({success:false,fieldErrors:{payWithinMinutes:["Enter a whole number of minutes from 5 to 240."]}});
-});
-it.each(["5", "240"])("accepts pay window boundary %s and directions", value => {
-  expect(parseSettings({payWithinMinutes:value, lotDirections:"Take the north entrance."})).toMatchObject({success:true,data:{payWithinMinutes:Number(value),lotDirections:"Take the north entrance."}});
-});
 it("accepts empty and 500-character directions and refuses 501", () => {
   expect(parseSettings({lotDirections:""})).toMatchObject({success:true,data:{lotDirections:""}});
   expect(parseSettings({lotDirections:"a".repeat(500)}).success).toBe(true);

@@ -112,3 +112,6 @@ Stripe account safety in `tests/server/stripe-convergence.test.ts` covers perman
 
 - tests/server/staff-access.test.ts checks scoped listing and removal, self-removal refusal, next-request denial, preserved staff history, rejoining and membership audit counts.
 Monitoring gaps: checkout tests cover failed and canceled Stripe refunds through the webhook and fake Slack; cron-properties tests cover persisted finish, startup grace, missed-run alerts and HTTP 200; notification tests cover the five money incident kinds through fake Slack and SMTP, repeat suppression, and absent Brevo or Slack configuration.
+
+- `tests/server/guest-payment-readiness.test.tsx` checks the fixed "Pay within 5 minutes of parking." wording on the guest page and printed sign. `tests/db/guest-pay-window.test.ts` checks optional directions, property isolation, audit events and the 500-character limit.
+Mutation check for the fixed payment window: changing `PAY_WITHIN_MINUTES` from 5 to 6 failed both page and sign wording tests (2 failed, 7 passed). Restored to 5.

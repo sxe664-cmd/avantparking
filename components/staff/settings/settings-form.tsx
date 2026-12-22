@@ -10,7 +10,7 @@ import type { ActionResult, SettingsInput } from "@/lib/types";
 
 import type { LotSettings } from "@/lib/server/settings";
 
-type FieldName = keyof SettingsInput | "payWithinMinutes" | "lotDirections";
+type FieldName = keyof SettingsInput | "lotDirections";
 
 const sectionClass = "space-y-5 p-5 sm:p-6";
 const timezoneNames: Record<string, string> = {
@@ -142,9 +142,6 @@ export function SettingsForm({
             {textField("checkoutTime", "Overnight checkout time", {
               type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
             })}
-            {textField("payWithinMinutes", "Pay within (minutes)", {
-              type: "number", min: 5, max: 240, step: 1, defaultValue: settings.payWithinMinutes,
-            }, "Time guests have to pay after parking. They can pay where they have a signal or Wi-Fi.")}
             <div className="min-w-0 space-y-2">
               <Label htmlFor="lotDirections">Directions to the lot</Label>
               <textarea {...fieldProps("lotDirections")} defaultValue={settings.lotDirections} maxLength={500} rows={3}

@@ -25,7 +25,7 @@ const settings: LotSettings = {
   id: 1, propertyName: "Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
   hourlyRateCents: 300, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
   hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-  notifyExpiring: true, notifyExpired: true, payWithinMinutes: 30, lotDirections: "North entrance",
+  notifyExpiring: true, notifyExpired: true, lotDirections: "North entrance",
 };
 const zones = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "UTC"];
 const form = () => renderToStaticMarkup(<SettingsForm settings={settings} timezones={zones} qrSection={<section>QR code</section>} />);
@@ -37,7 +37,7 @@ it("saves every field in the grouped settings form through its single save", asy
   const group = page.getByRole("group", { name: "Property, rates and notifications" });
   expect(await group.getByRole("button", { name: "Save settings", exact: true }).count()).toBe(1);
   await page.getByLabel("Property name", { exact: true }).fill("Updated Hotel");
-  await page.getByLabel("Pay within (minutes)").fill("45");
+  expect(await page.getByLabel("Pay within (minutes)").count()).toBe(0);
   await page.getByLabel("Directions to the lot").fill("South entrance");
   await page.getByLabel("Hourly rate (USD)").fill("9.00");
   const entries = await save.evaluate(button => Array.from(new FormData((button as HTMLButtonElement).form!).entries()));
@@ -48,7 +48,7 @@ it("saves every field in the grouped settings form through its single save", asy
     propertyName: "Updated Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
     hourlyRateCents: 900, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
     hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-    notifyExpiring: true, notifyExpired: true, payWithinMinutes: 45, lotDirections: "South entrance",
+    notifyExpiring: true, notifyExpired: true, lotDirections: "South entrance",
   }, "staff-1");
 });
 
