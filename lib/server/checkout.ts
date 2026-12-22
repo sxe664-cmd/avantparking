@@ -78,9 +78,11 @@ function checkoutQuote(settings: Settings, mode: ParkingMode, quantity: number, 
   return priced;
 }
 
+const CHECKOUT_HOLD_MINUTES = 5;
+
 function deadlines() {
   const expiresAt = Math.ceil(Date.now() / 1000) + 31 * 60;
-  return { expiresAt, holdUntil: new Date((expiresAt + 5 * 60) * 1000).toISOString() };
+  return { expiresAt, holdUntil: new Date(Date.now() + CHECKOUT_HOLD_MINUTES * 60_000).toISOString() };
 }
 
 async function reserve<T extends Reservation>(sql: string, params: unknown[]): Promise<T> {
@@ -313,12 +315,13 @@ export async function resumeCheckout(token: string): Promise<{ url: string }> {
 export async function runCheckoutJob(deadline: number): Promise<void> {
   const operationBudget = 2 * STRIPE_REQUEST_TIMEOUT_MS + 2 * DB_QUERY_BUDGET_MS;
   if (deadline - performance.now() < DB_QUERY_BUDGET_MS + operationBudget) return;
-  const orders = await query<{ id: string; stripeSessionId: string; status: string }>(`
+  const orders = await query<Pick<Order, "id" | "stripeSessionId" | "status" | "holdExpiresAt"> & { stripeSessionId: string }>(`
     WITH due AS (
       SELECT id FROM orders
       WHERE method='stripe' AND stripe_session_id IS NOT NULL
         AND status IN ('pending','void') AND stripe_session_closed_at IS NULL
-        AND coalesce(last_stripe_check_at,created_at)<now()-interval '2 minutes'
+        AND (coalesce(last_stripe_check_at,created_at)<now()-interval '2 minutes'
+          OR (hold_expires_at<=now() AND (last_stripe_check_at IS NULL OR last_stripe_check_at<hold_expires_at)))
       ORDER BY coalesce(last_stripe_check_at,created_at),id LIMIT 10 FOR UPDATE SKIP LOCKED
     ) UPDATE orders o SET last_stripe_check_at=now() FROM due WHERE o.id=due.id RETURNING o.*
   `);
@@ -339,7 +342,7 @@ export async function runCheckoutJob(deadline: number): Promise<void> {
       await settle(stripe, session, deadline);
       return;
     }
-    if (session.status === "open" && order.status === "void") {
+    if (session.status === "open" && (order.status === "void" || (order.holdExpiresAt && Date.parse(order.holdExpiresAt) <= Date.now()))) {
       session = await stripe.checkout.sessions.expire(session.id);
     }
     if (session.status === "expired") {

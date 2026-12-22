@@ -204,6 +204,47 @@ function markPaid(session: SyntheticSession) {
   session.payment_status = "paid";
 }
 
+describe.each(["initial", "extension"] as const)("five-minute %s checkout hold", (kind) => {
+  async function checkout() {
+    if (kind === "initial") return (await open()).session;
+    const { token } = await paidOrder();
+    const { url } = await startExtension(token, 60, "hourly");
+    return [...sessions.values()].find(session => session.url === url)!;
+  }
+
+  it("holds the space for five minutes while keeping Stripe's supported expiry", async () => {
+    const before = Date.now();
+    const session = await checkout();
+    const after = Date.now();
+    const { rows: [order] } = await db.pool.query("SELECT hold_expires_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.hold_expires_at.getTime()).toBeGreaterThanOrEqual(before + 5 * 60_000);
+    expect(order.hold_expires_at.getTime()).toBeLessThanOrEqual(after + 5 * 60_000);
+    expect(Number(session.form.get("expires_at"))).toBeGreaterThanOrEqual(Math.floor(before / 1000) + 31 * 60);
+    expect(Number(session.form.get("expires_at"))).toBeLessThanOrEqual(Math.ceil(after / 1000) + 31 * 60);
+  });
+
+  it("expires a lapsed hold despite a recent Stripe check before the lapse", async () => {
+    const session = await checkout();
+    await db.pool.query(`UPDATE orders SET hold_expires_at=now()-interval '10 seconds',
+      last_stripe_check_at=now()-interval '20 seconds' WHERE id=$1`, [session.metadata.order_id]);
+    await runCheckoutJob(performance.now() + 120_000);
+    expect(session.status).toBe("expired");
+    const { rows: [order] } = await db.pool.query("SELECT status,stripe_session_closed_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.status).toBe("void");
+    expect(order.stripe_session_closed_at).not.toBeNull();
+  });
+
+  it("keeps a still-held pending checkout open", async () => {
+    const session = await checkout();
+    await db.pool.query("UPDATE orders SET last_stripe_check_at=now()-interval '3 minutes' WHERE id=$1", [session.metadata.order_id]);
+    await runCheckoutJob(performance.now() + 120_000);
+    expect(session.status).toBe("open");
+    const { rows: [order] } = await db.pool.query("SELECT status,last_stripe_check_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.status).toBe("pending");
+    expect(order.last_stripe_check_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+});
+
 it("does not acknowledge a paid checkout that no property recognizes, so Stripe retries", async () => {
   const unknown = { id: "cs_test_unknown_property_checkout", status: "complete", payment_status: "paid",
     metadata: { order_id: "00000000-0000-4000-8000-00000000abcd" } };
