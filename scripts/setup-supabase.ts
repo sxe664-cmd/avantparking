@@ -66,12 +66,13 @@ export async function verifyStripeAccount(secretKey: string, env: Readonly<Recor
 }
 
 /** Bootstrap only the legacy property's credential; never replace a saved account. */
-export async function seedStripeAccount(client: ClientBase, env: Readonly<Record<string, string | undefined>>) {
+export async function seedStripeAccount(client: ClientBase, env: Readonly<Record<string, string | undefined>>, log: (message: string) => void = console.log) {
   if (!env.STRIPE_SECRET_KEY) return;
   const existing = await client.query("SELECT secret_key_ciphertext FROM public.stripe_accounts WHERE property_id=1");
   if (existing.rows.length) {
     const savedKey = env.MAIL_SECRET_KEY ? decryptAccountSecret(existing.rows[0].secret_key_ciphertext, "stripe:1:secret-key", accountEncryptionKey(env.MAIL_SECRET_KEY)) : null;
-    if (savedKey !== env.STRIPE_SECRET_KEY.trim()) throw new StaffSetupError("Property 1 already has a Stripe key. To change it, paste the new key in Settings.");
+    // Staff own the key once it is saved, so setup never overwrites it; a new key goes in through Settings.
+    if (savedKey !== env.STRIPE_SECRET_KEY.trim()) log("Property 1 keeps the Stripe key saved in its Settings. To change it, paste the new key there.");
     return;
   }
   if (!/^(sk|rk)_(test|live)_.+/.test(env.STRIPE_SECRET_KEY) || !env.MAIL_SECRET_KEY || env.MAIL_SECRET_KEY.trim().length < 32) {
@@ -98,7 +99,7 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
     throw new StaffSetupError((error as Error).message);
   }
   await applyMigrations(client);
-  await seedStripeAccount(client, env);
+  await seedStripeAccount(client, env, log);
   await client.query('UPDATE public.signup_policy SET email_domain = $1, allowed_emails = $2', [domain, allowed]);
   if (env.STAFF_EMAIL) {
     if (domain && !env.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) {
