@@ -203,7 +203,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     step = 'provision database and cron';
     await deps.provision(env);
     step = 'deploy Lightsail app';
-    await deps.deploy(cwd);
+    await deps.deploy(cwd).catch((error: Error) => { throw new SetupError(error.message); });
     step = 'remove replaced Stripe webhooks';
     for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);

@@ -15,6 +15,8 @@ export function authConfig(env: Env, site: string) {
     smtp_pass: env.SMTP_KEY,
     smtp_admin_email: env.MAIL_FROM,
     smtp_sender_name: 'Avant Parking',
+    // Supabase keeps 2 emails an hour until told otherwise, which a few staff sign-ups use up.
+    rate_limit_email_sent: 30,
   };
 }
 
