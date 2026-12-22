@@ -22,7 +22,7 @@ export function ParkingSign({ brand, qr, settings }: { brand: Brand; qr: { png: 
       <article className={styles.sign} aria-labelledby="sign-title">
         <header className={styles.top}>
           <Image src={logo.src} alt={logo.alt} width={240} height={120} unoptimized loading="eager" className={styles.logo} />
-          <p className={styles.property}>{brand.name}</p>
+          {!brand.hasLogo && <p className={styles.property}>{brand.name}</p>}
           <h2 id="sign-title" className={styles.title}>Pay for parking</h2>
         </header>
         <Image src={qr.png} unoptimized loading="eager" alt={`QR code that opens ${qr.url}`} width={600} height={600} className={styles.qr} />

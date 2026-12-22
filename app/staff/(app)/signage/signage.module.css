@@ -23,7 +23,7 @@
 }
 
 .top { display: grid; justify-items: center; gap: 1.6cqw; }
-.logo { width: auto; height: 11cqw; object-fit: contain; }
+.logo { width: auto; height: 15cqw; max-width: 60cqw; object-fit: contain; }
 .property { margin-top: 1.5cqw; font-size: 3.6cqw; font-weight: 600; letter-spacing: 0.02em; color: #3c5570; }
 .title { font-size: 10.5cqw; font-weight: 700; line-height: 1; letter-spacing: -0.035em; }
 

@@ -28,7 +28,7 @@ test("the property picker shows each property's logo beside its name", async () 
   expect(markup).toContain("Plain Inn");
 });
 
-test("after picking, the setup header shows the chosen property's logo and name", async () => {
+test("after picking, the setup header shows the chosen property's logo, which already carries its name", async () => {
   auth.findStaff.mockResolvedValue({ userId: "user", propertyId: hotel.id });
   auth.setupProperty.mockResolvedValue(hotel);
   const markup = renderToStaticMarkup(await SetupPage());
@@ -36,7 +36,7 @@ test("after picking, the setup header shows the chosen property's logo and name"
   expect(markup).toContain('alt="Hotel &amp; Spa"');
   expect(markup).not.toContain('alt="AvantStay"');
   expect(markup).not.toContain(hotel.timezone);
-  expect(markup.match(/Hotel &amp; Spa/g)).toHaveLength(2);
+  expect(markup.match(/Hotel &amp; Spa/g)).toHaveLength(1);
 });
 
 test("setup shows progress, lot defaults and Back", async () => {

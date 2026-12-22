@@ -29,7 +29,7 @@ function layout(title: string, intro: string, [property, ...details]: string[], 
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;font-family:Helvetica,Arial,sans-serif">
 <tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #e5e5e5;border-top:4px solid ${navy};border-radius:12px">
-<tr><td align="center" style="padding:32px 32px 8px"><img src="cid:logo" width="120" alt="${escape(logoLabel)}" style="display:block;border:0;color:${navy};font-size:20px"></td></tr>
+<tr><td align="center" style="padding:32px 32px 8px"><img src="cid:logo" height="56" alt="${escape(logoLabel)}" style="display:block;border:0;color:${navy};font-size:20px"></td></tr>
 <tr><td align="center" style="padding:16px 24px 0">
 <p style="margin:0;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#595959">${escape(property)}</p>
 <h1 style="margin:8px 0;font-size:22px;color:${navy}">${escape(title)}</h1>

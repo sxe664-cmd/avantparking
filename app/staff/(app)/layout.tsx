@@ -16,8 +16,9 @@ export default async function StaffLayout({ children }: { children: React.ReactN
       <header className={`${styles.staff} border-b bg-card print:hidden`}>
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-6">
           <Link href="/staff" className="flex min-w-0 flex-1 items-center gap-3 sm:flex-none">
-            <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={64} height={44} unoptimized className="h-11 w-16 shrink-0 object-contain" />
-            <span className="max-w-48 truncate text-sm font-medium">{brand.name}</span>
+            <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={176} height={56} unoptimized className="h-14 w-auto max-w-44 shrink-0 object-contain object-left" />
+            {/* A property logo already shows the name; the AvantStay fallback does not. */}
+            {!brand.hasLogo && <span className="max-w-48 truncate text-sm font-medium">{brand.name}</span>}
           </Link>
           <StaffNav />
           <SignOutButton compact />

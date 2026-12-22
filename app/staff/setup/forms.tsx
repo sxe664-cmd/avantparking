@@ -28,7 +28,7 @@ export function PropertyForm({ properties }: { properties: (SetupProperty & { re
         {matching.map(property => (
           <label key={property.id} className="flex cursor-pointer items-center gap-3 rounded-md border p-3 has-checked:border-primary">
             <input type="radio" name="propertyId" value={property.id} checked={selected === property.id} onChange={() => setSelected(property.id)} />
-            <Image src={brandLogo(property).src} alt="" width={48} height={32} unoptimized className="h-8 w-12 shrink-0 object-contain" />
+            <Image src={brandLogo(property).src} alt="" width={80} height={40} unoptimized className="h-10 w-20 shrink-0 object-contain" />
             <span>{property.name}</span>
             {property.ready && <span className="ml-auto text-sm text-muted-foreground">Already set up</span>}
           </label>
