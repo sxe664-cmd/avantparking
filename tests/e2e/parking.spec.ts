@@ -59,6 +59,8 @@ async function capture(page: Page, name: string, overlay = false) {
   for (const size of sizes) {
     await page.setViewportSize(size);
     if (size === sizes[0]) {
+      // A fading dialog blends with the backdrop, so axe would measure colors no one sees once it settles.
+      await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
       const { violations } = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
         .analyze();
