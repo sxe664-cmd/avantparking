@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { DB_QUERY_BUDGET_MS, query } from "../../lib/db";
+import { DB_QUERY_BUDGET_MS, query, useTestProperty as setTestProperty } from "../../lib/db";
 import { runCheckoutJob } from "../../lib/server/checkout";
 import { sendPermitEmail } from "../../lib/server/email";
 import { runNotificationJob } from "../../lib/server/notifications";
@@ -87,6 +87,7 @@ test("cron defers refund pagination until another run can finish it", async () =
 });
 
 function mockStripeRefund(providerStatus: "pending" | "succeeded") {
+  setTestProperty(1);
   const refundId = "refund-1";
   const providerId = "re_test_1";
   const refund = { id: refundId, status: "pending", stripeRefundId: null as string | null };

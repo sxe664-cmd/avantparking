@@ -1,3 +1,5 @@
+import Stripe from "stripe";
+import { accountEncryptionKey, encryptAccountSecret, decryptAccountSecret } from "../lib/server/account-cipher";
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,6 +51,44 @@ export async function runMigration(client: ClientBase, sql: string) {
   await client.query('DROP FUNCTION pg_temp.parking_run_migration(text)');
 }
 
+export function stripeAccountClient(secretKey: string, env: Readonly<Record<string, string | undefined>>) {
+  if (!/^(sk|rk)_(test|live)_\S+$/.test(secretKey)) throw new TypeError("Stripe did not accept that key. Copy the secret key from your Stripe dashboard and try again.");
+  const base = env.STRIPE_API_BASE;
+  if (base && /^(sk|rk)_live_/.test(secretKey)) throw new Error("Live payments cannot use a test payment server.");
+  const url = base ? new URL(base) : null;
+  if (url && (!["http:", "https:"].includes(url.protocol) || !["/", "/v1", "/v1/"].includes(url.pathname) || url.search || url.hash || url.username || url.password)) throw new Error("The test payment server address is invalid.");
+  return new Stripe(secretKey, { timeout: 5000, maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(),
+    ...(url ? { host: url.hostname, port: url.port, protocol: url.protocol === "http:" ? "http" as const : "https" as const } : {}) });
+}
+
+export async function verifyStripeAccount(secretKey: string, env: Readonly<Record<string, string | undefined>>) {
+  return stripeAccountClient(secretKey, env).accounts.retrieve(null);
+}
+
+/** Bootstrap only the legacy property's credential; never replace a saved account. */
+export async function seedStripeAccount(client: ClientBase, env: Readonly<Record<string, string | undefined>>) {
+  if (!env.STRIPE_SECRET_KEY) return;
+  const existing = await client.query("SELECT secret_key_ciphertext FROM public.stripe_accounts WHERE property_id=1");
+  if (existing.rows.length) {
+    const savedKey = env.MAIL_SECRET_KEY ? decryptAccountSecret(existing.rows[0].secret_key_ciphertext, "stripe:1:secret-key", accountEncryptionKey(env.MAIL_SECRET_KEY)) : null;
+    if (savedKey !== env.STRIPE_SECRET_KEY.trim()) throw new StaffSetupError("Property 1 already has a Stripe key. To change it, paste the new key in Settings.");
+    return;
+  }
+  if (!/^(sk|rk)_(test|live)_.+/.test(env.STRIPE_SECRET_KEY) || !env.MAIL_SECRET_KEY || env.MAIL_SECRET_KEY.trim().length < 32) {
+    throw new Error("Payment setup needs a valid Stripe key and account encryption secret.");
+  }
+  let verified: Stripe.Account;
+  try { verified = await verifyStripeAccount(env.STRIPE_SECRET_KEY.trim(), env); }
+  catch { throw new StaffSetupError("Stripe could not verify the payment key. Check the secret key in your Stripe dashboard and try setup again."); }
+  const ciphertext = encryptAccountSecret(env.STRIPE_SECRET_KEY.trim(), "stripe:1:secret-key", accountEncryptionKey(env.MAIL_SECRET_KEY));
+  await client.query(`WITH saved AS (
+    INSERT INTO public.stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id,charges_enabled,details_reason)
+    VALUES (1,$1,$2,$3,$4,$5) ON CONFLICT (property_id) DO NOTHING RETURNING property_id
+  ) INSERT INTO public.audit_events(property_id,permit_id,actor,action)
+    SELECT property_id,NULL,'system','stripe_account_saved' FROM saved`,
+  [ciphertext, /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY.trim()), verified.id, verified.charges_enabled === true, verified.requirements?.disabled_reason ?? null]);
+}
+
 export class StaffSetupError extends Error {}
 
 export async function provision(client: ClientBase, env: Readonly<Record<string, string | undefined>> = process.env, log = console.log) {
@@ -57,6 +97,7 @@ export async function provision(client: ClientBase, env: Readonly<Record<string,
     throw new StaffSetupError((error as Error).message);
   }
   await applyMigrations(client);
+  await seedStripeAccount(client, env);
   await client.query('UPDATE public.signup_policy SET email_domain = $1', [domain]);
   if (env.STAFF_EMAIL) {
     if (domain && !env.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) {

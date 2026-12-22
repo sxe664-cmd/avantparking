@@ -1,3 +1,4 @@
+import Stripe from "stripe";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
@@ -7,6 +8,7 @@ vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
   if (injected.outage) throw new Error("database unavailable");
   if (sql.includes("SELECT id FROM properties")) return [{id:1}];
   if (sql.includes("SELECT name FROM properties")) return [{name:"Fault Hotel"}];
+  if (sql.includes("FROM refunds r")) return [];
   if (sql.includes("incident_alert_limits")) return [{kind:"claimed"}];
   if (injected.fail) throw new Error("unique-guest@example.test SECRETPLATE");
   return [];
@@ -38,8 +40,8 @@ test("a thrown real cron job reports scheduled_job_failed and preserves HTTP 500
   expect((await cron(new Request("http://localhost/api/cron",{method:"POST",headers:{authorization:"Bearer synthetic-cron"}}))).status).toBe(500);
   await flushIncidents(); received("scheduled_job_failed");
 });
-test("Stripe initialization failure reports stripe_webhook_failed through the route", async () => {
-  expect((await webhook(new Request("http://localhost/api/stripe/webhook",{method:"POST",headers:{"stripe-signature":"synthetic"}}))).status).toBe(500);
+test("Stripe processing failure reports stripe_webhook_failed through the route", async () => {
+  expect((await webhook(failedWebhookRequest())).status).toBe(500);
   await flushIncidents(); received("stripe_webhook_failed");
 });
 test("a failed post-settlement notification job reports notification_job_failed", async () => {
@@ -68,7 +70,9 @@ test("database outage still posts once for two identical incidents", async () =>
 test("missing webhook configuration is reported without changing 500 wording", async () => {
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "");
   try {
-    const response = await webhook(new Request("http://localhost/api/stripe/webhook",{method:"POST",headers:{"stripe-signature":"synthetic"}}));
+    const request = failedWebhookRequest();
+    vi.spyOn(request, "text").mockRejectedValueOnce(new Error("unique-guest@example.test SECRETPLATE"));
+    const response = await webhook(request);
     expect(response.status).toBe(500);
     expect(await response.text()).toBe("STRIPE_WEBHOOK_SECRET is required.");
     await flushIncidents(); received("stripe_webhook_failed");
@@ -83,9 +87,25 @@ test("webhook 500 returns before slow DB claims and hanging Slack", async () => 
   injected.slow = true; slack.state.hang = true;
   const start = performance.now();
   try {
-    const response = await webhook(new Request("http://localhost/api/stripe/webhook", {method:"POST",headers:{"stripe-signature":"synthetic"}}));
+    const request = failedWebhookRequest();
+    vi.spyOn(request, "text").mockRejectedValueOnce(new Error("unique-guest@example.test SECRETPLATE"));
+    const response = await webhook(request);
     expect(response.status).toBe(500);
     expect(await response.text()).toBe("Stripe webhook processing failed");
     expect(performance.now()-start).toBeLessThan(800);
   } finally { injected.slow = false; slack.state.hang = false; }
 }, 15000);
+
+function failedWebhookRequest() {
+  const payload = JSON.stringify({type:"checkout.session.completed",data:{object:{id:"cs_failure",metadata:{order_id:"order_failure"}}}});
+  return new Request("http://localhost/api/stripe/webhook", {method:"POST",body:payload,headers:{
+    "stripe-signature": new Stripe("sk_test_signer").webhooks.generateTestHeaderString({payload,secret:"synthetic-hook"}),
+  }});
+}
+
+
+test("Stripe account job failures keep their job label", async () => {
+ reportIncident({kind:"scheduled_job_failed",job:"stripe_account",error:new Error("failed")});
+ await flushIncidents();
+ expect(JSON.stringify([slack.messages,log.mock.calls])).toContain('stripe_account');
+});

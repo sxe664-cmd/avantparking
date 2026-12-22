@@ -41,3 +41,9 @@ it("preserves existing saves for disabled modes", () => {
   expect(parseSettings({ overnightEnabled: "", nightlyRateCents: "0", overnightDurations: "100000001" }).success).toBe(true);
   expect(parseSettings({ overnightEnabled: "", nightlyRateCents: "1000.01" }).success).toBe(true);
 });
+
+it("accepts empty and 500-character directions and refuses 501", () => {
+  expect(parseSettings({lotDirections:""})).toMatchObject({success:true,data:{lotDirections:""}});
+  expect(parseSettings({lotDirections:"a".repeat(500)}).success).toBe(true);
+  expect(parseSettings({lotDirections:"a".repeat(501)})).toEqual({success:false,fieldErrors:{lotDirections:["Keep directions to 500 characters or fewer."]}});
+});

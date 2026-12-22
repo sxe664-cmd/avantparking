@@ -9,8 +9,8 @@ import type { DashboardData } from "@/app/staff/dashboard-data";
 import { StaffStatus } from "./staff-status";
 import { permitTimeLeft } from "./permit-time";
 
-export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, baseHref }: {
-  permits: DashboardData["permits"]; serverNow: number; reminderMinutes: number; timezone: string; baseHref: string;
+export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, baseHref, hasPermits }: {
+  permits: DashboardData["permits"]; serverNow: number; reminderMinutes: number; timezone: string; baseHref: string; hasPermits: boolean;
 }) {
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
@@ -50,7 +50,7 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
             </TableRow>
           );
         })}
-        {!permits.length && <TableRow><TableCell colSpan={4} className="h-24 text-center text-muted-foreground">No permits match these filters.</TableCell></TableRow>}
+        {!permits.length && <TableRow><TableCell colSpan={4} className="h-24 whitespace-normal text-center text-muted-foreground">{hasPermits ? "No permits match these filters." : "No cars parked yet. New permits appear here when guests pay."}</TableCell></TableRow>}
       </TableBody>
     </Table>
   );

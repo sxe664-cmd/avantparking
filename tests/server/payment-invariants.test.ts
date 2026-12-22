@@ -1,3 +1,4 @@
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import Stripe from 'stripe';
@@ -8,6 +9,7 @@ import { startCheckout, startExtension, resumeCheckout, releaseHold, settleCheck
 import { cancelPermit, refundOrder } from '@/lib/server/staff';
 import { seedOtherProperties, startDatabase } from '../db/harness';
 import { useTestProperty } from '@/lib/db';
+import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 
 // Independent provider ledger: failed responses do not roll back accepted money movements.
 type Session = { id: string; url: string; status: string; payment_status: string; payment_intent: string;
@@ -33,6 +35,9 @@ const fake = createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk.toString();
   const form = new URLSearchParams(body);
+  if (request.url === "/v1/account") return send(200, { id: "acct_invariants", charges_enabled: true });
+  if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_invariants", secret: "whsec_invariants" });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "GET") return send(200, { id: "we_invariants", url: "https://parking.example/api/stripe/webhook/sense28", enabled_events: ["account.updated"] });
   const url = new URL(request.url!, 'http://localhost');
   const write = request.method === 'POST';
   if (fault === 'before') return fail();
@@ -95,6 +100,8 @@ beforeAll(async () => {
     CRON_SECRET: 'invariant-cron-secret', STRIPE_API_BASE: `http://127.0.0.1:${address.port}`,
   })) vi.stubEnv(name, value);
   useTestProperty(1);
+  vi.stubEnv('MAIL_SECRET_KEY', 'invariant encryption secret for payments');
+  await saveStripeAccount({secretKey: 'sk_test_invariant_judge'}, staff);
   await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staff, 'judge@example.com']);
 });
 
@@ -141,9 +148,9 @@ async function act(a: Action) {
   const registration = { plate: `CAR${a.target % 3}`, make: 'Toyota',
     email: a.caps ? `GUEST${a.target % 3}@EXAMPLE.COM` : `guest${a.target % 3}@example.com`, mode: 'hourly' as const, quantity: 60 };
   switch (a.kind) {
-    case 'book': reachable.add((await startCheckout(registration)).url); break;
+    case 'book': reachable.add((await startCheckout(registration, TERMS_VERSION)).url); break;
     case 'double': {
-      const results = await Promise.allSettled([startCheckout(registration), startCheckout(registration)]);
+      const results = await Promise.allSettled([startCheckout(registration, TERMS_VERSION), startCheckout(registration, TERMS_VERSION)]);
       for (const result of results) if (result.status === 'fulfilled') reachable.add(result.value.url);
       break;
     }
@@ -270,3 +277,4 @@ it('judges 240 reproducible messy payment sequences and shrinks each violation c
   console.log('PAYMENT FAILING SEEDS', JSON.stringify(failures.map(f => ({ seed: f.seed, errors: f.errors }))));
   expect(failures.length, `PAYMENT VIOLATIONS (all seeds and actions): ${JSON.stringify(failures)}`).toBe(0);
 }, 240_000);
+

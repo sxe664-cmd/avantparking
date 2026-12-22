@@ -18,7 +18,7 @@ const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
 });
 
 vi.mock("next/headers", () => ({ cookies: async () => cookieStore }));
-vi.mock("@/lib/db", () => ({ query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 
 let changePassword: typeof import("@/app/staff/(app)/settings/actions").changePassword;
 let setPassword: typeof import("@/app/staff/set-password/actions").setPassword;
@@ -121,7 +121,7 @@ beforeAll(async () => {
 beforeEach(() => {
   cookies.clear();
   cookieWrites.length = 0;
-  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1 }] : id === staff.userId ? [staff] : []);
+  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1, lotSaved: true, completed: true }] : id === staff.userId ? [staff] : []);
 });
 
 afterEach(() => vi.unstubAllGlobals());

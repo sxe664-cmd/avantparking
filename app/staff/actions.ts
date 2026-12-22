@@ -1,4 +1,8 @@
 "use server";
+import { query } from "@/lib/db";
+import { requireCheckoutCharges } from "@/lib/server/checkout";
+import { getMailAccount } from "@/lib/server/mail-account";
+import { sendPayLinkEmail } from "@/lib/server/email";
 import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
@@ -10,6 +14,44 @@ import type { ActionResult } from "@/lib/types";
 import { cancelSchema, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "@/lib/validation";
 
 const uuid = z.uuid();
+const payLinkSchema = z.object({
+  plate: staffCreateSchema.shape.plate,
+  email: staffCreateSchema.shape.email,
+});
+
+export async function sendPayLink(input: unknown): Promise<ActionResult<void>> {
+  return withStaff(async ({ userId }) => mutate(payLinkSchema, input, async (value) => {
+    try { await requireCheckoutCharges(); }
+    catch (error) {
+      if (error instanceof AppError && error.code === "payments_not_configured") {
+        throw new AppError(error.code, "This lot is not taking payments yet. Finish Stripe setup in Settings first.");
+      }
+      throw error;
+    }
+    if (!(await getMailAccount())?.hasPassword) {
+      throw new AppError("mail_not_configured", "Guest emails are off. Connect Brevo in Settings first.");
+    }
+    // Reserve before SMTP so concurrent sends and lost delivery responses cannot bypass the limit.
+    const actor = uuid.parse(userId);
+    try {
+      await query(`DO $pay_link$ BEGIN
+        PERFORM 1 FROM properties WHERE id=current_property_id() FOR UPDATE;
+        IF (SELECT count(*) FROM audit_events WHERE action='pay_link_sent'
+          AND created_at > clock_timestamp() - interval '1 hour') >= 30 THEN
+          RAISE EXCEPTION 'pay_link_rate_limited';
+        END IF;
+        INSERT INTO audit_events(permit_id,actor,action,details,created_at)
+          VALUES(NULL,'${actor}','pay_link_sent','{}'::jsonb,clock_timestamp());
+      END $pay_link$`);
+    } catch (error) {
+      if (error instanceof Error && error.message === "pay_link_rate_limited") {
+        throw new AppError("invalid_input", "This property sent 30 pay links in the last hour. Try again later.");
+      }
+      throw error;
+    }
+    await sendPayLinkEmail(value);
+  }));
+}
 
 async function mutate<T, Data>(
   schema: z.ZodType<T>,

@@ -8,16 +8,18 @@ import { formatDateTime, formatDuration, formatMoney } from "@/lib/format";
 import type { ParkingMode, Quote, Settings } from "@/lib/types";
 import { startServerClock } from "@/lib/countdown";
 import { DurationDial } from "./duration-dial";
-import { PaymentPolicyNotice } from "./legal-links";
-import type { CheckoutResult } from "./quote-confirmation";
+import { useParams } from "next/navigation";
+import { TERMS_VERSION, type CheckoutResult } from "./quote-confirmation";
 import { extendAction } from "@/app/(guest)/actions";
 
 const selectedButton = "aria-pressed:bg-[#02254a] aria-pressed:hover:bg-[#02254a]/90";
 
 type Register = (previous: CheckoutResult, form: FormData) => Promise<CheckoutResult>;
 // A booking form gets `register` already bound to its property by the page; an extension form gets the permit token.
-export function ParkingForm({ settings, initialNow, register, extension }: { settings: Settings; initialNow: string } & ({ register: Register; extension?: undefined } | { register?: undefined; extension: { token: string; endsAt: string } })) {
+export function ParkingForm({ settings, initialNow, register, extension, prefill }: { settings: Settings; initialNow: string; prefill?: { plate: string; email: string } } & ({ register: Register; extension?: undefined } | { register?: undefined; extension: { token: string; endsAt: string } })) {
   const parkingTypeLabel = useId();
+  const { property } = useParams<{ property?: string }>();
+  const [accepted, setAccepted] = useState(false);
   const modes = (["hourly", "overnight"] as const).filter((value) =>
     value === "hourly" ? settings.hourlyEnabled : settings.overnightEnabled,
   );
@@ -30,7 +32,7 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
   const serverNow = Date.parse(initialNow);
   const [clock, setClock] = useState({ serverNow, now: serverNow });
   const now = clock.serverNow === serverNow ? clock.now : serverNow;
-  const [fields, setFields] = useState({ plate: "", make: "", email: "" });
+  const [fields, setFields] = useState({ plate: prefill?.plate ?? "", make: "", email: prefill?.email ?? "" });
   const [state, action, pending] = useActionState<CheckoutResult, FormData>(extension ? extendAction.bind(null, extension.token) : register, { ok: true });
   useEffect(() => {
     const readNow = isExtension ? startServerClock(serverNow) : Date.now;
@@ -62,7 +64,7 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
       { duration: 400, easing: "cubic-bezier(0.42, 0, 0.2, 1)" },
     );
     const reveal = content.animate(
-      [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+      [{ transform: "translateY(4px)" }, { transform: "translateY(0)" }],
       { duration: 260, easing: "ease-out" },
     );
     resize.onfinish = () => { panel.style.overflow = ""; };
@@ -115,11 +117,6 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
           aria-labelledby={parkingTypeLabel}
           className={`relative isolate grid rounded-full bg-neutral-200/75 p-1 ${modes.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}
         >
-          <div aria-hidden="true" className="pointer-events-none absolute inset-1 z-0">
-            <div className={`relative h-full transition-transform duration-[400ms] ease-[cubic-bezier(0.42,0,0.2,1)] motion-reduce:transition-none ${modes.length === 2 ? "w-1/2" : "w-full"} ${modes.length === 2 && mode === "overnight" ? "transform-[translateX(100%)]" : "transform-[translateX(0%)]"}`}>
-              <div className="absolute inset-x-1 inset-y-0.5 rounded-full border border-transparent shadow-sm [background:linear-gradient(#02254a,#02254a)_padding-box,linear-gradient(to_bottom,#8dc4ee,#01152b)_border-box]" />
-            </div>
-          </div>
           {modes.map((value) => (
             <label key={value} className="relative z-10">
               <input type="radio" name="mode" value={value} checked={mode === value}
@@ -129,7 +126,7 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
                   setMode(value);
                   setQuantity(value === "hourly" ? HOURLY_MIN_MINUTES : overnightDefault);
                 }} />
-              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground transition-colors delay-[100ms] duration-[160ms] ease-in-out peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 motion-reduce:transition-none">
+              <span className="flex h-11 items-center justify-center rounded-full px-4 text-sm font-medium text-muted-foreground peer-checked:bg-[#02254a] peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2">
                 {value === "hourly" ? "Hourly" : "Overnight"}
               </span>
             </label>
@@ -153,9 +150,20 @@ export function ParkingForm({ settings, initialNow, register, extension }: { set
       </fieldset>
     </fieldset>
     <div aria-live="polite" className="border-y py-5">{preview ? <><div className="flex items-center justify-between"><span className="text-sm text-muted-foreground">{extension ? "Extension total" : "Total"}</span><strong className="text-2xl tracking-tight">{formatMoney(preview.amountCents)}</strong></div><p className="mt-3 text-sm leading-6"><span className="text-muted-foreground">{extension ? "New valid until" : "Valid until"}</span><br /><strong className="font-medium">{formatDateTime(preview.endsAt, settings.timezone)}</strong></p></> : <p className="text-sm text-destructive">Parking rates are unavailable. Please contact the front desk.</p>}</div>
+    {!extension && <section aria-label="Review parking terms" className="space-y-4">
+      <ul className="space-y-2 text-sm leading-6">
+        <li>You pay {preview ? formatMoney(preview.unitRateCents) : "the displayed rate"} per {mode === "hourly" ? "hour" : "night"}.</li>
+        <li>Refunds follow the <a className="underline" href={`/${property}/refunds`} target="_blank" rel="noopener noreferrer">refund policy</a>.</li>
+        <li>Staying past your permit&apos;s end time may lead to action under the parking terms.</li>
+      </ul>
+      <input type="hidden" name="termsVersion" value={TERMS_VERSION} />
+      <label className="flex min-h-12 cursor-pointer items-center gap-3 text-sm">
+        <input type="checkbox" name="accepted" value="true" required checked={accepted} onChange={event => setAccepted(event.target.checked)} className="size-5 shrink-0" />
+        <span>I agree to the <a className="underline underline-offset-2" href={`/${property}/terms`} target="_blank" rel="noopener noreferrer">terms</a></span>
+      </label>
+    </section>}
     {!state.ok && <p role="alert" className="rounded-lg border border-destructive/20 bg-red-50 p-4 text-sm leading-6 text-destructive">{state.error}</p>}
     {expired && <p role="alert" className="text-sm text-destructive">Your permit has expired. Please register again for parking.</p>}
-    <Button type="submit" className="h-13 w-full bg-[#02254a] text-base hover:bg-[#02254a]/90" disabled={pending || !preview || Boolean(expired)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
-    <PaymentPolicyNotice />
+    <Button type="submit" className="h-13 w-full bg-[#02254a] text-base hover:bg-[#02254a]/90" disabled={pending || !preview || Boolean(expired) || (!extension && !accepted)}>{pending ? "Opening secure payment…" : `${confirming ? "Confirm updated quote" : extension ? "Pay for extension" : "Continue to payment"} · ${preview ? formatMoney(preview.amountCents) : "—"}`}</Button>
   </form>;
 }

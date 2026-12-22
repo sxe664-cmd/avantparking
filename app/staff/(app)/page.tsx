@@ -1,3 +1,4 @@
+import { getStripeAccount } from "@/lib/server/stripe-account";
 import { z } from "zod";
 import { StaffDashboardView } from "@/components/staff/dashboard-view";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
@@ -12,6 +13,7 @@ export default async function StaffDashboard({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const staff = await requireStaff();
+  const paymentsReady = await withProperty(staff.propertyId, async () => !!(await getStripeAccount())?.chargesEnabled);
   const params = await searchParams;
   const view = dashboardView(params);
   const id = z.uuid().safeParse(params.permit).data;
@@ -23,7 +25,7 @@ export default async function StaffDashboard({ searchParams }: {
 
   return (
     <main className="grid gap-6">
-      <StaffDashboardView initial={snapshot} settings={settings} view={view} />
+      <StaffDashboardView initial={snapshot} paymentsReady={paymentsReady} settings={settings} view={view} />
       {id && !detail && <p role="status" className="text-sm text-muted-foreground">This permit could not be found.</p>}
       {detail && detailStatus && <PermitDetailSheet key={detail.id} permit={detail} status={detailStatus} timezone={settings.timezone} closeHref={dashboardHref(view)} />}
     </main>

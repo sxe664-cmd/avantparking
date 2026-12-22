@@ -34,7 +34,7 @@ beforeEach(async () => {
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
 async function reserve(plate = 'ABC1', email = 'guest@example.com', dbConnection: Pick<typeof db.pool, 'query'> = db.pool) {
-  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',60,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes')`, [plate, email])).rows[0];
+  return (await dbConnection.query(`SELECT * FROM reserve_permit('101',$1,'Ford','Blue',$2,'hourly',60,300,300,date_trunc('minute',now()),date_trunc('minute',now())+interval '1 hour',now()+interval '36 minutes','2026-12-21')`, [plate, email])).rows[0];
 }
 async function session(order: string) {
   const id = `cs_${order}`;
@@ -49,7 +49,7 @@ async function settle(order: string, id = `cs_${order}`, amount = 300) {
 test('guest reservations require plate and make and accept missing room and color', async () => {
   const reserveGuest = (plate: string | null, make: string | null, room: string | null, color: string | null) =>
     db.pool.query(`SELECT * FROM reserve_guest_permit($1,$2,$3,$4,'guest@example.com','hourly',
-      60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2025550127')`,
+      60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2025550127','2026-12-21')`,
     [room, plate, make, color]);
 
   await expect(reserveGuest(null, 'Toyota', null, '')).rejects.toMatchObject({ code: '23514' });
@@ -69,7 +69,7 @@ test('guest reservations require plate and make and accept missing room and colo
 });
 test('a guest reservation needs no phone number, and one that is given must still be valid', async () => {
   const reserveGuest = (phone: string | null) => db.pool.query(`SELECT * FROM reserve_guest_permit(NULL,'ABC1234','Toyota',NULL,'guest@example.com','hourly',
-    60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',$1)`, [phone]);
+    60,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes',$1,'2026-12-21')`, [phone]);
   await expect(reserveGuest('call me')).rejects.toThrow('invalid_phone');
   const { rows: [{ permit_id }] } = await reserveGuest(null);
   expect((await db.pool.query('SELECT phone FROM permits WHERE id=$1', [permit_id])).rows).toEqual([{ phone: null }]);
@@ -365,18 +365,18 @@ test('all tables have RLS, only the property scope policy, and transition functi
   const tables = (await db.pool.query("SELECT relname,relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname")).rows;
   expect(tables.map(t => t.relname)).toEqual([
     'audit_events', 'incident_alert_limits', 'mail_account', 'notifications', 'orders', 'permits', 'properties',
-    'refunds', 'settings', 'signup_policy', 'staff',
+    'refunds', 'settings', 'signup_policy', 'staff', 'stripe_accounts',
   ]);
   expect(tables.every(t => t.relrowsecurity)).toBe(true);
   expect((await db.pool.query("SELECT tablename, policyname, roles FROM pg_policies WHERE schemaname='public' ORDER BY 1")).rows)
-    .toEqual(['audit_events', 'mail_account', 'notifications', 'orders', 'permits', 'properties', 'refunds', 'settings', 'staff']
+    .toEqual(['audit_events', 'mail_account', 'notifications', 'orders', 'permits', 'properties', 'refunds', 'settings', 'staff', 'stripe_accounts']
       .map(tablename => ({ tablename, policyname: 'property_scope', roles: '{parking_app}' })));
   expect((await db.pool.query(`
     SELECT a.privilege_type FROM pg_class c, aclexplode(c.relacl) a
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(20); // 19 parking functions and the sign-up hook Supabase Auth calls
+  expect(functions).toHaveLength(22); // Includes property staff access changes.
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 

@@ -6,11 +6,46 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import type { ActionResult, Settings, SettingsInput } from "@/lib/types";
+import type { ActionResult, SettingsInput } from "@/lib/types";
 
-type FieldName = keyof SettingsInput;
+import type { LotSettings } from "@/lib/server/settings";
 
-const sectionClass = "space-y-5 rounded-xl border bg-card p-5 sm:p-6";
+type FieldName = keyof SettingsInput | "lotDirections";
+
+const sectionClass = "space-y-5 p-5 sm:p-6";
+const timezoneNames: Record<string, string> = {
+  "America/Boise": "Mountain Time (Boise)",
+  "America/Indiana/Knox": "Central Time (Knox)",
+  "America/Indiana/Marengo": "Eastern Time (Marengo)",
+  "America/Indiana/Petersburg": "Eastern Time (Petersburg)",
+  "America/Indiana/Tell_City": "Central Time (Tell City)",
+  "America/Indiana/Vevay": "Eastern Time (Vevay)",
+  "America/Indiana/Vincennes": "Eastern Time (Vincennes)",
+  "America/Indiana/Winamac": "Eastern Time (Winamac)",
+  "America/Kentucky/Louisville": "Eastern Time (Louisville)",
+  "America/Kentucky/Monticello": "Eastern Time (Monticello)",
+  "America/Louisville": "Eastern Time (Louisville)",
+  "America/Menominee": "Central Time (Menominee)",
+  "America/Metlakatla": "Alaska Time (Metlakatla)",
+  "America/Nome": "Alaska Time (Nome)",
+  "America/North_Dakota/Beulah": "Central Time (Beulah)",
+  "America/North_Dakota/Center": "Central Time (Center)",
+  "America/North_Dakota/New_Salem": "Central Time (New Salem)",
+  "America/Sitka": "Alaska Time (Sitka)",
+  "America/Yakutat": "Alaska Time (Yakutat)",
+  "America/New_York": "Eastern Time (New York)",
+  "America/Detroit": "Eastern Time (Detroit)",
+  "America/Indiana/Indianapolis": "Eastern Time (Indianapolis)",
+  "America/Indianapolis": "Eastern Time (Indianapolis)",
+  "America/Chicago": "Central Time (Chicago)",
+  "America/Denver": "Mountain Time (Denver)",
+  "America/Phoenix": "Mountain Time (Phoenix, no daylight saving)",
+  "America/Los_Angeles": "Pacific Time (Los Angeles)",
+  "America/Anchorage": "Alaska Time (Anchorage)",
+  "America/Juneau": "Alaska Time (Juneau)",
+  "America/Adak": "Hawaii-Aleutian Time (Adak)",
+  "Pacific/Honolulu": "Hawaii Time (Honolulu)",
+};
 const gridClass = "grid gap-5 sm:grid-cols-2";
 
 function displayDollars(cents: number) {
@@ -23,7 +58,7 @@ export function SettingsForm({
   timezones,
   qrSection,
 }: {
-  settings: Settings;
+  settings: LotSettings;
   timezones: string[];
   qrSection: ReactNode;
 }) {
@@ -84,8 +119,9 @@ export function SettingsForm({
   }
 
   return (
-    <form method="post" noValidate onSubmit={submit} onChange={() => { if (result?.ok) setResult(null); }}>
-      <fieldset disabled={pending} className="min-w-0 space-y-5">
+    <>
+    <form className="overflow-hidden rounded-xl border bg-card" method="post" noValidate onSubmit={submit} onChange={() => { if (result?.ok) setResult(null); }}>
+      <fieldset aria-label="Property, rates and notifications" disabled={pending} className="min-w-0 divide-y">
         <section aria-labelledby="property-heading" className={sectionClass}>
           <h2 id="property-heading" className="text-lg font-semibold">Property</h2>
           <div className={gridClass}>
@@ -99,13 +135,20 @@ export function SettingsForm({
                 defaultValue={settings.timezone}
                 className="h-9 w-full rounded-md border border-input bg-card px-2 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive"
               >
-                {timezones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+                {timezones.map((zone) => <option key={zone} value={zone}>{timezoneNames[zone] ?? zone}</option>)}
               </select>
               {fieldError("timezone")}
             </div>
             {textField("checkoutTime", "Overnight checkout time", {
               type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
             })}
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="lotDirections">Directions to the lot</Label>
+              <textarea {...fieldProps("lotDirections")} defaultValue={settings.lotDirections} maxLength={500} rows={3}
+                className="w-full rounded-md border border-input bg-card p-3 text-sm" />
+              <p className="text-sm text-muted-foreground">Optional. Included in parking confirmation emails. Up to 500 characters.</p>
+              {fieldError("lotDirections")}
+            </div>
           </div>
         </section>
 
@@ -119,7 +162,7 @@ export function SettingsForm({
                   defaultValue: displayDollars(settings.hourlyRateCents), inputMode: "decimal",
                 })}
                 {textField("hourlyDurations", "Permitted hours", { defaultValue: settings.hourlyDurations.join(", ") },
-                  "Enter quick-pick hours separated by commas, e.g. 1, 2, 4. The largest is the longest stay a guest can choose (up to 24 hours).")}
+                  "Durations guests can pick, in hours, e.g. 1, 2, 4.")}
               </div>
             </div>
             <div className="space-y-4 border-t pt-5">
@@ -129,13 +172,11 @@ export function SettingsForm({
                   defaultValue: displayDollars(settings.nightlyRateCents), inputMode: "decimal",
                 })}
                 {textField("overnightDurations", "Permitted nights", { defaultValue: settings.overnightDurations.join(", ") },
-                  "Separate whole nights with commas, e.g. 1, 2, 3.")}
+                  "Durations guests can pick, in nights, e.g. 1, 2, 3.")}
               </div>
             </div>
           </div>
         </section>
-
-        {qrSection}
 
         <section aria-labelledby="notifications-heading" className={sectionClass}>
           <div className="space-y-1">
@@ -152,14 +193,19 @@ export function SettingsForm({
             </div>
           </div>
         </section>
+        <div className="space-y-3 p-5 sm:p-6">
+          <p className="text-sm text-muted-foreground">Save Property, Rates and policies, and Notifications together.</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save settings"}</Button>
+            <p role="status" className="text-sm text-success">
+              {result?.ok && "Settings saved."}
+            </p>
+            {result?.ok === false && <p role="alert" className="text-sm text-destructive">{result.error}</p>}
+          </div>
+        </div>
       </fieldset>
-      <div className="mt-5 flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save settings"}</Button>
-        <p role="status" className="text-sm text-success">
-          {result?.ok && "Settings saved."}
-        </p>
-        {result?.ok === false && <p role="alert" className="text-sm text-destructive">{result.error}</p>}
-      </div>
     </form>
+    {qrSection}
+    </>
   );
 }

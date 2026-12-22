@@ -12,6 +12,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Some unit tests submit real forms in Chromium.
+      - run: npx playwright install --with-deps chromium
       - run: npm run check
   # The browser journeys run the app against the fake local stack; route and page changes need them.
   e2e:

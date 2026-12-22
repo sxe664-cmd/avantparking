@@ -23,7 +23,7 @@ afterEach(() => {
 describe("staff authorization", () => {
   beforeEach(() => {
     vi.stubEnv("STAFF_EMAIL_DOMAIN", "example.test");
-    query.mockImplementation(async (sql: string, ids: string[] = []) => sql.includes("settings") ? [{ id: 1 }] : ids[0] === staff.userId ? [staff] : []);
+    query.mockImplementation(async (sql: string, ids: string[] = []) => sql.includes("settings") ? [{ id: 1, lotSaved: true, completed: true }] : ids[0] === staff.userId ? [staff] : []);
   });
 
   it("returns the staff member identity for a signed-in user", async () => {
@@ -35,12 +35,12 @@ describe("staff authorization", () => {
   it("redirects a signed-in user who lacks a staff entry", async () => {
     getUser.mockResolvedValue({ data: { user: { id: visitorId, ...verified } }, error: null });
 
-    await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup$/);
+    await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup\?step=property$/);
   });
 
   it("redirects staff whose parking settings are missing to setup", async () => {
     getUser.mockResolvedValue({ data: { user: { id: staff.userId, ...verified } }, error: null });
-    query.mockImplementation(async (sql: string) => sql.includes("settings") ? [] : [staff]);
+    query.mockImplementation(async (sql: string) => sql.includes("settings") ? [{ lotSaved: false, completed: false }] : [staff]);
     await expect(requireStaff()).rejects.toThrow(/^\/staff\/setup$/);
   });
 

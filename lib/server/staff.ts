@@ -10,7 +10,7 @@ import { submitStripeRefund } from "./refunds";
 import { getSettings } from "./settings";
 import { getStripe } from "./stripe";
 
-const errors: Record<string, string> = { capacity_full: "Parking is full.", not_found: "Record not found.", not_extendable: "Permit cannot be extended.", stale_quote: "Permit changed; refresh and retry.", over_refund: "Refund exceeds remaining payment.", settlement_mismatch: "Payment details do not match." };
+const errors: Record<string, string> = { last_staff: "A property needs at least one staff member.", self_removal: "You cannot remove yourself.", staff_access_denied: "Your staff access has changed. Sign in again.", capacity_full: "Parking is full.", not_found: "Record not found.", not_extendable: "Permit cannot be extended.", stale_quote: "Permit changed; refresh and retry.", over_refund: "Refund exceeds remaining payment.", settlement_mismatch: "Payment details do not match." };
 async function db<T>(text: string, params: unknown[] = []): Promise<T[]> {
   try { return await query<T>(text, params); }
   catch (error) {
@@ -90,7 +90,7 @@ export async function cancelPermit(id: string, reason: string, staffId: string):
     "SELECT stripe_session_id FROM orders WHERE permit_id=$1 AND status='void' AND stripe_session_id IS NOT NULL", [id]);
   if (!orders.length) return;
   try {
-    const stripe = getStripe();
+    const stripe = (await getStripe());
     await Promise.all(orders.map(order => stripe.checkout.sessions.expire(order.stripeSessionId!)
       .catch(error => reportIncident({ kind: "checkout_expiry_failed", error, stripeSessionId: order.stripeSessionId!, permitId: id }))));
   } catch (error) {
@@ -102,7 +102,7 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
   const v = refundSchema.parse({ amountCents, reason });
   const [order] = await db<Order>("SELECT * FROM orders WHERE id=$1", [orderId]);
   if (!order) throw new AppError("not_found", "Order not found.");
-  const stripe = order.method === "stripe" ? getStripe() : null;
+  const stripe = order.method === "stripe" ? (await getStripe()) : null;
   if (stripe && !order.stripePaymentIntentId) throw new AppError("payment_unavailable", "Payment reference missing.");
   const [requested] = await db<{ id: string }>(stripe
     ? "SELECT request_refund($1,$2,$3,$4) AS id"
@@ -122,4 +122,35 @@ export async function listPayments(): Promise<PaymentRecord[]> {
   return db<PaymentRecord>(`SELECT o.*,p.code AS permit_code,p.plate,
     (SELECT coalesce(sum(r.amount_cents),0)::int FROM refunds r WHERE r.order_id=o.id AND r.status='succeeded') AS refunded_cents
     FROM orders o JOIN permits p ON p.id=o.permit_id ORDER BY o.created_at DESC,o.id`);
+}
+
+export interface StaffMember { userId: string; email: string; name: string | null }
+
+export async function listStaff(): Promise<StaffMember[]> {
+  return query<StaffMember>("SELECT user_id, email, name FROM staff WHERE removed_at IS NULL ORDER BY lower(email), user_id");
+}
+
+export async function listRemovedStaff(): Promise<StaffMember[]> {
+  return query<StaffMember>("SELECT user_id,email,name FROM staff WHERE removed_at IS NOT NULL ORDER BY lower(email),user_id");
+}
+
+export async function removeStaff(userId: string, actorId: string): Promise<void> {
+  await db("SELECT change_staff_access($1,$2,false)", [userId,actorId]);
+}
+
+export async function restoreStaff(userId: string, actorId: string): Promise<void> {
+  await db("SELECT change_staff_access($1,$2,true)", [userId,actorId]);
+}
+
+export async function joinStaffProperty(user: StaffMember): Promise<StaffMember[]> {
+  const [existing] = await query<{ removedAt: string | null }>("SELECT removed_at FROM staff WHERE user_id=$1", [user.userId]);
+  if (existing?.removedAt) throw new AppError("invalid_input", "Removed by its staff. Ask them to restore your access.");
+  return query<StaffMember>(`WITH joined AS (
+    INSERT INTO staff(user_id,email,name) VALUES($1,$2,$3)
+    ON CONFLICT(user_id) DO NOTHING
+    RETURNING user_id,email,name
+  ), audit AS (
+    INSERT INTO audit_events(permit_id,actor,action,details)
+      SELECT NULL,user_id::text,'staff_joined',jsonb_build_object('email',email) FROM joined
+  ) SELECT * FROM joined`, [user.userId,user.email,user.name]);
 }

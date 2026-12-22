@@ -10,8 +10,10 @@ export const buildArgs = ['NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'N
 /** Every setting the running container gets. The app reads nothing else at runtime except NODE_ENV and APP_RELEASE, which deploy sets. */
 export const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', ...buildArgs, 'STAFF_EMAIL_DOMAIN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
-  ...stableSecrets, 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL',
+  ...stableSecrets, 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL',
 ] as const;
+/** Settings whose absence turns a feature off instead of blocking a deploy. */
+export const optionalRuntimeVars: readonly string[] = ['DATABASE_CA_CERT', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL'];
 /** Local test overrides that must never reach a hosted container. */
 export const overrides = ['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT'] as const;
 
@@ -179,7 +181,7 @@ export const runAws: Aws = args => new Promise((resolve, reject) => {
 /** Provider-assigned values may be pending only while setup is preparing their creation. */
 export function deploymentProblems(env: Env, service: ContainerService | undefined,
   pending: readonly ('NEXT_PUBLIC_SITE_URL' | 'STRIPE_WEBHOOK_SECRET')[] = [], backupProblem?: string): string[] {
-  const missing = runtimeVars.filter(name => name !== 'DATABASE_CA_CERT' && name !== 'SLACK_ALERT_WEBHOOK_URL'
+  const missing = runtimeVars.filter(name => !optionalRuntimeVars.includes(name)
     && !pending.some(value => value === name) && !env[name]?.trim());
   const problems = missing.length ? [`Missing settings in .env.local: ${missing.join(', ')}.`] : [];
   problems.push(...hostingProblems(env, { siteRequired: !pending.includes('NEXT_PUBLIC_SITE_URL') }));

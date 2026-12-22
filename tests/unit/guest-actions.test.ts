@@ -8,8 +8,10 @@ vi.mock("@/lib/server/settings", () => ({ getSettings: vi.fn() }));
 vi.mock("@/lib/server/checkout", () => ({
   startCheckout: vi.fn(), startExtension: vi.fn(), getPermitByToken: vi.fn(),
   releaseHold: vi.fn(), resumeCheckout: vi.fn(),
+  expectedReservationErrors: { terms_changed: "The terms changed. Review them and try again." },
 }));
 
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { getSettings } from "../../lib/server/settings";
@@ -17,7 +19,8 @@ import { getPermitByToken, startCheckout, startExtension } from "../../lib/serve
 import { extendAction, registerAction } from "../../app/(guest)/actions";
 import type { GuestPermit, Settings } from "../../lib/types";
 
-const settings: Settings = {
+const settings: Settings & {lotDirections:string} = {
+  lotDirections:"",
   id: 1, propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
@@ -27,6 +30,8 @@ const settings: Settings = {
 function form(endsAt: string, amountCents = "2500") {
   const data = new FormData();
   for (const [key, value] of Object.entries({ plate: "AB123", make: "Toyota", email: "guest@example.com", phone: "2025550123", mode: "overnight", quantity: "1", endsAt, amountCents })) data.set(key, value);
+  data.set("accepted", "true");
+  data.set("termsVersion", TERMS_VERSION);
   return data;
 }
 
@@ -40,6 +45,16 @@ describe("guest quote confirmation actions", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it.each(["false", "", "on"])("refuses booking without explicit acceptance %s", async accepted => {
+    const data = form("2027-03-15T15:00:00Z"); data.set("accepted", accepted);
+    expect(await registerAction("sense28", { ok: true }, data)).toEqual({ ok: false, error: "Please agree to the terms before paying." });
+    expect(startCheckout).not.toHaveBeenCalled();
+  });
+  it.each(["old", ""])("refuses a missing or stale terms version %s", async version => {
+    const data = form("2027-03-15T15:00:00Z"); data.set("termsVersion", version);
+    expect(await registerAction("sense28", { ok: true }, data)).toEqual({ ok: false, error: "The terms changed. Review them and try again." });
+    expect(startCheckout).not.toHaveBeenCalled();
+  });
   it("returns the changed overnight quote without opening payment, then accepts confirmation", async () => {
     const result = await registerAction("sense28", { ok: true }, form("2027-03-14T15:00:00Z"));
     expect(result).toMatchObject({ ok: false, updatedQuote: { endsAt: "2027-03-15T15:00:00.000Z", amountCents: 2500 } });
@@ -77,7 +92,8 @@ describe("guest quote confirmation actions", () => {
     vi.mocked(cookies).mockResolvedValue({ get: () => undefined, set } as unknown as Awaited<ReturnType<typeof cookies>>);
     vi.mocked(getPermitByToken).mockResolvedValue({ endsAt: "2027-03-15T15:00:00Z" } as GuestPermit);
     vi.mocked(startExtension).mockResolvedValue({ url: "https://checkout.example/extension" });
-    await extendAction(token, { ok: true }, form("2027-03-16T15:00:00Z"));
+    const extensionForm = form("2027-03-16T15:00:00Z"); extensionForm.delete("accepted"); extensionForm.delete("termsVersion");
+    await extendAction(token, { ok: true }, extensionForm);
     expect(set).toHaveBeenCalledWith("guest_permits", JSON.stringify([token]), expect.objectContaining({ httpOnly: true, sameSite: "lax", path: "/", maxAge: 31536000 }));
     expect(redirect).toHaveBeenCalledWith("https://checkout.example/extension");
     set.mockImplementation(() => { throw new Error("Cookie unavailable"); });

@@ -1,3 +1,4 @@
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 import { beforeEach, expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -35,7 +36,7 @@ test.each(["", "terms", "privacy", "refunds"])("the root and old %s address list
 test.each(["unknown-hotel", "staff", "api", "terms"])("registration refuses the bound slug %s without opening checkout", async slug => {
   lookup.mockResolvedValue([]);
   const form = new FormData();
-  for (const [key, value] of Object.entries({ plate: "ABC123", make: "Toyota", email: "guest@example.test", mode: "hourly", quantity: "60", propertyId: "1", property: "sense28" })) form.set(key, value);
+  for (const [key, value] of Object.entries({ accepted: "true", termsVersion: TERMS_VERSION, plate: "ABC123", make: "Toyota", email: "guest@example.test", mode: "hourly", quantity: "60", propertyId: "1", property: "sense28" })) form.set(key, value);
   const action = registerAction.bind(null, slug);
   expect(await action({ ok: true }, form)).toMatchObject({ ok: false });
   expect(checkout).not.toHaveBeenCalled();

@@ -1,4 +1,6 @@
+import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { getStripe } from "../../lib/server/stripe";
 import { startFakeSlack } from "../e2e/local-stack";
 import { once } from "node:events";
@@ -7,6 +9,7 @@ import Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as runCron } from "@/app/api/cron/route";
 import { POST } from "@/app/api/stripe/webhook/route";
+import { registerAction } from "@/app/(guest)/actions";
 import * as database from "@/lib/db";
 import { getPermitByToken, runCheckoutJob, releaseHold, resumeCheckout, startCheckout, startExtension } from "@/lib/server/checkout";
 import { AppError } from "@/lib/server/errors";
@@ -35,7 +38,7 @@ const sessions = new Map<string, SyntheticSession>();
 it("voids checkout and preserves its exception before slow incident delivery completes", async () => {
   const original = new Error("original checkout failure");
   const malformed = Object.assign(new Error("expiry failure"), { stack: 42 });
-  const expire = vi.spyOn(getStripe().checkout.sessions, "expire").mockRejectedValue(malformed);
+  const expire = vi.spyOn((await getStripe()).checkout.sessions, "expire").mockRejectedValue(malformed);
   const realQuery = database.query;
   const spy = vi.spyOn(database, "query").mockImplementation(async (sql, params) => {
     if (sql.includes("UPDATE orders SET stripe_session_id")) throw original;
@@ -45,7 +48,7 @@ it("voids checkout and preserves its exception before slow incident delivery com
   slack.state.hang = true;
   const start = performance.now();
   try {
-    await expect(startCheckout(registration)).rejects.toBe(original);
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toBe(original);
     expect(performance.now() - start).toBeLessThan(800);
     expect((await db.pool.query("SELECT status FROM orders")).rows).toEqual([{ status: "void" }]);
   } finally { spy.mockRestore(); expire.mockRestore(); slack.state.hang = false; }
@@ -57,6 +60,7 @@ let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 let declineCreation = false;
 let declineExpiry = false;
 let declineRefundListing = false;
+let declineRefundCreation = false;
 let loseRefundResponse = false;
 let refundStatus = "succeeded";
 let db: Awaited<ReturnType<typeof startDatabase>>;
@@ -70,6 +74,11 @@ const fake = createServer(async (request, response) => {
   let body = "";
   for await (const part of request) body += part.toString();
   const form = new URLSearchParams(body);
+  // Each secret key is its own Stripe account, as at Stripe.
+  if (request.url === "/v1/account") return send(200, { id: `acct_${String(request.headers.authorization).replace(/^Bearer /, "")}`, charges_enabled: true });
+  if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_checkout", secret: "whsec_checkout_registered" });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "GET") return send(200, { id: "we_checkout", url: "https://parking.example/api/stripe/webhook/sense28", enabled_events: ["account.updated"] });
+  if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "DELETE") return send(200, { deleted: true });
   if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
     if (declineCreation) return send(400, { error: { type: "invalid_request_error", message: "Synthetic creation failure" } });
     const id = "cs_test_" + String(sessions.size + 1).padStart(24, "0");
@@ -97,6 +106,7 @@ const fake = createServer(async (request, response) => {
     return send(200, session);
   }
   if (request.url === "/v1/refunds" && request.method === "POST") {
+    if (declineRefundCreation) return send(400, { error: { type: "invalid_request_error", message: "guest@example.com TEST-1" } });
     const key = String(request.headers["idempotency-key"]);
     const amount = Number(form.get("amount"));
     const paymentIntent = form.get("payment_intent");
@@ -149,6 +159,7 @@ beforeAll(async () => {
   smtp = await startFakeSmtp();
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES($1,'staff@example.com')", [staffId]);
   await saveMailAccount(smtpAccount, staffId);
+  await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId);
 }, 120_000);
 
 afterAll(async () => {
@@ -171,6 +182,7 @@ beforeEach(async () => {
   declineCreation = false;
   declineExpiry = false;
   declineRefundListing = false;
+  declineRefundCreation = false;
   loseRefundResponse = false;
   refundStatus = "succeeded";
   await db.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE");
@@ -180,7 +192,7 @@ beforeEach(async () => {
 });
 
 async function open(plate: string = registration.plate) {
-  const { url } = await startCheckout({ ...registration, plate });
+  const { url } = await startCheckout({ ...registration, plate }, TERMS_VERSION);
   const session = [...sessions.values()].find((item) => item.url === url);
   if (!session) throw new Error("No synthetic session for returned URL.");
   const token = new URL(session.form.get("cancel_url") ?? "").pathname.split("/").at(-1)!;
@@ -192,6 +204,47 @@ function markPaid(session: SyntheticSession) {
   session.payment_status = "paid";
 }
 
+describe.each(["initial", "extension"] as const)("five-minute %s checkout hold", (kind) => {
+  async function checkout() {
+    if (kind === "initial") return (await open()).session;
+    const { token } = await paidOrder();
+    const { url } = await startExtension(token, 60, "hourly");
+    return [...sessions.values()].find(session => session.url === url)!;
+  }
+
+  it("holds the space for five minutes while keeping Stripe's supported expiry", async () => {
+    const before = Date.now();
+    const session = await checkout();
+    const after = Date.now();
+    const { rows: [order] } = await db.pool.query("SELECT hold_expires_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.hold_expires_at.getTime()).toBeGreaterThanOrEqual(before + 5 * 60_000);
+    expect(order.hold_expires_at.getTime()).toBeLessThanOrEqual(after + 5 * 60_000);
+    expect(Number(session.form.get("expires_at"))).toBeGreaterThanOrEqual(Math.floor(before / 1000) + 31 * 60);
+    expect(Number(session.form.get("expires_at"))).toBeLessThanOrEqual(Math.ceil(after / 1000) + 31 * 60);
+  });
+
+  it("expires a lapsed hold despite a recent Stripe check before the lapse", async () => {
+    const session = await checkout();
+    await db.pool.query(`UPDATE orders SET hold_expires_at=now()-interval '10 seconds',
+      last_stripe_check_at=now()-interval '20 seconds' WHERE id=$1`, [session.metadata.order_id]);
+    await runCheckoutJob(performance.now() + 120_000);
+    expect(session.status).toBe("expired");
+    const { rows: [order] } = await db.pool.query("SELECT status,stripe_session_closed_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.status).toBe("void");
+    expect(order.stripe_session_closed_at).not.toBeNull();
+  });
+
+  it("keeps a still-held pending checkout open", async () => {
+    const session = await checkout();
+    await db.pool.query("UPDATE orders SET last_stripe_check_at=now()-interval '3 minutes' WHERE id=$1", [session.metadata.order_id]);
+    await runCheckoutJob(performance.now() + 120_000);
+    expect(session.status).toBe("open");
+    const { rows: [order] } = await db.pool.query("SELECT status,last_stripe_check_at FROM orders WHERE id=$1", [session.metadata.order_id]);
+    expect(order.status).toBe("pending");
+    expect(order.last_stripe_check_at.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+});
+
 it("does not acknowledge a paid checkout that no property recognizes, so Stripe retries", async () => {
   const unknown = { id: "cs_test_unknown_property_checkout", status: "complete", payment_status: "paid",
     metadata: { order_id: "00000000-0000-4000-8000-00000000abcd" } };
@@ -202,7 +255,7 @@ it("refuses repeat guest payment with guidance to extend the existing permit", a
   const { session, token } = await open();
   markPaid(session);
   expect((await deliver(session)).status).toBe(200);
-  await expect(startCheckout(registration)).rejects.toMatchObject({
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({
     code: "already_has_parking",
     message: "This car already has parking. Add time from your parking permit on this phone or the link in your confirmation email, or ask the front desk.",
   });
@@ -224,7 +277,7 @@ it("settles a replaced paid checkout before refusing a second payment in a one-s
   await db.pool.query('UPDATE settings SET capacity=1');
   const { session, token } = await open();
   markPaid(session);
-  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'already_has_parking' });
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: 'already_has_parking' });
   expect(sessions.size).toBe(1);
   expect(refundCalls).toHaveLength(0);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'active', orders: [{ status: 'paid' }] });
@@ -239,7 +292,7 @@ it("does not claim parking when a replaced paid checkout needs a refund", async 
   await db.pool.query("UPDATE permits SET starts_at=now()-interval '2 hours',ends_at=now()-interval '1 hour' WHERE id=$1", [permit!.id]);
   await db.pool.query("UPDATE orders SET new_ends_at=now()-interval '1 hour' WHERE id=$1", [session.metadata.order_id]);
   markPaid(session);
-  await expect(startCheckout(registration)).rejects.toMatchObject({ code: 'checkout_replaced' });
+  await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: 'checkout_replaced' });
   expect(sessions.size).toBe(1);
   expect(refundCalls).toHaveLength(1);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'refund_due' }] });
@@ -249,7 +302,7 @@ it.each(['open', 'complete'] as const)("still opens replacement when expiry fail
   const { session, token } = await open();
   session.status = status;
   declineExpiry = true;
-  await expect(startCheckout(registration)).resolves.toHaveProperty('url');
+  await expect(startCheckout(registration, TERMS_VERSION)).resolves.toHaveProperty('url');
   expect(sessions.size).toBe(2);
   expect(refundCalls).toHaveLength(0);
   expect(await getPermitByToken(token)).toMatchObject({ status: 'void', orders: [{ status: 'void' }] });
@@ -306,6 +359,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     expect(session.form.get("allowed_payment_method_types[0]")).toBe("card");
     expect(session.form.get("wallet_options[link][display]")).toBe("never");
     expect(session.form.get("client_reference_id")).toBe(session.metadata.order_id);
+    expect(session.form.get("metadata[property]")).toBe("1");
     expect(session.form.get("line_items[0][price_data][product_data][name]")).toBe("Avant Parking");
     expect(session.form.get("line_items[0][price_data][product_data][description]")).toMatch(/^Valid until /);
     expect((await resumeCheckout(token)).url).toBe(session.url);
@@ -483,7 +537,7 @@ describe("synthetic checkout against embedded Postgres", () => {
 
   it("voids a hold when Stripe session creation fails", async () => {
     declineCreation = true;
-    await expect(startCheckout(registration)).rejects.toThrow("Synthetic creation failure");
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toThrow("Synthetic creation failure");
     expect((await db.pool.query("SELECT status FROM orders")).rows).toEqual([{ status: "void" }]);
     expect((await db.pool.query("SELECT status FROM permits")).rows).toEqual([{ status: "void" }]);
   });
@@ -660,6 +714,141 @@ it("cron refunds a cancelled paid checkout without webhook or return exactly onc
   expect(await getPermitByToken(token)).toMatchObject({ status: "cancelled", orders: [{ status: "refund_due", refundedCents: 300 }] });
 });
 
+it("alerts once for each Stripe refund creation refused with HTTP 400", async () => {
+  const { session } = await paidOrder();
+  const orderId = session.metadata.order_id;
+  declineRefundCreation = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(refundOrder(orderId, 100, "Guest refund", staffId)).rejects.toMatchObject({
+      code: "refund_pending",
+      message: "Refund could not be confirmed. Check its status before retrying.",
+    });
+    await flushIncidents();
+  }
+  const { rows: refunds } = await db.pool.query("SELECT id, status, stripe_refund_id FROM refunds WHERE order_id=$1", [orderId]);
+  expect(refunds).toHaveLength(2);
+  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  expect(alerts).toHaveLength(2);
+  for (const refund of refunds) {
+    expect(refund).toMatchObject({ status: "failed", stripe_refund_id: null });
+    const related = alerts.filter(message => message.text.includes(refund.id));
+    expect(related).toHaveLength(1);
+    expect(related[0].text).toContain("Avant Parking");
+    expect(related[0].text).toContain("propertyId=1");
+    expect(related[0].text).toContain(orderId);
+    expect(related[0].text).not.toContain(registration.email);
+    expect(related[0].text).not.toContain(registration.plate);
+  }
+});
+
+it("alerts on a refused refund even if a subsequent order lookup fails", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.query;
+  const fault = vi.spyOn(database, "query").mockImplementation(async (sql, params) => {
+    if (sql.includes("SELECT order_id FROM refunds")) throw new Error("Database lookup interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
+  expect(refund.status).toBe("failed");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+});
+
+it.each(["pending", "succeeded", "failed"])("alerts once when an app refund created as %s fails", async initialStatus => {
+  const { session } = await paidOrder();
+  refundStatus = initialStatus;
+  const local = await refundOrder(session.metadata.order_id, 100, "Guest refund", staffId);
+  const [remote] = refundsByKey.values();
+  remote.status = "failed";
+  expect((await deliver(remote, { type: "refund.failed" })).status).toBe(200);
+  await flushIncidents();
+  expect((await db.pool.query("SELECT status FROM refunds WHERE id=$1", [local.id])).rows).toEqual([{ status: "failed" }]);
+  const alerts = () => slack.messages.filter(message => message.text.includes(local.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  refundStatus = "succeeded";
+  await refundOrder(session.metadata.order_id, 100, "Replacement refund", staffId);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await db.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+    resetIncidentLimits();
+    await runRecentRefundJob(performance.now() + 58_000);
+    await runScheduledJob();
+    await flushIncidents();
+  }
+  expect(alerts()).toHaveLength(1);
+});
+
+it("retries a refund alert after its first database claim fails", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.unscopedQuery;
+  const fault = vi.spyOn(database, "unscopedQuery").mockImplementation(async (sql, params) => {
+    if (sql.includes("INSERT INTO incident_alert_limits")) throw new Error("Database claim interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
+  expect(refund.status).toBe("failed");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(0);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+});
+
+it("does not repost a delivered refund alert when saving its receipt is interrupted", async () => {
+  const { session } = await paidOrder();
+  declineRefundCreation = true;
+  const realQuery = database.unscopedQuery;
+  const fault = vi.spyOn(database, "unscopedQuery").mockImplementation(async (sql, params) => {
+    if (sql.includes("SET delivered_at")) throw new Error("Database receipt interrupted");
+    return realQuery(sql, params);
+  });
+  try {
+    await expect(refundOrder(session.metadata.order_id, 100, "Guest refund", staffId)).rejects.toMatchObject({ code: "refund_pending" });
+    await flushIncidents();
+  } finally { fault.mockRestore(); }
+  const { rows: [refund] } = await db.pool.query("SELECT id FROM refunds");
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  expect(alerts()).toHaveLength(1);
+  await db.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+  await runScheduledJob();
+  await flushIncidents();
+  expect(alerts()).toHaveLength(1);
+  expect((await db.ownerPool.query("SELECT delivered_at FROM incident_alert_limits WHERE kind='refund_failed'")).rows[0].delivered_at).not.toBeNull();
+});
+
+it.each(["failed", "canceled"])("alerts when a Stripe Dashboard refund is %s", async status => {
+  const { session } = await paidOrder();
+  const remoteId = "re_123456789012345678901234";
+  const refund = { id: remoteId, amount: 100, payment_intent: session.payment_intent, metadata: {}, status };
+  const { rows: [property] } = await db.pool.query("SELECT name FROM properties");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await deliver(refund, { type: "refund.updated" })).status).toBe(200);
+    await flushIncidents();
+  }
+  const { rows: [local] } = await db.pool.query("SELECT id,order_id FROM refunds WHERE stripe_refund_id=$1", [remoteId]);
+  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].text).toContain(property.name);
+  expect(alerts[0].text).toContain(local.id);
+  expect(alerts[0].text).toContain(local.order_id);
+  expect(alerts[0].text).toContain(remoteId);
+});
+
 it("concurrent Dashboard refund deliveries record one refund", async () => {
   const { session, token } = await paidOrder();
   const refund = { id: "re_dashboard_race", amount: 100, payment_intent: session.payment_intent, metadata: {}, status: "succeeded" };
@@ -715,7 +904,7 @@ it("defers unidentified legacy submissions instead of recording a duplicate Dash
 
 
 it("stops asking about checkouts Stripe no longer knows, such as test ones after going live", async () => {
-  await startCheckout(registration);
+  await startCheckout(registration, TERMS_VERSION);
   slack.messages.length = 0;
   await db.pool.query("TRUNCATE incident_alert_limits");
   sessions.clear();
@@ -755,7 +944,7 @@ it("dates a Stripe refund by when Stripe made it, not when the app noticed", asy
 it("incident checkout_expiry_failed comes from real Stripe SDK rejection without guest data", async () => {
   const { session } = await open();
   declineExpiry = true;
-  await startCheckout(registration);
+  await startCheckout(registration, TERMS_VERSION);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
@@ -780,4 +969,93 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
   expect(slack.messages[0].text).toContain(session.metadata.order_id);
   expect(slack.messages[0].text).toContain("code=resource_missing");
   expect(JSON.stringify(slack.messages)).not.toMatch(/guest@example.com|TEST-1/);
+});
+
+it("a property without a key gets a plain refusal and no incident", async () => {
+  await db.pool.query("DELETE FROM stripe_accounts");
+  try {
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({ code: "payments_not_configured", message: "This lot is not taking payments yet." });
+    const { rows: [property] } = await db.pool.query("SELECT slug FROM properties WHERE id=1");
+    const form = new FormData();
+    form.set("accepted", "true");
+    form.set("termsVersion", TERMS_VERSION);
+    for (const [name, value] of Object.entries(registration)) form.set(name, String(value));
+    const quoted = await registerAction(property.slug, { ok: true }, form);
+    const updated = quoted.updatedQuote!;
+    expect(updated).toBeDefined();
+    form.set("endsAt", updated.endsAt);
+    form.set("amountCents", String(updated.amountCents));
+    expect(await registerAction(property.slug, { ok: true }, form))
+      .toEqual({ ok: false, error: "This lot is not taking payments yet." });
+    await flushIncidents();
+    expect(slack.messages).toEqual([]);
+    expect((await db.pool.query("SELECT id FROM orders")).rows).toEqual([]);
+  } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
+});
+
+
+it("Stripe initialization failure on a known checkout still reports a webhook incident", async () => {
+  const { session } = await open();
+  session.status = "complete";
+  session.payment_status = "paid";
+  await db.pool.query("DELETE FROM stripe_accounts");
+  try {
+    const response = await deliver(session);
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("Stripe webhook processing failed");
+    await flushIncidents();
+    expect(slack.messages).toHaveLength(1);
+    expect(slack.messages[0].text).toContain("stripe_webhook_failed");
+  } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
+});
+
+
+it("property webhook settles its own paid order and rejects another property's secret and order", async () => {
+  const { POST: propertyWebhook } = await import("@/app/api/stripe/webhook/[property]/route");
+  const { accountEncryptionKey, encryptAccountSecret } = await import("@/lib/server/account-cipher");
+  const secret = "whsec_other_property";
+  await database.withProperty(101, () => saveStripeAccount({ secretKey: "sk_test_second_property" }, staffId));
+  await db.ownerPool.query("UPDATE stripe_accounts SET webhook_secret_ciphertext=$1 WHERE property_id=101", [
+    encryptAccountSecret(secret, "stripe:101:webhook-secret", accountEncryptionKey(process.env.MAIL_SECRET_KEY!)),
+  ]);
+  await db.ownerPool.query("UPDATE settings SET capacity=10 WHERE property_id=101");
+  const { session: first } = await open();
+  const second = await database.withProperty(101, async () => {
+    const result = await startCheckout({ ...registration, plate: "SECOND" }, TERMS_VERSION);
+    return [...sessions.values()].find(s => s.url === result.url)!;
+  });
+  for (const session of [first, second]) { session.status = "complete"; session.payment_status = "paid"; }
+  const send = (session: SyntheticSession, signingSecret: string, slug = "other-101") => {
+    const payload = JSON.stringify({ type: "checkout.session.completed", data: { object: session } });
+    return propertyWebhook(new Request(`http://localhost/api/stripe/webhook/${slug}`, { method: "POST", body: payload,
+      headers: { "stripe-signature": signer.webhooks.generateTestHeaderString({ payload, secret: signingSecret }) } }),
+    { params: Promise.resolve({ property: slug }) });
+  };
+  expect((await send(second, webhookSecret)).status).toBe(400);
+  expect((await send(first, secret)).status).toBe(500);
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [first.metadata.order_id])).rows[0].status).toBe("pending");
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [second.metadata.order_id])).rows[0].status).toBe("pending");
+  expect((await send(second, secret)).status).toBe(200);
+  expect((await db.ownerPool.query("SELECT status FROM orders WHERE id=$1", [second.metadata.order_id])).rows[0].status).toBe("paid");
+  expect((await send(second, secret, "missing-property")).status).toBe(404);
+});
+
+it("disabled Stripe charges refuse checkout before creating a hold without incidents", async () => {
+  await db.pool.query("UPDATE stripe_accounts SET charges_enabled=false");
+  resetIncidentLimits();
+  const log = vi.spyOn(console, "error");
+  try {
+    await expect(startCheckout(registration, TERMS_VERSION)).rejects.toMatchObject({code:"payments_not_configured",message:"This lot is not taking payments yet."});
+    expect((await db.pool.query("SELECT * FROM orders")).rows).toEqual([]);
+    await flushIncidents();
+    expect(log).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); await db.pool.query("UPDATE stripe_accounts SET charges_enabled=true"); }
+});
+
+it("refuses a booking whose terms version is not the current one, before reserving anything", async () => {
+  const count = async () => (await db.pool.query("SELECT count(*)::int AS n FROM orders")).rows[0].n;
+  const before = await count();
+  await expect(startCheckout(registration, "an-older-version")).rejects.toMatchObject({ code: "terms_changed" });
+  expect(await count()).toBe(before);
+  expect(sessions.size).toBe(0);
 });

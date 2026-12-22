@@ -1,4 +1,5 @@
 import EmbeddedPostgres from 'embedded-postgres';
+import { runMigration } from '../../scripts/setup-supabase';
 import { Pool } from 'pg';
 import { createServer } from 'node:net';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -73,12 +74,13 @@ export async function startDatabase(beforeMigration?: string) {
     // Windows can hold the stopped server's files for a moment; rm retries EBUSY and EPERM.
     } finally { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
   };
+  // Disposable clusters do not need initdb to synchronize every file to disk.
   try {
     if (windows) {
       // The wrapper's Unix root probe needs an OS user lookup unavailable in restricted Windows shells.
       const passwordFile = join(directory, 'password');
       await writeFile(passwordFile, 'test-only\n');
-      await exec(windows.initdb, ['-D', data, '-U', 'postgres', '-A', 'password', '--pwfile', passwordFile, '--locale=C']);
+      await exec(windows.initdb, ['-D', data, '-U', 'postgres', '-A', 'password', '--pwfile', passwordFile, '--locale=C', '--no-sync']);
       await rm(passwordFile);
       await new Promise<void>((resolve, reject) => {
         const child = spawn(windows.postgres, ['-D', data, '-h', '127.0.0.1', '-p', String(port)], {
@@ -100,7 +102,7 @@ export async function startDatabase(beforeMigration?: string) {
       windowsStarted = true;
     } else {
       database = new EmbeddedPostgres({ databaseDir: data, port,
-        user: 'postgres', password: 'test-only', persistent: false, onLog: () => {} });
+        user: 'postgres', password: 'test-only', persistent: false, initdbFlags: ['--no-sync'], onLog: () => {} });
       await database.initialise();
       await database.start();
     }
@@ -116,7 +118,9 @@ export async function startDatabase(beforeMigration?: string) {
     const migrations = join(process.cwd(), 'supabase', 'migrations');
     for (const file of (await readdir(migrations)).filter(f => f.endsWith('.sql')).sort()) {
       if (file === beforeMigration) break;
-      await ownerPool.query(await readFile(join(migrations, file), 'utf8'));
+      const migrationClient = await ownerPool.connect();
+      try { await runMigration(migrationClient, await readFile(join(migrations, file), 'utf8')); }
+      finally { migrationClient.release(); }
     }
     if (!beforeMigration) {
       await seedOtherProperties(ownerPool);

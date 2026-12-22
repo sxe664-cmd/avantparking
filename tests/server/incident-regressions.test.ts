@@ -110,7 +110,9 @@ test("every literal AppError code in app/ and lib/ is on the alert list", async 
       for (const [, code] of readFileSync(`${root}/${file}`, "utf8").matchAll(/new AppError\(\s*["'`]([^"'`]+)["'`]/g)) found.add(code);
     }
   }
-  expect([...found].filter(code => !APP_ERROR_CODES.has(code))).toEqual([]);
+  const guestErrors = readFileSync("lib/server/checkout.ts", "utf8").split("export const expectedReservationErrors")[1].split("};")[0];
+  const expectedGuestCodes = new Set([...guestErrors.matchAll(/^  (\w+):/gm)].map(match => match[1]));
+  expect([...found].filter(code => !APP_ERROR_CODES.has(code) && !expectedGuestCodes.has(code))).toEqual([]);
   expect(found.size).toBeGreaterThan(10);
 });
 test("fourth review: a spoofed AppError name or a custom class cannot smuggle a code", async () => {

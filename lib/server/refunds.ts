@@ -2,7 +2,8 @@ import "server-only";
 import type Stripe from "stripe";
 import { DB_QUERY_BUDGET_MS, query } from "../db";
 import type { Refund, RefundStatus } from "../types";
-import { getStripe, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
+import { reportIncident, retryRefundAlerts } from "./incidents";
+import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
 type StripeReservation = Pick<Refund, "id" | "amountCents" | "staffId"> & { stripeIdempotencyKey?: string | null };
 type ReservedRefund = Refund & { stripeIdempotencyKey: string | null };
@@ -19,11 +20,11 @@ export async function submitStripeRefund(stripe: Stripe, refund: StripeReservati
       amount: refund.amountCents,
       // Pre-metadata reservations must replay the original parameters with their original key.
       metadata: refund.stripeIdempotencyKey ? undefined : { parking_refund_id: refund.id },
-    }, { idempotencyKey: key });
+    }, { idempotencyKey: stripeIdempotencyKey(key) });
   } catch (error) {
     const failure = error as { type?: string; statusCode?: number };
     if (failure.type === "StripeInvalidRequestError" && (failure.statusCode === 400 || failure.statusCode === 404)) {
-      await query("SELECT finish_refund($1,'failed',NULL)", [refund.id]);
+      await finishRefund(refund.id, "failed", null, error);
     }
     throw error;
   }
@@ -67,6 +68,7 @@ export async function refundLatePayment(stripe: Stripe, orderId: string, payment
 
 export async function runRefundJob(deadline: number): Promise<void> {
   if (deadline - performance.now() < reservationBudgetMs) return;
+  try { await retryRefundAlerts(); } catch (error) { reportIncident({ kind: "scheduled_job_failed", job: "refund", error }); }
   const pending = await query<ReservedRefund & { paymentIntent: string }>(`
     WITH due AS (
       SELECT r.id, o.stripe_payment_intent_id AS payment_intent
@@ -77,7 +79,7 @@ export async function runRefundJob(deadline: number): Promise<void> {
     )
     UPDATE refunds r SET last_stripe_check_at=now() FROM due WHERE r.id=due.id RETURNING r.*,due.payment_intent
   `);
-  const results = await Promise.allSettled(pending.map((refund) => recoverRefund(getStripe(), refund, refund.paymentIntent, deadline)));
+  const results = await Promise.allSettled(pending.map(async (refund) => recoverRefund((await getStripe()), refund, refund.paymentIntent, deadline)));
 
   if (deadline - performance.now() >= DB_QUERY_BUDGET_MS + reservationBudgetMs) {
     const automatic = await query<{ id: string; paymentIntent: string }>(`
@@ -92,8 +94,8 @@ export async function runRefundJob(deadline: number): Promise<void> {
         AND r.pending=0 AND r.failures<3 AND r.refunded<o.amount_cents
       ORDER BY o.paid_at,o.id LIMIT 10
     `);
-    results.push(...await Promise.allSettled(automatic.map((order) =>
-      refundLatePayment(getStripe(), order.id, order.paymentIntent, deadline))));
+    results.push(...await Promise.allSettled(automatic.map(async (order) =>
+      refundLatePayment((await getStripe()), order.id, order.paymentIntent, deadline))));
   }
   const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (errors.length) throw new AggregateError(errors, "Refund recovery failed");
@@ -102,7 +104,21 @@ export async function runRefundJob(deadline: number): Promise<void> {
 export async function recordStripeRefund(id: string, refund: Stripe.Refund): Promise<void> {
   const status: RefundStatus = refund.status === "succeeded" ? "succeeded"
     : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
-  await query("SELECT finish_refund($1,$2,$3)", [id, status, refund.id]);
+  await finishRefund(id, status, refund.id);
+}
+
+type ChangedRefund = { id: string; orderId: string; status: RefundStatus; stripeRefundId: string | null };
+
+function reportFailedRefund(refund: ChangedRefund | undefined, error?: unknown): void {
+  if (refund?.status === "failed") {
+    reportIncident({ kind: "refund_failed", refundId: refund.id, orderId: refund.orderId,
+      stripeRefundId: refund.stripeRefundId ?? undefined, error });
+  }
+}
+
+async function finishRefund(id: string, status: RefundStatus, stripeRefundId: string | null, error?: unknown): Promise<void> {
+  const [changed] = await query<ChangedRefund>("SELECT * FROM finish_refund($1,$2,$3) WHERE id IS NOT NULL", [id, status, stripeRefundId]);
+  reportFailedRefund(changed, error);
 }
 
 export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void> {
@@ -120,10 +136,11 @@ export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void
     const status: RefundStatus = refund.status === "succeeded" ? "succeeded"
       : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
     // Legacy submissions have no metadata; recovery must identify them before importing Dashboard refunds.
-    await query(`SELECT record_external_refund($1,$2,$3,$4,$5) WHERE NOT EXISTS (
+    const [changed] = await query<ChangedRefund>(`WITH eligible AS MATERIALIZED (SELECT $1::text AS payment_intent WHERE NOT EXISTS (
       SELECT 1 FROM refunds r JOIN orders o ON o.id=r.order_id
       WHERE o.stripe_payment_intent_id=$1 AND r.status='pending'
         AND r.stripe_refund_id IS NULL AND r.stripe_idempotency_key IS NOT NULL
-    )`, [paymentIntentId, refund.id, refund.amount, status, refund.created ? new Date(refund.created * 1_000) : null]);
+    )) SELECT changed.* FROM eligible CROSS JOIN LATERAL record_external_refund(eligible.payment_intent,$2,$3,$4,$5) changed WHERE changed.id IS NOT NULL`, [paymentIntentId, refund.id, refund.amount, status, refund.created ? new Date(refund.created * 1_000) : null]);
+    reportFailedRefund(changed);
   }
 }

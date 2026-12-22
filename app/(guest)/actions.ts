@@ -8,7 +8,7 @@ import { startCheckout, startExtension, releaseHold, resumeCheckout, getPermitBy
 import { getSettings } from "@/lib/server/settings";
 import { withPropertySlug, withPermitToken } from "@/lib/server/property-scope";
 import { quote } from "@/lib/pricing";
-import { needsQuoteConfirmation, type CheckoutResult } from "@/components/guest/quote-confirmation";
+import { TERMS_VERSION, needsQuoteConfirmation, type CheckoutResult } from "@/components/guest/quote-confirmation";
 import { reportIncident } from "@/lib/server/incidents";
 import { AppError } from "@/lib/server/errors";
 import type { ActionResult } from "@/lib/types";
@@ -21,6 +21,8 @@ function failure(error: unknown): ActionResult {
 }
 
 export async function registerAction(slug: string, _previous: CheckoutResult, form: FormData): Promise<CheckoutResult> {
+  if (form.get("termsVersion") !== TERMS_VERSION) return { ok: false, error: expectedReservationErrors.terms_changed };
+  if (form.get("accepted") !== "true") return { ok: false, error: "Please agree to the terms before paying." };
   const parsed = registrationSchema.safeParse({ ...Object.fromEntries(form), quantity: Number(form.get("quantity")) });
   if (!parsed.success) return { ok: false, error: "Please check the highlighted fields.", fieldErrors: parsed.error.flatten().fieldErrors };
   let url: string;
@@ -30,7 +32,7 @@ export async function registerAction(slug: string, _previous: CheckoutResult, fo
       if (needsQuoteConfirmation(String(form.get("endsAt") ?? ""), priced.endsAt) || Number(form.get("amountCents")) !== priced.amountCents) {
         return { ok: false, error: "Your parking quote has changed. Review the updated expiry and total, then confirm to continue.", updatedQuote: priced, mode: parsed.data.mode, quantity: parsed.data.quantity };
       }
-      const checkout = await startCheckout(parsed.data);
+      const checkout = await startCheckout(parsed.data, TERMS_VERSION);
       await rememberPermit(checkout.token);
       return checkout.url;
     });

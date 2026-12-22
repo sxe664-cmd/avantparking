@@ -8,7 +8,8 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import Stripe from 'stripe';
 import { startDatabase } from '../tests/db/harness';
-import { assertPortsAvailable, fakeMail, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
+import { assertPortsAvailable, fakeMail, fakeStripe, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
+import { seedStripeAccount } from './setup-supabase';
 
 // Build and runtime share the same port-derived public values, including LOCAL_* overrides.
 const publicEnv = {
@@ -184,16 +185,39 @@ export function createFakeStripeServer(
   onWebhookResponse?: (response: Response) => Promise<void>,
 ) {
   const sessions = new Map<string, Record<string, unknown>>();
+  // Each secret key is its own Stripe account: a session or refund is visible only to the key that created it,
+  // so a call made with another property's key fails here as it would at Stripe.
+  const sessionKeys = new Map<string, string>();
+  const refundKeys = new Map<string, string>();
+  type Endpoint = { id: string; object: 'webhook_endpoint'; url: string; secret: string; status: 'enabled'; enabled_events: string[] };
+  const endpoints = new Map<string, Map<string, Endpoint>>();
+  const deliveries: { url: string; eventType: string; sessionId: string; status: number }[] = [];
+  const missing = (res: ServerResponse) => json(res, { error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such object' } }, 404);
   const idempotency = new Map<string, unknown>();
   const refunds = new Map<string, { id: string; created: number; payment_intent: string | null }>();
   return createServer(async (req, res) => {
     try {
       const origin = `http://localhost:${req.socket.localPort}`;
       const { pathname: path, searchParams } = new URL(req.url!, origin);
-      const key = String(req.headers['idempotency-key'] ?? '');
+      const account = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+      if (path === '/v1/account' && !Object.values(fakeStripe.keys).some(key => key === account) && account !== fakeStripe.restrictedKey) {
+        return json(res, { error: { type: 'invalid_request_error', message: 'Invalid API Key provided', code: 'api_key_invalid' } }, 401);
+      }
+      if (path === '/v1/account' && req.method === 'GET') {
+        const restricted = account === fakeStripe.restrictedKey;
+        const number = restricted ? 3 : Object.entries(fakeStripe.keys).find(([, key]) => key === account)![0];
+        return json(res, { id: `acct_${number}`, object: 'account', charges_enabled: !restricted,
+          requirements: { disabled_reason: restricted ? 'requirements.past_due' : null } });
+      }
+      if (path === '/__test/webhook-deliveries' && req.method === 'GET') return json(res, deliveries);
+      const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+      // Stripe keeps idempotency keys per account.
+      const key = idempotencyKey && `${account}:${idempotencyKey}`;
       if (req.method === 'POST' && key && idempotency.has(key)) return json(res, idempotency.get(key));
       const save = (value: unknown) => { if (key) idempotency.set(key, value); json(res, value); };
       if (path === '/v1/checkout/sessions' && req.method === 'POST') {
+        if (account === fakeStripe.restrictedKey) return json(res, { error: { type: 'invalid_request_error',
+          message: 'Your account cannot currently make live charges.', code: 'account_invalid' } }, 400);
         const form = new URLSearchParams(await body(req));
         const id = `cs_test_${randomUUID()}`;
         const orderId = form.get('metadata[order_id]');
@@ -206,11 +230,42 @@ export function createFakeStripeServer(
           url: `${origin}/checkout/${id}`,
         };
         sessions.set(id, session);
+        sessionKeys.set(id, account);
         return save(session);
       }
+      if (path === '/v1/webhook_endpoints' && req.method === 'POST') {
+        const form = new URLSearchParams(await body(req));
+        const events = [...form].filter(([name]) => /^enabled_events\[(?:\d*)\]$/.test(name)).map(([, event]) => event);
+        if (!events.length) return json(res, { error: { type: 'invalid_request_error', code: 'parameter_missing',
+          param: 'enabled_events', message: 'Missing required param: enabled_events.' } }, 400);
+        const endpoint: Endpoint = { id: `we_${randomUUID()}`, object: 'webhook_endpoint',
+          url: String(form.get('url')), secret: `whsec_${randomUUID()}`, status: 'enabled', enabled_events: events };
+        if (!endpoints.has(account)) endpoints.set(account, new Map());
+        endpoints.get(account)!.set(endpoint.id, endpoint);
+        return save(endpoint);
+      }
+      if (path.startsWith('/v1/webhook_endpoints/')) {
+        const id = path.split('/').at(-1)!;
+        const endpoint = endpoints.get(account)?.get(id);
+        if (!endpoint) return missing(res);
+        if (req.method === 'DELETE') {
+          endpoints.get(account)!.delete(id);
+          return json(res, { id, object: 'webhook_endpoint', deleted: true });
+        }
+        if (req.method === 'POST') {
+          const form = new URLSearchParams(await body(req));
+          if (form.has('url')) endpoint.url = form.get('url')!;
+        }
+        const publicEndpoint = { id: endpoint.id, object: endpoint.object, url: endpoint.url, status: endpoint.status, enabled_events: endpoint.enabled_events };
+        return save(publicEndpoint);
+      }
+      if (path.startsWith('/__test/session-key/') && req.method === 'GET') {
+        return json(res, { key: sessionKeys.get(path.slice('/__test/session-key/'.length)) ?? null });
+      }
       if (path.startsWith('/v1/checkout/sessions/')) {
-        const session = sessions.get(path.split('/')[4]);
-        if (!session) return json(res, { error: { message: 'No fake session' } }, 404);
+        const sessionId = path.split('/')[4];
+        const session = sessions.get(sessionId);
+        if (!session || sessionKeys.get(sessionId) !== account) return missing(res);
         if (path.endsWith('/expire')) {
           if (session.status !== 'open') {
             return json(res, { error: { message: 'Checkout Session is no longer open', type: 'invalid_request_error' } }, 400);
@@ -224,7 +279,7 @@ export function createFakeStripeServer(
         const paymentIntent = searchParams.get('payment_intent');
         const createdSince = Number(searchParams.get('created[gte]'));
         const limit = Number(searchParams.get('limit') ?? 10);
-        const matching = [...refunds.values()].reverse().filter(refund =>
+        const matching = [...refunds.values()].reverse().filter(refund => refundKeys.get(refund.id) === account &&
           refund.created >= createdSince && (!paymentIntent || refund.payment_intent === paymentIntent));
         const cursor = searchParams.get('starting_after');
         const remaining = matching.slice(matching.findIndex(refund => refund.id === cursor) + 1);
@@ -233,6 +288,8 @@ export function createFakeStripeServer(
       if (path === '/v1/refunds') {
         const form = new URLSearchParams(await body(req));
         const refundId = form.get('metadata[parking_refund_id]');
+        const paidWith = [...sessions].find(([, session]) => session.payment_intent === form.get('payment_intent'))?.[0];
+        if (!paidWith || sessionKeys.get(paidWith) !== account) return missing(res);
         const refund = {
           id: `re_${randomUUID()}`, object: 'refund', status: 'succeeded', currency: 'usd',
           created: Math.floor(Date.now() / 1_000), amount: Number(form.get('amount')),
@@ -240,9 +297,14 @@ export function createFakeStripeServer(
           metadata: refundId === null ? {} : { parking_refund_id: refundId },
         };
         refunds.set(refund.id, refund);
+        refundKeys.set(refund.id, account);
         return save(refund);
       }
-      if (path.startsWith('/v1/refunds/')) return json(res, refunds.get(path.split('/').at(-1)!));
+      if (path.startsWith('/v1/refunds/')) {
+        const id = path.split('/').at(-1)!;
+        if (!refunds.has(id) || refundKeys.get(id) !== account) return missing(res);
+        return json(res, refunds.get(id));
+      }
       if (path.startsWith('/checkout/')) {
         const session = sessions.get(path.split('/')[2]); if (!session) return json(res, { error: 'Missing fake checkout' }, 404);
         if (req.method === 'POST') {
@@ -252,13 +314,21 @@ export function createFakeStripeServer(
             session.payment_status = 'paid';
             session.payment_intent = `pi_${randomUUID()}`;
             session.url = null;
-            const { payload, signature } = buildFakeStripeWebhook(session, webhookSecret);
-            const response = await fetch(webhookUrl, {
-              method: 'POST', body: payload,
-              headers: { 'content-type': 'application/json', 'stripe-signature': signature },
-            });
-            await onWebhookResponse?.(response);
-            if (!response.ok) return json(res, { error: 'Application rejected signed fake webhook' }, 502);
+            const sessionAccount = sessionKeys.get(String(session.id))!;
+            const registered = endpoints.get(sessionAccount);
+            const destinations = registered ? [...registered.values()]
+              : sessionAccount !== fakeStripe.keys[2] && sessionAccount !== fakeStripe.restrictedKey ? [{ url: webhookUrl, secret: webhookSecret, enabled_events: ['checkout.session.completed'] }] : [];
+            for (const endpoint of destinations) {
+              if (!endpoint.enabled_events.some(event => event === '*' || event === 'checkout.session.completed')) continue;
+              const { payload, signature } = buildFakeStripeWebhook(session, endpoint.secret);
+              const response = await fetch(endpoint.url, {
+                method: 'POST', body: payload,
+                headers: { 'content-type': 'application/json', 'stripe-signature': signature },
+              });
+              deliveries.push({ url: endpoint.url, eventType: 'checkout.session.completed', sessionId: String(session.id), status: response.status });
+              await onWebhookResponse?.(response);
+              if (!response.ok) return json(res, { error: 'Application rejected signed fake webhook' }, 502);
+            }
             res.writeHead(303, { Location: String(session.success_url).replace('{CHECKOUT_SESSION_ID}', String(session.id)) }); return res.end();
           }
           if (action === 'cancel') { res.writeHead(303, { Location: String(session.cancel_url) }); return res.end(); }
@@ -349,12 +419,14 @@ async function runLocalStack() {
         server.listen(listenPort, '127.0.0.1', () => { server.off('error', reject); resolve(); });
       });
     }
+    const seeding = await db.ownerPool.connect();
+    try { await seedStripeAccount(seeding, { STRIPE_SECRET_KEY: fakeStripe.keys[1], MAIL_SECRET_KEY: fakeStripe.accountSecret, STRIPE_API_BASE: urls.stripe }); } finally { seeding.release(); }
   } catch (error) {
     console.error('FAKE LOCAL STACK failed to start:', error);
     await stop();
     process.exit(1);
   }
-  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
+  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
   const args = server === 'dev'
     ? ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)]
     : server === 'standalone'

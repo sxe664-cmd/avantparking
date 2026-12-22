@@ -1,3 +1,4 @@
+import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { seedOtherProperties, startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
@@ -11,6 +12,8 @@ beforeAll(async () => { database = await startDatabase(); },120000);
 afterAll(async () => { if (database) await database.stop(); },30000);
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
+  vi.stubEnv('NEXT_PUBLIC_SITE_URL','https://parking.example');
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({id:'we_staff',charges_enabled:true,secret:'whsec_staff',deleted:true}))); 
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
   await seedOtherProperties(database.ownerPool);
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
@@ -49,7 +52,8 @@ test('parked now filters recent active permits, suppresses replaced overstays an
 });
 
 test('cancellation expires every voided Stripe checkout, including a pending extension', async () => {
-  vi.stubEnv('STRIPE_SECRET_KEY','sk_test_staff_cancel');
+  vi.stubEnv('MAIL_SECRET_KEY','staff payment encryption secret for tests');
+  await saveStripeAccount({secretKey:'sk_test_staff_cancel'},staff);
   vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
   const sessions = new Map([['cs_initial','open'],['cs_extension','open'],['cs_replaced','open'],['cs_other','open']]);
   const transport = vi.fn<typeof fetch>().mockImplementation(async (url, request) => {
@@ -61,7 +65,7 @@ test('cancellation expires every voided Stripe checkout, including a pending ext
   vi.stubGlobal('fetch',transport);
   const pending = await create('PENDING');
   await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[pending.id]);
-  await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id='cs_initial' WHERE permit_id=$1",[pending.id]);
+  await database.pool.query("UPDATE orders SET terms_version='2026-12-21',terms_accepted_at=now(),method='stripe',status='pending',stripe_session_id='cs_initial' WHERE permit_id=$1",[pending.id]);
   const active = await create('ACTIVE');
   const { rows:[extension] } = await database.pool.query("SELECT * FROM reserve_extension($1,60,'hourly',300,300,$2,$3,now()+interval '30 minutes')",[active.id,active.endsAt,new Date(Date.parse(active.endsAt)+3600000).toISOString()]);
   await database.pool.query("UPDATE orders SET stripe_session_id='cs_replaced' WHERE id=$1",[extension.order_id]);
@@ -79,7 +83,9 @@ test('cancellation expires every voided Stripe checkout, including a pending ext
 
 test.each(['unreachable','unconfigured','complete','expired','no session'])(
   'cancellation succeeds with Stripe %s and remains idempotent', async (state) => {
-    vi.stubEnv('STRIPE_SECRET_KEY',state==='unconfigured' ? '' : `sk_test_staff_cancel_${state}`);
+    vi.stubEnv('MAIL_SECRET_KEY','staff payment encryption secret for tests');
+    await database.pool.query('DELETE FROM stripe_accounts');
+    if (state!=='unconfigured') await saveStripeAccount({secretKey:`sk_test_staff_cancel_${state.replaceAll(' ', '_')}`},staff);
     vi.stubEnv('STRIPE_API_BASE','http://127.0.0.1:4321');
     vi.spyOn(console,'error').mockImplementation(()=>{});
     const transport = vi.fn<typeof fetch>().mockImplementation(async () => {
@@ -89,7 +95,7 @@ test.each(['unreachable','unconfigured','complete','expired','no session'])(
     vi.stubGlobal('fetch',transport);
     const permit = await create();
     await database.pool.query("UPDATE permits SET status='pending' WHERE id=$1",[permit.id]);
-    await database.pool.query("UPDATE orders SET method='stripe',status='pending',stripe_session_id=$2 WHERE permit_id=$1",[permit.id,state==='no session' ? null : 'cs_terminal']);
+    await database.pool.query("UPDATE orders SET terms_version='2026-12-21',terms_accepted_at=now(),method='stripe',status='pending',stripe_session_id=$2 WHERE permit_id=$1",[permit.id,state==='no session' ? null : 'cs_terminal']);
     await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
     await expect(cancelPermit(permit.id,'Cancelled by desk',staff)).resolves.toBeUndefined();
     const detail = (await getPermitDetail(permit.id))!;
@@ -147,7 +153,7 @@ test('revenue subtracts only succeeded refunds of paid orders, including refunds
 });
 test('capacity counts distinct permits and clamps available when capacity is reduced', async () => {
   await create();
-  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes')");
+  await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes','2026-12-21')");
   expect(await getDashboard()).toMatchObject({activeCount:1,held:1,available:18,expiringSoon:1});
   await database.pool.query('UPDATE settings SET capacity=1');
   expect((await getDashboard()).available).toBe(0);
@@ -175,3 +181,4 @@ test('refund bound prevents overspending and vehicle correction has before/after
   await cancelPermit(p.id,'Left',staff); await cancelPermit(p.id,'Left',staff);
   expect((await getPermitDetail(p.id))!.audit.filter(a=>a.action==='cancel')).toHaveLength(1);
 });
+
