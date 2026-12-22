@@ -300,6 +300,25 @@ test('staff set a password before scripts load, change it in Settings, and canno
 
 test('staff vehicle correction, manual and complimentary, extension, refund, cancellation, revenue',async({page})=>{
   page.on('dialog',dialog=>dialog.accept()); await login(page); await expect(page.getByRole('heading',{name:'Parking dashboard'})).toBeVisible(); await capture(page,'dashboard');
+  // A click anywhere on a row opens the permit, and the row menu opens the panel at the chosen step.
+  const row = (plate: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name: new RegExp(`Open permit .*${plate}`) }) });
+  const closePanel = async () => { await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); };
+  await row('E2EEARLY').click(); // The plate link stretches over the row, so a click on any cell opens the permit.
+  await expect(page.getByRole('dialog').getByRole('heading', { name: /E2EEARLY/ })).toBeVisible(); await closePanel();
+  await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await capture(page, 'row-menu');
+  await expect(page.getByRole('menuitem')).toHaveText(['Extend', 'Refund', 'Cancel permit']);
+  await page.getByRole('menuitem', { name: 'Refund' }).click();
+  await expect(page.getByRole('dialog').locator('legend', { hasText: /^Refund payment$/ })).toBeFocused();
+  await expect(page.getByLabel('Refund amount (USD)')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).searchParams.get('action')).toBeNull();
+  await closePanel();
+  await row('E2EHOUR').getByRole('button', { name: 'Actions for E2EHOUR' }).click(); await page.getByRole('menuitem', { name: 'Refund' }).click();
+  await expect(page.getByText('Choose the payment to refund.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Refund amount (USD)')).toHaveCount(0); await closePanel();
+  for (const [item, form] of [['Extend', 'Extend permit'], ['Cancel permit', 'Cancel permit']] as const) {
+    await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await page.getByRole('menuitem', { name: item }).click();
+    await expect(page.getByRole('dialog').locator('legend', { hasText: new RegExp(`^${form}$`) })).toBeFocused(); await closePanel();
+  }
   await page.getByLabel('Search by plate, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
   const detail = page.getByRole('dialog');
   await expect(detail.getByText('Paid', { exact:true })).toHaveCount(2);

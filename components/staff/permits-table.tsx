@@ -8,6 +8,7 @@ import { formatDateTime } from "@/lib/format";
 import type { DashboardData } from "@/app/staff/dashboard-data";
 import { StaffStatus } from "./staff-status";
 import { permitTimeLeft } from "./permit-time";
+import { PermitActionsMenu } from "./permit-actions-menu";
 
 export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, baseHref, hasPermits }: {
   permits: DashboardData["permits"]; serverNow: number; reminderMinutes: number; timezone: string; baseHref: string; hasPermits: boolean;
@@ -29,15 +30,16 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
         <TableHead>Vehicle</TableHead>
         <TableHead className="hidden lg:table-cell">Email</TableHead>
         <TableHead>Status / Time left</TableHead><TableHead className="hidden sm:table-cell">Valid until</TableHead>
+        <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>
       </TableRow></TableHeader>
       <TableBody>
         {permits.map((permit) => {
           return (
-            <TableRow key={permit.id}>
+            <TableRow key={permit.id} className="relative cursor-pointer hover:bg-muted/50 has-[a:focus-visible]:bg-muted/50 has-[a:focus-visible]:shadow-[inset_0_0_0_2px_var(--ring)]">
               <TableCell className="whitespace-normal">
                 <Link href={permitHref(permit.id)} prefetch={false} scroll={false} id={`permit-${permit.id}`}
                   aria-label={`Open permit ${permit.code} for ${permit.plate}`}
-                  className="font-semibold break-words hover:underline">{permit.plate}</Link>
+                  className="font-semibold break-words outline-none after:absolute after:inset-0 after:content-['']">{permit.plate}</Link>
                 <p className="text-xs text-muted-foreground">{permit.code}</p>
               </TableCell>
               <TableCell className="hidden whitespace-normal break-all lg:table-cell">{permit.email}</TableCell>
@@ -47,10 +49,13 @@ export function PermitsTable({ permits, serverNow, reminderMinutes, timezone, ba
                 <p className="mt-0.5 text-xs text-muted-foreground sm:hidden">{date(permit.endsAt)}</p>
               </TableCell>
               <TableCell className="hidden whitespace-normal sm:table-cell">{date(permit.endsAt)}</TableCell>
+              <TableCell className="w-12 px-1 text-right">
+                <PermitActionsMenu permit={permit} href={action => `${permitHref(permit.id)}&action=${action}`} />
+              </TableCell>
             </TableRow>
           );
         })}
-        {!permits.length && <TableRow><TableCell colSpan={4} className="h-24 whitespace-normal text-center text-muted-foreground">{hasPermits ? "No permits match these filters." : "No cars parked yet. New permits appear here when guests pay."}</TableCell></TableRow>}
+        {!permits.length && <TableRow><TableCell colSpan={5} className="h-24 whitespace-normal text-center text-muted-foreground">{hasPermits ? "No permits match these filters." : "No cars parked yet. New permits appear here when guests pay."}</TableCell></TableRow>}
       </TableBody>
     </Table>
   );
