@@ -1,8 +1,9 @@
 "use server";
+import { reportIncident } from "@/lib/server/incidents";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireStaff } from "@/lib/server/auth";
+import { withStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
 import { cancelPermit, createStaffPermit, refundOrder, staffExtend, updateVehicle } from "@/lib/server/staff";
 import type { ActionResult } from "@/lib/types";
@@ -14,6 +15,7 @@ async function mutate<T, Data>(
   schema: z.ZodType<T>,
   input: unknown,
   save: (value: T) => Promise<Data>,
+  permitId?: string,
 ): Promise<ActionResult<Data>> {
   const parsed = schema.safeParse(input);
   if (!parsed.success) {
@@ -31,7 +33,7 @@ async function mutate<T, Data>(
   } catch (error) {
     revalidatePath("/staff");
     if (error instanceof AppError) return { ok: false, error: error.message };
-    console.error("Staff mutation failed", error);
+    reportIncident({ kind: "staff_mutation_failed", error, permitId });
     return { ok: false, error: "The change could not be completed. Refresh before trying again." };
   }
   revalidatePath("/staff");
@@ -39,40 +41,45 @@ async function mutate<T, Data>(
 }
 
 export async function createPermit(input: unknown): Promise<ActionResult<{ endsAt: string }>> {
-  const { userId } = await requireStaff();
-  return mutate(staffCreateSchema, input, async (value) => {
-    const permit = await createStaffPermit(value, userId);
-    return { endsAt: permit.endsAt };
+  return withStaff(async ({ userId }) => {
+    return mutate(staffCreateSchema, input, async (value) => {
+      const permit = await createStaffPermit(value, userId);
+      return { endsAt: permit.endsAt };
+    });
   });
 }
 
 export async function correctVehicle(id: unknown, input: unknown): Promise<ActionResult<void>> {
-  const { userId } = await requireStaff();
-  const permit = uuid.safeParse(id);
-  if (!permit.success) return { ok: false, error: "Invalid permit." };
-  return mutate(vehicleUpdateSchema, input, (value) => updateVehicle(permit.data, value, userId));
+  return withStaff(async ({ userId }) => {
+    const permit = uuid.safeParse(id);
+    if (!permit.success) return { ok: false, error: "Invalid permit." };
+    return mutate(vehicleUpdateSchema, input, (value) => updateVehicle(permit.data, value, userId), permit.data);
+  });
 }
 
 export async function extendPermit(id: unknown, input: unknown): Promise<ActionResult<void>> {
-  const { userId } = await requireStaff();
-  const permit = uuid.safeParse(id);
-  if (!permit.success) return { ok: false, error: "Invalid permit." };
-  return mutate(staffExtendSchema, input, (value) => staffExtend(permit.data, value, userId));
+  return withStaff(async ({ userId }) => {
+    const permit = uuid.safeParse(id);
+    if (!permit.success) return { ok: false, error: "Invalid permit." };
+    return mutate(staffExtendSchema, input, (value) => staffExtend(permit.data, value, userId));
+  });
 }
 
 export async function cancelStaffPermit(id: unknown, input: unknown): Promise<ActionResult<void>> {
-  const { userId } = await requireStaff();
-  const permit = uuid.safeParse(id);
-  if (!permit.success) return { ok: false, error: "Invalid permit." };
-  return mutate(cancelSchema, input, (value) => cancelPermit(permit.data, value.reason, userId));
+  return withStaff(async ({ userId }) => {
+    const permit = uuid.safeParse(id);
+    if (!permit.success) return { ok: false, error: "Invalid permit." };
+    return mutate(cancelSchema, input, (value) => cancelPermit(permit.data, value.reason, userId));
+  });
 }
 
 export async function refundPayment(id: unknown, input: unknown): Promise<ActionResult<void>> {
-  const { userId } = await requireStaff();
-  const order = uuid.safeParse(id);
-  if (!order.success) return { ok: false, error: "Invalid payment." };
-  return mutate(refundSchema, input, async (value) => {
-    const refund = await refundOrder(order.data, value.amountCents, value.reason, userId);
-    if (refund.status === "failed") throw new AppError("refund_failed", "The refund failed. Review the refund history before retrying.");
+  return withStaff(async ({ userId }) => {
+    const order = uuid.safeParse(id);
+    if (!order.success) return { ok: false, error: "Invalid payment." };
+    return mutate(refundSchema, input, async (value) => {
+      const refund = await refundOrder(order.data, value.amountCents, value.reason, userId);
+      if (refund.status === "failed") throw new AppError("refund_failed", "The refund failed. Review the refund history before retrying.");
+    });
   });
 }

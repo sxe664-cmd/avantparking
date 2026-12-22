@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { startDatabase } from '../db/harness';
+import { seedOtherProperties, startDatabase } from '../db/harness';
 let database: Awaited<ReturnType<typeof startDatabase>>;
 vi.mock('../../lib/db', async (original) => ({ ...await original<typeof import('../../lib/db')>(), query: async (text: string, params: unknown[]) => {
   const { rows } = await database.pool.query(text, params);
@@ -12,6 +12,7 @@ afterAll(async () => { if (database) await database.stop(); },30000);
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 beforeEach(async () => {
   await database.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
+  await seedOtherProperties(database.ownerPool);
   await database.pool.query('INSERT INTO staff VALUES($1,$2)',[staff,'staff@example.com']);
   await database.pool.query('UPDATE settings SET capacity=20');
 });
@@ -21,14 +22,14 @@ async function create(plate='ABC123',amountCents=1000) {
 
 test('staff screens never receive the room, color or phone stored on an older permit', async () => {
   const permit = await create('OLDCAR');
-  await database.pool.query("UPDATE permits SET room='418',color='Crimson',phone='+12025550188' WHERE id=$1",[permit.id]);
+  await database.pool.query("UPDATE permits SET room='QX418',color='Crimson',phone='+12025550188' WHERE id=$1",[permit.id]);
   await database.pool.query(`INSERT INTO audit_events(permit_id,actor,action,details) VALUES($1,'old','vehicle_update',
     '{"before":{"plate":"OLD1","make":"Ford","color":"Crimson"},"after":{"plate":"OLDCAR","make":"Ford","color":"Teal"}}')`,[permit.id]);
   const detail = (await getPermitDetail(permit.id))!;
   const sent = JSON.stringify([await listPermits(), detail]);
-  expect(sent).not.toMatch(/418|Crimson|Teal|2025550188/);
+  expect(sent).not.toMatch(/QX418|Crimson|Teal|2025550188/);
   expect(detail.audit.map(entry => entry.details)).toContainEqual({ before: { plate: 'OLD1', make: 'Ford' }, after: { plate: 'OLDCAR', make: 'Ford' } });
-  expect((await listPermits({ q: '418' }))).toEqual([]);
+  expect((await listPermits({ q: 'QX418' }))).toEqual([]);
 });
 
 test('parked now filters recent active permits, suppresses replaced overstays and orders by end time', async () => {
@@ -104,12 +105,12 @@ test('failed offline refund completion leaves no reservation and the full amount
   const permit = await create();
   const detail = (await getPermitDetail(permit.id))!;
   const orderId = detail.orders[0].id;
-  await database.pool.query("ALTER TABLE refunds ADD CONSTRAINT test_refund_finish CHECK (status <> 'succeeded') NOT VALID");
+  await database.ownerPool.query("ALTER TABLE refunds ADD CONSTRAINT test_refund_finish CHECK (status <> 'succeeded') NOT VALID");
   try {
     await expect(refundOrder(orderId,1000,'Return payment',staff)).rejects.toMatchObject({code:'invalid_input'});
     expect((await getPermitDetail(permit.id))!.refunds).toEqual([]);
   } finally {
-    await database.pool.query('ALTER TABLE refunds DROP CONSTRAINT test_refund_finish');
+    await database.ownerPool.query('ALTER TABLE refunds DROP CONSTRAINT test_refund_finish');
   }
   expect(await refundOrder(orderId,1000,'Return payment',staff)).toMatchObject({amountCents:1000,status:'succeeded'});
 });

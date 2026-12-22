@@ -7,7 +7,7 @@
   transaction pooler (no named prepared statements, no session state).
 - Supabase: Postgres, Auth (staff only, `@supabase/ssr`), pg_cron + pg_net.
 - Stripe hosted Checkout (cards only), Brevo SMTP through `nodemailer`, `qrcode`, `zod`, `date-fns-tz`.
-- RLS enabled on every table with no policies. `anon`/`authenticated` get nothing; all data goes
+- RLS enabled on every table. The property policy applies to `parking_app`, and the signup policy is readable by Supabase Auth. `anon`/`authenticated` get nothing; all data goes
   through the server. Function EXECUTE revoked from `public`.
 
 ## Money and time
@@ -31,14 +31,32 @@
   The original purchase keeps the rate it was bought at (stored on its order).
 
 ## Tables
-- `settings` (single row id=1): property_name, capacity, hourly_rate_cents, nightly_rate_cents,
+- `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
+  with optional separating hyphens), name text, timezone text, logo_path text nullable, created_at timestamptz.
+  Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
+  `properties.name` is the only property name (`0019_property_name.sql`); the settings form saves it there.
+- Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
+  and `notifications` has a non-null integer `property_id` referencing `properties(id)`, defaulting to
+  `current_property_id()`. The settings and mail account property IDs are unique, and their `id` equals `property_id`.
+- Property scope (`0018_property_scoping.sql`): `current_property_id()` reads `app.property_id` and raises when it
+  is unset. `query()` in `lib/db.ts` runs each statement in a transaction as role `parking_app` with that setting,
+  so the `property_scope` row level security policy limits every table, and every function, to one property.
+  Links between property rows include `property_id` (`0020_property_links.sql`). Supabase's `postgres` role bypasses
+  row level security, so every SQL function that changes data starts with `require_property_scope()`, which refuses a
+  superuser or a role that bypasses row level security (`0021_function_property_guard.sql`). Run them through the app.
+  Requests get the property only from trusted records, in `lib/server/auth.ts` (`withStaff`: the staff row) and
+  `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, the booking page's slug, the cron
+  property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
+  `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
+- `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
-  notify_expired bool. Seeded with sensible defaults.
+  notify_expired bool. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
 - `mail_account` (single row id=1): login, address, sender_name, password_ciphertext, updated_by, updated_at.
   The Brevo SMTP key is encrypted with AES-256-GCM, a fresh IV, and the address as authenticated data.
   `MAIL_SECRET_KEY` derives the encryption key and must remain stable. Staff reads never return the key. Migration `0013_brevo_sender.sql` clears the old sending account; staff must save Brevo credentials again.
-- `staff` (user_id uuid pk, email). A signed-in user is staff only if listed here. The row survives Auth user deletion to preserve permit and refund history; `requireStaff` verifies the user with Supabase Auth.
+- `signup_policy`: one row with boolean primary key `id=true` and nullable `email_domain`. NULL allows any email domain. Supabase Auth reads it through `hook_staff_signup(event jsonb)`, a STABLE function that returns a 403 refusal for email addresses outside the configured domain.
+- `staff` (user_id uuid pk, email, name nullable for legacy members, property_id). A confirmed, signed-in user with an allowed email can join one property. The user_id primary key prevents a second membership. The row survives Auth user deletion to preserve history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
   staff creates and corrections require 2–8 letters or numbers after uppercasing and removing
   whitespace and hyphens; legacy values remain readable), make, color, email, phone, mode `hourly|overnight`, status `pending|active|cancelled|void`,
@@ -160,7 +178,7 @@ or has already expired.
 ## Environment (`.env.example`)
 NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
-CRON_SECRET. `MAIL_SECRET_KEY` must have at least 32 characters. Brevo credentials are saved through staff Settings.
+CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup). `MAIL_SECRET_KEY` must have at least 32 characters. Brevo credentials are saved through staff Settings.
 `STRIPE_SECRET_KEY` accepts `sk_test_`, `rk_test_`, `sk_live_` and `rk_live_` keys. For a restricted key, grant
 **Write** on **Checkout Sessions** (create, retrieve, expire) and **Charges and Refunds**
 (create, retrieve, list refunds). Write includes read access. The app uses the PaymentIntent ID
@@ -173,16 +191,13 @@ Missing configuration must produce a clear error, never a fake success.
 ## Routes
 `/` guest registration (the permanent QR target is `NEXT_PUBLIC_SITE_URL + "/"`).
 `/p/[token]` permit status and extension. `/api/stripe/webhook`, `/api/cron`.
-`/staff/login` and `/staff/set-password?token_hash=…` are public. The dashboard at `/staff`,
+`/staff/login`, `/staff/signup`, `/staff/confirm?token_hash=…`, and `/staff/set-password?token_hash=…` are public. The dashboard at `/staff`,
 `/staff/settings`, and `/staff/signage` (print) require staff access.
 Protected staff pages and actions call `requireStaff()`; the proxy refreshes the session and redirects.
 
-Staff sign in with email and password. The hotel operator provides the one-time Supabase recovery link
-printed by `npm run db:setup` for an allow-listed account. The recovery page leaves the token untouched
-on GET and verifies it on form submission. It publishes a signed-in session only after the password
-update and staff allow-list check. Staff can change their password in Settings by confirming their
-current password. The app has no public sign-up or auth email flow.
+Staff sign up with name, work email and password of at least eight characters. The signup action checks the configured domain before calling Supabase. The Auth hook enforces the same rule for direct signup requests. The confirmation route verifies the email token before publishing a session. A confirmed user without a membership goes to `/staff/setup` to select a property. The server reads membership identity from Supabase and checks the chosen property before inserting under `withProperty`. A member cannot switch properties. Members whose property lacks settings resume lot setup before dashboard access. Setup creates settings once under the membership's property scope.
 
+Staff may change their password in Settings by confirming their current password. The operator can issue a one-time recovery link with `npm run db:setup`; the recovery page verifies it on form submission and publishes a session only after password update and the staff authorization check.
 ## Server interface (`lib/server/`, types in `lib/types.ts`)
 - `settings.ts`: getSettings(), updateSettings(input, staffId)
 - `checkout.ts`: startCheckout(registrationInput) -> {url, token}; startExtension(token, quantity, mode) -> {url};
@@ -196,7 +211,7 @@ current password. The app has no public sign-up or auth email flow.
 - `auth.ts`: requireStaff() -> {userId, email}; findStaff(userId) -> staff identity or undefined;
   passwordUpdateError(code) -> plain-English message for an Auth password-update failure.
 - Staff password actions: setPassword(form) verifies the recovery token, updates the password, checks
-  the allow-list, and redirects. changePassword(previous, form) requires staff, checks the current
+  the staff authorization rules, and redirects. changePassword(previous, form) requires staff, checks the current
   password, and returns an action result without exposing provider errors.
 - `notifications.ts`: runNotificationJob(deadline, limit?) using a monotonic deadline in milliseconds
 - `mail-account.ts`: getMailAccount(), saveMailAccount(input, staffId), sendAccountEmail(message), sendTestEmail(to)

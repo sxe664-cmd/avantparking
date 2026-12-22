@@ -1,6 +1,6 @@
 # Avant Parking
 
-Single-hotel parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Brevo SMTP.
+Multi-property parking registration, Stripe Checkout, signed guest permit links, and a staff dashboard. Next.js on Vercel, Supabase Postgres and Auth, and Brevo SMTP.
 
 - [Try it without any accounts](#try-it-without-any-accounts)
 - [How it works](#how-it-works), [Design decisions](#design-decisions) and [Folder map](#folder-map)
@@ -47,7 +47,7 @@ flowchart LR
 - **The server prices everything.** `lib/pricing.ts` computes every guest price in integer US cents. The browser uses it only for a preview. Orders keep the rate they were bought at.
 - **Plain SQL, no ORM.** The app uses `pg` with parameterized SQL and Postgres functions. This works through Supabase's transaction pooler.
 - **One capacity rule.** The SQL functions `permit_occupies` and `occupied_count` decide what uses a space, and requests lock the settings row so two guests cannot overbook the lot.
-- **Data only through the server.** Tables have row level security on with no policies, and browser roles have no grants. Staff sign in with Supabase Auth (email and password), need an entry in the app's staff list, and sign-ups are turned off.
+- **Data only through the server.** Tables use row level security and browser roles have no grants. Staff sign in with Supabase Auth (email and password), join one property with a verified work email.
 - **The permit page uses referrer policy `same-origin`.** A form tapped before the page scripts load still works, and other sites do not see the permit address.
 
 ## Folder map
@@ -91,7 +91,7 @@ Use a Stripe **test** key the first time. You need [Git](https://git-scm.com) an
 
 ### 1. Create the accounts
 
-- In **Supabase**, create a project with a database password made of letters and numbers only. Unescaped symbols can break the connection URLs. Under **Authentication > Sign In / Providers**, turn off **Allow new users to sign up**.
+- In **Supabase**, create a project with a database password made of letters and numbers only. Unescaped symbols can break the connection URLs. Configure staff sign-up after running setup, as described below.
 - In **Stripe**, use an account that takes payments for parking only. The webhook ignores Checkout events without an order ID in their metadata. Checkout completion events with an order ID must match a parking order. Set the business name and logo so guests can recognize them at Checkout. Copy a test secret key (`sk_test_...`).
 - Create a **Vercel** account. Business use needs a paid plan.
 - In **Brevo**, verify the sender, copy the SMTP login and create an SMTP key. Disable blocking of unknown IPs for SMTP keys because Vercel's default outbound IPs can change. See [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp).
@@ -113,8 +113,9 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase publishable key or legacy anon key. |
 | `STRIPE_SECRET_KEY` | Stripe **Developers > API keys**. |
-| `STAFF_EMAIL` | The email for the staff login. Setup creates it if needed. |
-| `SUPABASE_SECRET_KEY` | Supabase **Project Settings > API Keys**. Use a secret key (`sb_secret_...`) or the legacy `service_role` key. Setup only, never deployed. |
+| `STAFF_EMAIL_DOMAIN` | Use `avantstay.com` in production. Blank allows any address for local database setup. |
+| `STAFF_EMAIL` | Optional recovery email for an existing staff member or a legacy staff login. |
+| `SUPABASE_SECRET_KEY` | Supabase **Project Settings > API Keys**. Use a secret key (`sb_secret_...`) or the legacy `service_role` key. Required only for the optional recovery email, never deployed. |
 | `NEXT_PUBLIC_SITE_URL` | Leave empty the first time to use the Vercel address. See **Custom domain** below. |
 
 Setup fills in the other secrets itself.
@@ -132,7 +133,7 @@ It checks your keys, links the Vercel project (signing you in if needed), genera
 ### 4. Finish in the browser
 
 1. In Supabase, set **Authentication > URL Configuration > Site URL** to your app address.
-2. Send staff the set-password link printed by setup. They open it, choose a password, and are signed in. The link works once and expires in about an hour, as configured under Supabase **Auth > Email OTP expiry**. Staff can later change their password in **Settings**. Set capacity, rates, checkout time and timezone there too.
+2. Finish the Supabase staff sign-up steps below and add the properties. Staff open `/staff/signup`, confirm their work email, and choose their property. The first staff member enters lot capacity and rates. Staff can change their password and lot settings in **Settings**.
 3. Save the Brevo SMTP login, Brevo SMTP key, sender email and sender name, then send a test email. Follow [Email setup with Brevo (SMTP)](#email-setup-with-brevo-smtp).
 4. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. Buy another hour on an iPhone with Apple Pay. In test mode Apple Pay charges nothing, even with a real card in the wallet. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
 5. Leave that permit alone until its reminder email arrives, about 30 minutes later with the default settings. That proves the scheduled job works.
@@ -147,7 +148,24 @@ Do this before printing the QR sign. Add the domain to the Vercel project, wait 
 
 Supabase hosts the database and staff sign-in. `NEXT_PUBLIC_SUPABASE_ANON_KEY` accepts a publishable key or a legacy anon key. When `DATABASE_URL_DIRECT` is blank, setup uses `DATABASE_URL` for both.
 
-Set `STAFF_EMAIL` and `SUPABASE_SECRET_KEY` in `.env.local`. Setup checks the connection and public key. It applies each unapplied migration, creates the confirmed staff login if needed, adds it to the staff list, and prints a fresh one-time set-password link on every run. The secret key stays on your machine and is never sent to Vercel. Setup also schedules `parking-every-minute`, which calls `/api/cron` with a secret saved in Supabase Vault. Disabling sign-ups and setting the Auth Site URL are manual dashboard steps.
+Set `STAFF_EMAIL_DOMAIN=avantstay.com` in `.env.local`. Hosted setup defaults to this domain and deploys it to the app. Database setup writes the configured domain to `signup_policy` on each run. Setup also schedules `parking-every-minute`, which calls `/api/cron` with a secret saved in Supabase Vault.
+
+After migrations have run, configure Supabase once:
+
+1. Under **Authentication > Hooks > Before User Created**, enable the hook and select the Postgres function `public.hook_staff_signup`.
+2. Under **Authentication > Sign In / Providers**, enable **Allow new users to sign up** and email confirmation.
+3. Under **Authentication > Email Templates > Confirm signup**, set the confirmation link to `<a href="{{ .SiteURL }}/staff/confirm?token_hash={{ .TokenHash }}">Confirm your email</a>`.
+4. Under **Authentication > URL Configuration**, set **Site URL** to the app's HTTPS origin and add the app's `/staff/confirm` URL to the redirect URLs.
+
+See the Supabase [sign-up hook](https://supabase.com/docs/guides/auth/auth-hooks/before-user-created-hook) and [email template](https://supabase.com/docs/guides/auth/auth-email-templates) guides.
+
+Add each property before sharing the staff signup link. Use the property slug, display name and IANA timezone:
+
+```sh
+npm run property:add -- desert-villa "Desert Villa" America/Phoenix
+```
+
+Running the same command again leaves the existing property unchanged. The first staff member configures its lot after signup.
 
 ### Vercel
 
@@ -192,17 +210,17 @@ Review these before going live.
 
 Then:
 
-1. Test permits stay in the database. Active test permits use spaces, and test payments count as revenue. For a clean start, create a new Supabase project with sign-ups turned off, as in step 1. Put the new project's values in `.env.local` and rerun setup. Set the Supabase Site URL, parking settings and Brevo credentials again as in step 4. Pause or delete the old project. If you keep the same project, cancel every test permit and finish every test refund **before** switching keys.
+1. Test permits stay in the database. Active test permits use spaces, and test payments count as revenue. For a clean start, create a new Supabase project and configure the staff sign-up hook as above. Put the new project's values in `.env.local` and rerun setup. Set the Supabase Site URL, parking settings and Brevo credentials again as in step 4. Pause or delete the old project. If you keep the same project, cancel every test permit and finish every test refund **before** switching keys.
 2. Activate your Stripe account.
 3. Put your live key (`sk_live_...`) in `STRIPE_SECRET_KEY` and run `npm run setup`. It creates the live webhook.
 4. Make one small real purchase and refund it from the staff dashboard.
 
 ## Day to day
 
-- To deploy an update, run `git pull`, `npm ci` and `npm run setup`.
-- To add a staff member, set `STAFF_EMAIL` to their email and run `npm run db:setup`. Send them the printed link to choose a password and sign in.
+- To deploy an update, run `git pull` and `npm ci`, then `npm run db:rehearse`. It applies the new migrations to your database inside a transaction, checks that every row is kept and that properties stay separate, then undoes everything. If every line says PASS, run `npm run setup`.
+- Staff create accounts at `/staff/signup`, confirm their work email, and select their property.
 - To remove a staff member, delete their user in Supabase.
-- Staff can change their password in **Settings**. If they forget it, set `STAFF_EMAIL` to their email and rerun `npm run db:setup` for a new one-time link.
+- Staff can change their password in **Settings**. If they forget it, set `STAFF_EMAIL` to their email, `STAFF_PROPERTY` to their property slug and `SUPABASE_SECRET_KEY` to the setup key, then rerun `npm run db:setup` for a new one-time link.
 - Issue refunds from the staff dashboard. The app usually picks up a refund made in the Stripe Dashboard within a few minutes.
 - Keep `PERMIT_LINK_SECRET` and `MAIL_SECRET_KEY` stable. Changing the first breaks existing permit links. Changing the second means saving the Brevo SMTP key again.
 - Add a new migration for a database change. Applied files in `supabase/migrations/` stay in place.
@@ -217,7 +235,7 @@ This runs the type check, the lint rules and the tests. GitHub runs the same com
 
 Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
 
-Vitest runs unit and server tests alongside a separate database project. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
+Vitest runs unit and server tests alongside a separate database project; a test file joins it by importing `tests/db/harness`. `npm run check:all` runs `npm run check` and the browser tests, as CI does. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free.
 
 The custom lint rules in `eslint.config.mjs` protect the conventions listed in `AGENTS.md`, such as updating open screens without refreshing, using the server clock in components, one wording home for guest errors, and one Supabase client.
 
@@ -232,7 +250,7 @@ The custom lint rules in `eslint.config.mjs` protect the conventions listed in `
 | The guest sees a prompt that the extension price or time changed. | The latest quote has a different total or an expiry more than two minutes from the one on the form. | Review the updated expiry and total, then select **Confirm updated quote**. |
 | Setup cannot connect to Supabase. | The direct address may require IPv6. The pooler address may be wrong, or unescaped password symbols may break the URL. | Copy the transaction pooler address to `DATABASE_URL` and the session pooler address to `DATABASE_URL_DIRECT`. Use a database password made of letters and numbers, then rerun setup. [Supabase connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres). |
 | A staff member cannot sign in and sees a request to confirm their email. | The Supabase user was created without **Auto Confirm User**. | Confirm the existing user in Supabase. Setup confirms new staff logins automatically. |
-| A staff member forgot their password or the link expired. | The staff member needs a fresh recovery link. | Make sure `STAFF_EMAIL` in `.env.local` is that staff member's email, then run `npm run db:setup` again. It prints a new one-time set-password link. Send it to them. |
+| A staff member forgot their password or the link expired. | The staff member needs a fresh recovery link. | Set `STAFF_EMAIL` to their email, `STAFF_PROPERTY` to their property slug and `SUPABASE_SECRET_KEY` to the setup key in `.env.local`, then run `npm run db:setup` again. It prints a new one-time set-password link. Send it to them. |
 | Buttons fail or scripts are blocked when opening the dev server on a Wi-Fi or LAN address. | In development, Next.js can block requests to scripts from an origin it does not allow. | On the machine running the dev server, open the app using `localhost`. [Next.js development origins](https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins). |
 
 ## Brevo sending limits

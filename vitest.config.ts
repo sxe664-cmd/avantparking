@@ -1,10 +1,11 @@
+import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
-const databaseTests = [
-  "tests/db/**/*.test.ts",
-  "tests/server/{checkout,notifications,setup-supabase,staff,payment-invariants}.test.ts",
-];
+// A test file that starts a database gets the database project's longer timeouts, found by its harness import.
+const databaseTests = globSync("{app,components,lib,scripts,tests}/**/*.test.{ts,tsx}")
+  .map(file => file.replaceAll("\\", "/"))
+  .filter(file => /from ['"][./]*(db\/)?harness['"]/.test(readFileSync(file, "utf8")));
 
 export default defineConfig({
   resolve: {

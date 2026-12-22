@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { findStaff } from "@/lib/server/auth";
+import { isVerifiedWorkUser } from "@/lib/server/auth";
 import { createPendingAuthClient } from "@/lib/supabase/server";
 import { newPassword, recoveryToken } from "@/lib/validation";
 
@@ -29,16 +29,20 @@ export async function setPassword(form: FormData): Promise<never> {
 
   let destination = `${page}?error=update_failed`;
   try {
-    const { error: updateError } = await client.auth.updateUser({ password: parsed.data.password });
-    if (updateError) {
-      if (updateError.code === "weak_password" || updateError.code === "same_password") {
-        destination = `${page}?error=${updateError.code}`;
-      }
+    if (!isVerifiedWorkUser(data.user)) {
+      destination = `${page}?error=unauthorized`;
     } else {
-      destination = await findStaff(data.user.id) ? "/staff" : `${page}?error=unauthorized`;
+      const { error: updateError } = await client.auth.updateUser({ password: parsed.data.password });
+      if (updateError) {
+        if (updateError.code === "weak_password" || updateError.code === "same_password") {
+          destination = `${page}?error=${updateError.code}`;
+        }
+      } else {
+        destination = "/staff";
+      }
     }
   } catch {
-    // Keep the recovery session private when Auth or the allow-list lookup fails.
+    // Keep the recovery session private when Auth or the work-email configuration fails.
   }
   if (destination === "/staff") saveSession();
   else await client.auth.signOut({ scope: "local" }).catch(() => {});

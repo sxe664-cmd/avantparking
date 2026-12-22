@@ -5,11 +5,11 @@ const maxDbInteger = 2_147_483_647;
 const maxEnabledRateCents = 100_000;
 const maxEnabledNights = 365;
 
-function wholeNumber(value: string) {
+export function wholeNumber(value: string) {
   return /^\d+$/.test(value) ? Number(value) : Number.NaN;
 }
 
-function dollarCents(value: string) {
+export function dollarCents(value: string) {
   if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return Number.NaN;
   const [dollars, fraction = ""] = value.split(".");
   return Number(dollars + fraction.padEnd(2, "0"));

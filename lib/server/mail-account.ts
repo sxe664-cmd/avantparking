@@ -1,4 +1,5 @@
 import "server-only";
+import { reportIncident } from "./incidents";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { isIPv4 } from "node:net";
 import nodemailer from "nodemailer";
@@ -45,14 +46,15 @@ function decryptPassword(ciphertext: string, address: string): string {
 async function mailQuery<T>(sql: string, values?: unknown[]): Promise<T[]> {
   try {
     return await query<T>(sql, values);
-  } catch {
+  } catch (error) {
+    reportIncident({ kind: "mail_account_unreadable", error });
     throw new AppError("configuration_error", "The mail account settings could not be accessed.");
   }
 }
 
 export async function getMailAccount(): Promise<MailAccount | null> {
   const [account] = await mailQuery<MailAccount>(`
-    SELECT login, address, sender_name, password_ciphertext <> '' AS has_password FROM mail_account WHERE id = 1
+    SELECT login, address, sender_name, password_ciphertext <> '' AS has_password FROM mail_account WHERE property_id = current_property_id()
   `);
   return account ?? null;
 }
@@ -65,14 +67,14 @@ export async function saveMailAccount(input: MailAccountInput, staffId: string):
   const [account] = smtpKey
     ? await mailQuery<MailAccount>(`
         INSERT INTO mail_account (id, address, login, sender_name, password_ciphertext, updated_by)
-        VALUES (1, $1, $2, $3, $4, $5)
-        ON CONFLICT (id) DO UPDATE SET address = excluded.address, login = excluded.login, sender_name = excluded.sender_name,
+        VALUES (current_property_id(), $1, $2, $3, $4, $5)
+        ON CONFLICT (property_id) DO UPDATE SET address = excluded.address, login = excluded.login, sender_name = excluded.sender_name,
           password_ciphertext = excluded.password_ciphertext, updated_by = excluded.updated_by, updated_at = now()
         RETURNING login, address, sender_name, true AS has_password
       `, [address, login, senderName, encryptPassword(smtpKey, address, key), staffId])
     : await mailQuery<MailAccount>(`
         UPDATE mail_account SET login = $2, sender_name = $3, updated_by = $4, updated_at = now()
-        WHERE id = 1 AND address = $1 AND password_ciphertext <> ''
+        WHERE property_id = current_property_id() AND address = $1 AND password_ciphertext <> ''
         RETURNING login, address, sender_name, true AS has_password
       `, [address, login, senderName, staffId]);
   if (!account) {
@@ -86,12 +88,17 @@ export async function sendAccountEmail(message: {
   attachments?: { filename: string; path: string; cid: string }[];
 }): Promise<void> {
   const [account] = await mailQuery<{ login: string; address: string; senderName: string; passwordCiphertext: string }>(`
-    SELECT login, address, sender_name, password_ciphertext FROM mail_account WHERE id = 1
+    SELECT login, address, sender_name, password_ciphertext FROM mail_account WHERE property_id = current_property_id()
   `);
   if (!account?.passwordCiphertext) {
     throw new AppError("mail_not_configured", "Set up Brevo email in Settings.");
   }
-  const password = decryptPassword(account.passwordCiphertext, account.address);
+  let password: string;
+  try { password = decryptPassword(account.passwordCiphertext, account.address); }
+  catch (error) {
+    reportIncident({ kind: "mail_account_unreadable", error });
+    throw error;
+  }
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
   const loopback = override === "localhost" || override === "::1" || override === "[::1]"
     || (isIPv4(override) && override.startsWith("127."));
@@ -122,13 +129,7 @@ export async function sendAccountEmail(message: {
     });
     if (result.accepted.length !== 1) throw new Error();
   } catch (error) {
-    const smtp = error as { responseCode?: unknown; response?: unknown } | null;
-    const response = typeof smtp?.response === "string" ? smtp.response : undefined;
-    console.error(
-      "Email send failed",
-      typeof smtp?.responseCode === "number" ? smtp.responseCode : undefined,
-      response?.replaceAll(password, "[redacted]").replace(/[^\s<>@]+@[^\s<>@]+/g, "[email]"),
-    );
+    reportIncident({ kind: "mail_delivery_failed", error });
     throw new AppError("mail_send_failed", "Brevo could not send the email. Check the SMTP login and key, verify the sender in Brevo, and make sure blocking unknown IPs for SMTP keys is off in Brevo Settings > Security > Authorized IPs.");
   }
 }

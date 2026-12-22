@@ -1,0 +1,136 @@
+﻿import { beforeEach, afterEach, expect, test, vi } from "vitest";
+const state = vi.hoisted(() => ({ down: false, slow: false, claim: true }));
+vi.mock("../../lib/db", () => {
+  const query = vi.fn(async (sql: string) => {
+    if (state.slow) await new Promise(resolve => setTimeout(resolve, 1500));
+    if (state.down) throw new Error("DB down");
+    if (sql.includes("FROM properties")) return [{ name: "Test Hotel" }];
+    if (sql.startsWith("UPDATE")) return [];
+    return state.claim ? [{}] : [];
+  });
+  // One mock serves both, so call counts cover the alert limit queries wherever they run.
+  return { query, unscopedQuery: query, currentPropertyId: () => 1 };
+});
+import { reportIncident, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { query } from "../../lib/db";
+import { getMailAccount } from "../../lib/server/mail-account";
+const log = vi.spyOn(console, "error").mockImplementation(() => {});
+let post = vi.fn<typeof fetch>();
+beforeEach(() => {
+  resetIncidentLimits(); state.down = false; state.slow = false; state.claim = true;
+  log.mockClear(); vi.mocked(query).mockClear();
+  post = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", post); vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", "https://example.test/hook");
+});
+afterEach(async () => { await flushIncidents(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+test("hostile stack and getters never throw, even when console throws", async () => {
+  expect(() => reportIncident({ kind: "checkout_expiry_failed", error: Object.assign(new Error(), { stack: 123 }) })).not.toThrow();
+  expect(() => reportIncident({ kind: "checkout_expiry_failed", get error() { throw new Error(); } })).not.toThrow();
+  log.mockImplementationOnce(() => { throw new Error(); });
+  expect(() => reportIncident({ kind: "checkout_expiry_failed" })).not.toThrow();
+  await flushIncidents();
+});
+test("exact review privacy counterexamples never enter console or Slack", async () => {
+  class Toyota extends Error {}
+  const message = "guest@example.test PRIVATEPLATE\n    at injected (" + process.cwd() + "/lib/server/checkout.ts:8:1)";
+  const error = Object.assign(new Toyota(message), { code: "ABC123", type: "Toyota", decline_code: "ABC123", statusCode: 4242424242424242 });
+  error.stack = `${error.name}: ${message}\n    at PRIVATEPLATE (${process.cwd()}/app/guest@example.test/4242424242424242.ts:8:1)`;
+  reportIncident({ kind: "guest_checkout_failed", error, stripeSessionId: "cs_test_ABC123" });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  for (const value of ["Toyota", "ABC123", "4242424242424242", "PRIVATEPLATE", "guest@example.test", "injected", "checkout.ts"]) expect(all).not.toContain(value);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test.each([false, true])("process suppression survives a database availability switch (down=%s)", async down => {
+  state.down = down;
+  reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
+  state.down = !down;
+  reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test.each([false, true])("failed Slack delivery releases DB claim and lets the next occurrence post (timeout=%s)", async timeout => {
+  if (timeout) post.mockImplementationOnce(() => new Promise(() => {}));
+  else post.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(query).toHaveBeenCalledWith(expect.stringContaining("to_timestamp(0)"), expect.any(Array));
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+test("synchronous log and caller complete before slow DB and hanging Slack", async () => {
+  state.slow = true; post.mockImplementation(() => new Promise(() => {}));
+  const start = performance.now();
+  reportIncident({ kind: "guest_checkout_failed" });
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(performance.now() - start).toBeLessThan(100);
+  state.slow = false;
+  await flushIncidents();
+}, 10000);
+test("third review counterexamples: shaped strings, invented classes and changing getters never leak", async () => {
+  class SecretplateError extends Error {}
+  let reads = 0;
+  const error = Object.assign(new SecretplateError("x"), { code: "private_plate", requestId: "req_PRIVATEPLATE123" });
+  Object.defineProperty(error, "statusCode", { get: () => (reads++ ? "guest@example.test" : 500) });
+  error.stack = `SecretplateError: x\n    at ABC123 (${process.cwd()}/app/privateplate.ts:4242424242424242:1)`;
+  reportIncident({ kind: "guest_checkout_failed", error });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  for (const value of ["Secretplate", "private_plate", "PRIVATEPLATE", "privateplate", "ABC123", "4242424242424242", "guest@example.test"]) {
+    expect(all).not.toContain(value);
+  }
+  expect(reads).toBe(1);
+  expect(all).toContain("statusCode=500");
+});
+test("the same systemic error posts once even when Stripe request IDs differ", async () => {
+  for (const requestId of ["req_aaaaaaaaaaaa", "req_bbbbbbbbbbbb"]) {
+    reportIncident({ kind: "checkout_missing", error: Object.assign(new Error(), { code: "resource_missing", requestId }) });
+    await flushIncidents();
+  }
+  expect(post).toHaveBeenCalledTimes(1);
+});
+test("a database 'recently posted' answer survives a later outage", async () => {
+  state.claim = false;
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  state.down = true;
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  expect(post).not.toHaveBeenCalled();
+});
+test("each failed scheduled job is its own alert", async () => {
+  for (const job of ["checkout", "refund", "notification", "recent_refund"] as const) reportIncident({ kind: "scheduled_job_failed", job });
+  await flushIncidents();
+  expect(post).toHaveBeenCalledTimes(4);
+  expect(JSON.stringify(post.mock.calls)).toContain("*Job:* recent_refund");
+});
+test("every literal AppError code in app/ and lib/ is on the alert list", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { APP_ERROR_CODES } = await import("../../lib/server/incidents");
+  const found = new Set<string>();
+  for (const root of ["app", "lib"]) {
+    for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
+      for (const [, code] of readFileSync(`${root}/${file}`, "utf8").matchAll(/new AppError\(\s*["'`]([^"'`]+)["'`]/g)) found.add(code);
+    }
+  }
+  expect([...found].filter(code => !APP_ERROR_CODES.has(code))).toEqual([]);
+  expect(found.size).toBeGreaterThan(10);
+});
+test("fourth review: a spoofed AppError name or a custom class cannot smuggle a code", async () => {
+  const spoofed = Object.assign(new Error(), { constructor: { name: "AppError" }, code: "private_plate" });
+  class Custom extends Error { get code() { return "secretplate"; } }
+  reportIncident({ kind: "guest_checkout_failed", error: spoofed });
+  reportIncident({ kind: "guest_checkout_failed", error: new Custom() });
+  await flushIncidents();
+  const all = JSON.stringify([log.mock.calls, post.mock.calls]);
+  expect(all).not.toMatch(/private_plate|secretplate|appCode/);
+});
+test("a database failure reading the mail account is reported before it becomes a configuration error", async () => {
+  state.down = true;
+  await expect(getMailAccount()).rejects.toMatchObject({ code: "configuration_error" });
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"mail_account_unreadable"'));
+});
+test("exhausted notification causes fingerprint separately", async () => {
+  for (const responseCode of [450, 535]) {
+    reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { responseCode, command: "AUTH PLAIN" }) }); await flushIncidents();
+  }
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(post.mock.calls)).toContain("responseCode=535");
+});

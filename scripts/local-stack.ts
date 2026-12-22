@@ -17,14 +17,29 @@ const recoveryStaffId = '33333333-3333-4333-8333-333333333333';
 async function body(req: IncomingMessage) { let value = ''; for await (const chunk of req) value += chunk; return value; }
 function json(res: ServerResponse, value: unknown, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); }
 
-export function createFakeAuthServer() {
-  const authEmails = new Map([[staffId, 'staff@example.test'], [outsiderId, 'outsider@example.test'], [recoveryStaffId, recoveryStaffEmail]]);
+type SignupHookResult = { error?: { http_code: number; message: string } };
+
+export function createFakeAuthServer(signupHook?: (email: string) => Promise<SignupHookResult>) {
+  const authEmails = new Map([[staffId, 'staff@avantstay.com'], [outsiderId, 'outsider@example.test'], [recoveryStaffId, recoveryStaffEmail]]);
   const authPasswords = new Map([...authEmails.keys()].map(id => [id, 'test-password']));
   const recoveryTokens = new Map<string, string>();
-  function user(id: string) { return { id, aud: 'authenticated', role: 'authenticated', email: authEmails.get(id), app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, created_at: new Date().toISOString() }; }
+  const confirmationTokens = new Map<string, string>();
+  const metadata = new Map<string, { name?: string }>();
+  function user(id: string) {
+    const now = new Date().toISOString();
+    return {
+      id, aud: 'authenticated', role: 'authenticated', email: authEmails.get(id),
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: metadata.get(id) ?? {}, created_at: now,
+      ...(!confirmationTokens.has(id) ? { email_confirmed_at: now } : {}),
+    };
+  }
   function token(id: string) { const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url'); return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub: id, aud: 'authenticated', role: 'authenticated', exp: Math.floor(Date.now()/1000)+3600, iat: Math.floor(Date.now()/1000) })}.fake-signature`; }
   function identity(value: string) { try { return JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString()).sub as string; } catch { return ''; } }
-  function userId(email: string) { return [...authEmails].find(([, address]) => address === email)?.[0]; }
+  function userId(email: unknown) {
+    if (typeof email !== 'string') return undefined;
+    return [...authEmails].find(([, address]) => address.toLowerCase() === email.toLowerCase())?.[0];
+  }
   function session(id: string) {
     return { access_token: token(id), refresh_token: token(id), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now()/1000)+3600, user: user(id) };
   }
@@ -35,6 +50,32 @@ export function createFakeAuthServer() {
       if (version === '2024-01-01') res.setHeader('X-Supabase-Api-Version', version);
       if (url.pathname === '/auth/v1/settings') return json(res, {});
       if (url.pathname === '/auth/v1/.well-known/jwks.json') return json(res, { keys: [] });
+      if (url.pathname === '/auth/v1/signup' && req.method === 'POST') {
+        const { email, password, data } = JSON.parse(await body(req));
+        if (typeof email !== 'string' || typeof password !== 'string') return json(res, {}, 400);
+        if (!signupHook) throw new Error('Fake signup requires the database signup hook');
+        const { error } = await signupHook(email);
+        if (error) return json(res, { message: error.message }, error.http_code);
+        if (userId(email)) return json(res, { code: 'user_already_exists', message: 'User already registered' }, 422);
+        const id = randomUUID();
+        authEmails.set(id, email);
+        authPasswords.set(id, password);
+        metadata.set(id, typeof data?.name === 'string' ? { name: data.name } : {});
+        confirmationTokens.set(id, randomUUID());
+        return json(res, user(id));
+      }
+      if (url.pathname === '/auth/v1/resend' && req.method === 'POST') {
+        const { email, type } = JSON.parse(await body(req));
+        const id = userId(email);
+        if (type !== 'signup') return json(res, { message: 'Expected signup' }, 400);
+        if (id && confirmationTokens.has(id)) confirmationTokens.set(id, randomUUID());
+        return json(res, {});
+      }
+      if (url.pathname === '/__test/confirmation' && req.method === 'GET') {
+        const id = userId(url.searchParams.get('email') ?? '');
+        const token_hash = id && confirmationTokens.get(id);
+        return token_hash ? json(res, { token_hash }) : json(res, {}, 404);
+      }
       if (url.pathname === '/auth/v1/admin/users' && req.method === 'POST') {
         const { id = randomUUID(), email, password } = JSON.parse(await body(req));
         if (typeof email !== 'string' || typeof password !== 'string') return json(res, {}, 400);
@@ -47,6 +88,8 @@ export function createFakeAuthServer() {
         const id = url.pathname.split('/').at(-1)!;
         authEmails.delete(id);
         authPasswords.delete(id);
+        confirmationTokens.delete(id);
+        metadata.delete(id);
         return json(res, {});
       }
       if (url.pathname === '/auth/v1/token') {
@@ -54,6 +97,7 @@ export function createFakeAuthServer() {
         const refresh = url.searchParams.get('grant_type') === 'refresh_token';
         const id = refresh ? identity(input.refresh_token) : userId(input.email);
         if (!id || !authEmails.has(id) || (!refresh && input.password !== authPasswords.get(id))) return json(res, { code: 'invalid_credentials', message: 'Invalid fake credentials' }, 400);
+        if (confirmationTokens.has(id)) return json(res, { code: 'email_not_confirmed', message: 'Email not confirmed' }, 400);
         return json(res, session(id));
       }
       if (url.pathname === '/auth/v1/admin/generate_link' && req.method === 'POST') {
@@ -66,6 +110,12 @@ export function createFakeAuthServer() {
       }
       if (url.pathname === '/auth/v1/verify' && req.method === 'POST') {
         const input = JSON.parse(await body(req));
+        if (input.type === 'email') {
+          const id = [...confirmationTokens].find(([, hash]) => hash === input.token_hash)?.[0];
+          if (!id) return json(res, { code: 'otp_expired', message: 'Invalid fake confirmation token' }, 403);
+          confirmationTokens.delete(id);
+          return json(res, session(id));
+        }
         const id = recoveryTokens.get(input.token_hash);
         if (input.type !== 'recovery' || !id) return json(res, { code: 'otp_expired', message: 'Invalid fake recovery token' }, 403);
         recoveryTokens.delete(input.token_hash);
@@ -198,13 +248,19 @@ export function createFakeStripeServer(
 async function runLocalStack() {
   await assertPortsAvailable(Object.values(ports));
   const site = urls.app;
-  const auth = createFakeAuthServer();
   const webhookSecret = 'whsec_local_fake_only';
   const db = await startDatabase();
+  await db.ownerPool.query("UPDATE signup_policy SET email_domain='avantstay.com'");
+  const auth = createFakeAuthServer(async email => {
+    const { rows } = await db.ownerPool.query<{ result: SignupHookResult }>(
+      'SELECT public.hook_staff_signup($1::jsonb) AS result', [{ user: { email } }],
+    );
+    return rows[0].result;
+  });
   await mkdir('artifacts', { recursive: true });
   const port = db.pool.options.port;
   const databaseUrl = `postgresql://postgres:test-only@127.0.0.1:${port}/postgres`;
-  await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staffId, 'staff@example.test']);
+  await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staffId, 'staff@avantstay.com']);
   await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [recoveryStaffId, recoveryStaffEmail]);
   await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseUrl, site }));
   const emails: unknown[] = [];
@@ -245,7 +301,7 @@ async function runLocalStack() {
     await stop();
     process.exit(1);
   }
-  const app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)], { stdio: 'inherit', windowsHide: true, env: { ...process.env, DATABASE_URL: databaseUrl, NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_SUPABASE_URL: urls.auth, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret' } });
+  const app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)], { stdio: 'inherit', windowsHide: true, env: { ...process.env, DATABASE_URL: databaseUrl, NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_SUPABASE_URL: urls.auth, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fake-anon-key', STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: 'sk_test_local_fake', STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: randomUUID(), PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret' } });
   process.on('SIGINT', () => { void stop().then(() => process.exit()); });
   process.on('SIGTERM', () => { void stop().then(() => process.exit()); });
   app.on('error', error => {

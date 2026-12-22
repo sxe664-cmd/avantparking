@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getPermitByToken } from "@/lib/server/checkout";
 import { getSettings } from "@/lib/server/settings";
+import { withPermitToken } from "@/lib/server/property-scope";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import { settingsSchema } from "@/lib/validation";
 import { GuestShell, Unavailable } from "@/components/guest/shell";
@@ -21,15 +22,15 @@ export const metadata: Metadata = { title: "Your parking permit", robots: { inde
 export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[] }> }) {
   const { token } = await params;
   const search = await searchParams;
-  let permit = await getPermitByToken(token);
-  if (!permit) notFound();
-  const returned = await settleReturn(permit, search.session_id);
-  const settlementFailed = returned === "failed";
-  if (returned !== "skipped") {
-    permit = await getPermitByToken(token);
-    if (!permit) notFound();
-  }
-  const settings = await getSettings().catch(() => null);
+  const loaded = await withPermitToken(token, async () => {
+    const first = await getPermitByToken(token);
+    if (!first) return null;
+    const returned = await settleReturn(first, search.session_id);
+    const permit = returned === "skipped" ? first : await getPermitByToken(token);
+    return permit && { permit, settlementFailed: returned === "failed", settings: await getSettings().catch(() => null) };
+  });
+  if (!loaded) notFound();
+  const { permit, settlementFailed, settings } = loaded;
   if (!settings || !settingsSchema.safeParse(settings).success) return <GuestShell><Unavailable /></GuestShell>;
   const now = new Date();
   const { state, pendingOrder, refundNotice, paid, vehicleDetails, version } = guestPermitStatus(permit, now.getTime(), settings.reminderMinutes);

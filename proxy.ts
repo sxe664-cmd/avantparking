@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/client";
 
 export async function proxy(request: NextRequest) {
-  const isPublic = ["/staff/login", "/staff/set-password"].includes(request.nextUrl.pathname.replace(/\/$/, ""));
+  const isPublic = ["/staff/login", "/staff/set-password", "/staff/signup", "/staff/signup/check-email", "/staff/confirm"].includes(request.nextUrl.pathname.replace(/\/$/, ""));
   const loginUrl = new URL("/staff/login", request.url);
   const redirectStatus = request.method === "GET" || request.method === "HEAD" ? 307 : 303;
   let response = NextResponse.next({ request });

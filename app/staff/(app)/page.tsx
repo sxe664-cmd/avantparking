@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { StaffDashboardView } from "@/components/staff/dashboard-view";
 import { PermitDetailSheet } from "@/components/staff/permit-detail";
+import { withProperty } from "@/lib/db";
 import { requireStaff } from "@/lib/server/auth";
 import { getSettings } from "@/lib/server/settings";
 import { getPermitDetail } from "@/lib/server/staff";
@@ -10,13 +11,13 @@ import { readDashboard } from "../read-dashboard";
 export default async function StaffDashboard({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireStaff();
+  const staff = await requireStaff();
   const params = await searchParams;
   const view = dashboardView(params);
   const id = z.uuid().safeParse(params.permit).data;
-  const [settings, snapshot, detail] = await Promise.all([
+  const [settings, snapshot, detail] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(), readDashboard(view), id ? getPermitDetail(id) : null,
-  ]);
+  ]));
   const detailStatus = detail?.status === "active" && Date.parse(detail.endsAt) <= snapshot.now
     ? "expired" : detail?.status;
 

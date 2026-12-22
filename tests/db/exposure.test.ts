@@ -16,9 +16,15 @@ test('deleting an auth user preserves staff and permit and refund history', asyn
   const staffId = '00000000-0000-0000-0000-000000000001';
   await db.pool.query("INSERT INTO auth.users VALUES($1,'staff@example.com')", [staffId]);
   await db.pool.query("INSERT INTO staff VALUES($1,'staff@example.com')", [staffId]);
-  const { rows: [created] } = await db.pool.query(`SELECT create_staff_permit('101','STAFF1','Ford','Blue',
-    'guest@example.com','hourly','manual',60,300,now(),now()+interval '1 hour',300,$1) AS id`, [staffId]);
-  await db.pool.query(`SELECT request_refund(id,100,'Test refund',$1) FROM orders WHERE permit_id=$2`, [staffId, created.id]);
+  // Parking functions run only as the app's role, like the app itself.
+  const client = await db.pool.connect();
+  let created: { id: string };
+  try {
+    await client.query('SET ROLE parking_app');
+    ({ rows: [created] } = await client.query(`SELECT create_staff_permit('101','STAFF1','Ford','Blue',
+      'guest@example.com','hourly','manual',60,300,now(),now()+interval '1 hour',300,$1) AS id`, [staffId]));
+    await client.query(`SELECT request_refund(id,100,'Test refund',$1) FROM orders WHERE permit_id=$2`, [staffId, created.id]);
+  } finally { await client.query('RESET ROLE'); client.release(); }
   await db.pool.query('DELETE FROM auth.users WHERE id=$1', [staffId]);
   expect((await db.pool.query('SELECT * FROM auth.users')).rows).toEqual([]);
   expect((await db.pool.query('SELECT user_id FROM staff')).rows).toEqual([{ user_id: staffId }]);

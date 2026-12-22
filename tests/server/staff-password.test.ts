@@ -1,4 +1,4 @@
-﻿import { getURLFromRedirectError } from "next/dist/client/components/redirect";
+import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,14 +18,14 @@ const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
 });
 
 vi.mock("next/headers", () => ({ cookies: async () => cookieStore }));
-vi.mock("@/lib/db", () => ({ query }));
+vi.mock("@/lib/db", () => ({ query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 
 let changePassword: typeof import("@/app/staff/(app)/settings/actions").changePassword;
 let setPassword: typeof import("@/app/staff/set-password/actions").setPassword;
 let SetPasswordPage: typeof import("@/app/staff/set-password/page").default;
 
-const staff = { userId: "staff-id", email: "staff@example.test" };
-const staffUser = { id: staff.userId, email: staff.email };
+const staff = { propertyId: 1, userId: "staff-id", email: "staff@example.test" };
+const staffUser = { id: staff.userId, email: staff.email, email_confirmed_at: "2026-01-01" };
 const authOrigin = "https://auth.test";
 
 function session(user = staffUser) {
@@ -110,6 +110,7 @@ async function renderSetupPage(url: URL) {
 }
 
 beforeAll(async () => {
+  vi.stubEnv("STAFF_EMAIL_DOMAIN", "example.test");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", authOrigin);
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "test-key");
   ({ changePassword } = await import("@/app/staff/(app)/settings/actions"));
@@ -120,7 +121,7 @@ beforeAll(async () => {
 beforeEach(() => {
   cookies.clear();
   cookieWrites.length = 0;
-  query.mockImplementation(async (_sql: string, [id]: string[]) => id === staff.userId ? [staff] : []);
+  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1 }] : id === staff.userId ? [staff] : []);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -173,14 +174,21 @@ describe("staff password setup", () => {
     expect(authCookieWrites()).toEqual([]);
   });
 
-  it("refuses a verified non-staff account without writing an auth cookie", async () => {
-    const requests = stubAuth({ user: { id: "outsider-id", email: "outsider@example.test" } });
+  it("refuses a verified account outside the work domain without writing an auth cookie", async () => {
+    const requests = stubAuth({ user: { id: "outsider-id", email: "outsider@other.test", email_confirmed_at: "2026-01-01" } });
 
     const url = await redirectTo(setPassword(passwordForm()));
 
     expect(await renderSetupPage(url)).toContain("This account is not authorized to access staff parking.");
     expect(requests).toHaveBeenCalledWith(`${authOrigin}/auth/v1/logout?scope=local`, expect.anything());
     expect(authCookieWrites()).toEqual([]);
+  });
+
+  it("allows a verified work email without membership to finish signup", async () => {
+    stubAuth({ user: { id: "new-user", email: "new@example.test", email_confirmed_at: "2026-01-01" } });
+    const url = await redirectTo(setPassword(passwordForm()));
+    expect(url.pathname).toBe("/staff");
+    expect(authCookieWrites()).toContainEqual({ name: expect.stringMatching(/^sb-/), value: expect.stringMatching(/.+/) });
   });
 
   it.each([

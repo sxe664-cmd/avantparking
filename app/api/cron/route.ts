@@ -1,6 +1,9 @@
+import { reportIncident } from "@/lib/server/incidents";
 import { runCheckoutJob } from "@/lib/server/checkout";
 import { timingSafeEqual } from "node:crypto";
+import { withProperty } from "@/lib/db";
 import { runNotificationJob } from "@/lib/server/notifications";
+import { listPropertyIds } from "@/lib/server/property-scope";
 import { runRefundJob } from "@/lib/server/refunds";
 import { runRecentRefundJob } from "@/lib/server/refund-reconciliation";
 
@@ -14,11 +17,24 @@ export async function POST(request: Request): Promise<Response> {
   if (!secret || received.length !== expected.length || !timingSafeEqual(received, expected)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
-  const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-  if (errors.length) {
-    console.error("Parking cron failed", errors);
+  const jobs = ["checkout", "refund", "notification", "recent_refund"] as const;
+  let failures = 0;
+  let propertyIds: number[];
+  try { propertyIds = await listPropertyIds(); } catch (error) {
+    reportIncident({ kind: "scheduled_job_failed", error });
     return Response.json({ error: "Parking cron failed" }, { status: 500 });
   }
-  return Response.json({ ok: true });
+  // shortcut: properties run one after another within one deadline; at many properties, split the run.
+  for (const propertyId of propertyIds) {
+    await withProperty(propertyId, async () => {
+      const results = await Promise.allSettled([runCheckoutJob(deadline), runRefundJob(deadline), runNotificationJob(deadline), runRecentRefundJob(deadline)]);
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          failures++;
+          reportIncident({ kind: "scheduled_job_failed", job: jobs[index], error: result.reason });
+        }
+      });
+    });
+  }
+  return failures ? Response.json({ error: "Parking cron failed" }, { status: 500 }) : Response.json({ ok: true });
 }

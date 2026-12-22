@@ -8,6 +8,7 @@ import { Client } from 'pg';
 import Stripe from 'stripe';
 import { z } from 'zod';
 import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
+import { staffEmailDomain } from '../lib/server/staff-email-domain';
 
 const events = [
   'checkout.session.completed', 'checkout.session.expired', 'refund.created',
@@ -16,7 +17,7 @@ const events = [
 const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
 const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-  'NEXT_PUBLIC_SITE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
+  'NEXT_PUBLIC_SITE_URL', 'STAFF_EMAIL_DOMAIN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
 ] as const;
 const overrides = ['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT'] as const;
 const loopback = ['localhost', '127.0.0.1', '[::1]'];
@@ -60,8 +61,8 @@ const config = z.looseObject({
   NEXT_PUBLIC_SUPABASE_URL: z.string().refine(value => origin(value)?.protocol === 'https:'),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().refine(supabasePublicKey),
   STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
-  STAFF_EMAIL: z.email(),
-  SUPABASE_SECRET_KEY: z.string().trim().min(1),
+  STAFF_EMAIL: z.union([z.email(), z.literal('')]).optional(),
+  SUPABASE_SECRET_KEY: z.string().optional(),
   NEXT_PUBLIC_SITE_URL: z.string().refine(value => {
     const site = origin(value);
     return !value || Boolean(site && (site.protocol === 'https:' || loopback.includes(site.hostname)));
@@ -172,6 +173,11 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       const name = issue.path[0] as keyof typeof locations;
       invalid.push(`${name} is missing or invalid. ${locations[name]}`);
     }
+    let domain = 'avantstay.com';
+    try { domain = staffEmailDomain(local.STAFF_EMAIL_DOMAIN) ?? domain; }
+    catch (error) { invalid.push((error as Error).message); }
+    if (local.STAFF_EMAIL && !local.SUPABASE_SECRET_KEY?.trim()) invalid.push('SUPABASE_SECRET_KEY is required when STAFF_EMAIL is set.');
+    if (local.STAFF_EMAIL && !local.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) invalid.push('STAFF_EMAIL must use @' + domain + '.');
     if (!result.success || invalid.length) throw new SetupError(invalid.join('\n'));
     const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
       if (!local[name]) return [];
@@ -240,6 +246,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
       Object.assign(env, updates);
     };
     step = 'save local secrets';
+    save({ STAFF_EMAIL_DOMAIN: domain });
     save(Object.fromEntries([...stableSecrets, 'CRON_SECRET'].filter(name => !env[name])
       .map(name => [name, randomBytes(32).toString('hex')])));
 
@@ -315,7 +322,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     step = 'remove replaced Stripe webhooks';
     for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
-    deps.log(`Disable Supabase Auth sign-ups and set the Auth Site URL to ${site}.`);
+    deps.log(`Enable Supabase Auth sign-ups, configure the signup hook and confirmation email, and set the Auth Site URL to ${site}.`);
     deps.log('In staff Settings, configure capacity, rates and timezone. Save Brevo credentials and send a test email.');
     deps.log('Make a test purchase, then print the sign from Staff > Signage.');
   } catch (error) {

@@ -6,7 +6,8 @@ import { POST as cron } from '@/app/api/cron/route';
 import { POST as webhook } from '@/app/api/stripe/webhook/route';
 import { startCheckout, startExtension, resumeCheckout, releaseHold, settleCheckoutSession } from '@/lib/server/checkout';
 import { cancelPermit, refundOrder } from '@/lib/server/staff';
-import { startDatabase } from '../db/harness';
+import { seedOtherProperties, startDatabase } from '../db/harness';
+import { useTestProperty } from '@/lib/db';
 
 // Independent provider ledger: failed responses do not roll back accepted money movements.
 type Session = { id: string; url: string; status: string; payment_status: string; payment_intent: string;
@@ -93,6 +94,7 @@ beforeAll(async () => {
     STRIPE_SECRET_KEY: 'sk_test_invariant_judge', STRIPE_WEBHOOK_SECRET: secret,
     CRON_SECRET: 'invariant-cron-secret', STRIPE_API_BASE: `http://127.0.0.1:${address.port}`,
   })) vi.stubEnv(name, value);
+  useTestProperty(1);
   await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staff, 'judge@example.com']);
 });
 
@@ -106,6 +108,7 @@ afterAll(async () => {
 async function reset(capacity: number) {
   fault = 'none'; sessions.length = 0; refunds.length = 0; keys.clear(); reachable.clear(); events.length = 0;
   await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE');
+  await seedOtherProperties(db.ownerPool);
   await db.pool.query('UPDATE settings SET capacity=$1,hourly_rate_cents=300,notify_expiring=false,notify_expired=false', [capacity]);
 }
 

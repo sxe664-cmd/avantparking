@@ -7,12 +7,15 @@
   "scripts": {
     "setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup.ts",
     "db:setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup-supabase.ts",
+    "property:add": "node --require ./scripts/local-runtime.cjs --import tsx scripts/add-property.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint && npm test",
+    "check:all": "npm run check && npm run e2e",
+    "db:rehearse": "node --require ./scripts/local-runtime.cjs --import tsx scripts/rehearse-migrations.ts",
     "test": "vitest run",
     "e2e": "playwright test",
     "local-stack": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts"

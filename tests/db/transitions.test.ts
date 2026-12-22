@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test as vitestTest } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startDatabase } from './harness';
+import { seedOtherProperties, startDatabase } from './harness';
 let db: Awaited<ReturnType<typeof startDatabase>>;
 let previousTest: Promise<void> | undefined;
 
@@ -30,6 +30,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await previousTest;
   await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE');
+  await seedOtherProperties(db.ownerPool);
   await db.pool.query('UPDATE settings SET capacity=20,notify_expiring=true,notify_expired=true WHERE id=1');
 });
 async function reserve(plate = 'ABC1', email = 'guest@example.com', dbConnection: Pick<typeof db.pool, 'query'> = db.pool) {
@@ -360,17 +361,22 @@ test('abandoned notification claims are reclaimed and bounded; settings toggles 
   await db.pool.query('SELECT enqueue_due_notifications()');
   expect((await db.pool.query('SELECT count(*)::int n FROM notifications')).rows[0].n).toBe(1);
 });
-test('all tables have RLS, no policies, and transition functions are invokers without public execute', async () => {
+test('all tables have RLS, only the property scope policy, and transition functions are invokers without public execute', async () => {
   const tables = (await db.pool.query("SELECT relname,relrowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname")).rows;
-  expect(tables).toHaveLength(8);
+  expect(tables.map(t => t.relname)).toEqual([
+    'audit_events', 'incident_alert_limits', 'mail_account', 'notifications', 'orders', 'permits', 'properties',
+    'refunds', 'settings', 'signup_policy', 'staff',
+  ]);
   expect(tables.every(t => t.relrowsecurity)).toBe(true);
-  expect((await db.pool.query("SELECT * FROM pg_policies WHERE schemaname='public'")).rows).toHaveLength(0);
+  expect((await db.pool.query("SELECT tablename, policyname, roles FROM pg_policies WHERE schemaname='public' ORDER BY 1")).rows)
+    .toEqual(['audit_events', 'mail_account', 'notifications', 'orders', 'permits', 'properties', 'refunds', 'settings', 'staff']
+      .map(tablename => ({ tablename, policyname: 'property_scope', roles: '{parking_app}' })));
   expect((await db.pool.query(`
     SELECT a.privilege_type FROM pg_class c, aclexplode(c.relacl) a
     WHERE c.oid = 'public.mail_account'::regclass AND a.grantee = 0
   `)).rows).toEqual([]);
   const functions = (await db.pool.query("SELECT prosecdef,EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') public_execute FROM pg_proc WHERE pronamespace='public'::regnamespace")).rows;
-  expect(functions).toHaveLength(17);
+  expect(functions).toHaveLength(20); // 19 parking functions and the sign-up hook Supabase Auth calls
   expect(functions.every(f => !f.prosecdef && !f.public_execute)).toBe(true);
 });
 
@@ -441,7 +447,7 @@ test('staff changes and notices roll back together if the audit insert fails', a
   await db.pool.query("INSERT INTO staff(user_id,email) VALUES ('00000000-0000-0000-0000-000000000001','staff@example.com')");
   const a = await reserve(); await session(a.order_id); await settle(a.order_id);
   const base = (await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at as Date;
-  await db.pool.query('ALTER TABLE audit_events ADD CONSTRAINT reject_audit CHECK (false) NOT VALID');
+  await db.ownerPool.query('ALTER TABLE audit_events ADD CONSTRAINT reject_audit CHECK (false) NOT VALID');
   try {
     await expect(db.pool.query(`SELECT create_staff_permit('101','FAIL','Ford','Blue','guest@example.com','hourly','manual',60,300,now(),now()+interval '1 hour',300,'00000000-0000-0000-0000-000000000001')`)).rejects.toThrow('reject_audit');
     for (const amount of [0, 300]) {
@@ -449,5 +455,5 @@ test('staff changes and notices roll back together if the audit insert fails', a
     }
     expect((await db.pool.query('SELECT ends_at FROM permits WHERE id=$1', [a.permit_id])).rows[0].ends_at).toEqual(base);
     for (const table of ['permits', 'orders', 'notifications']) expect((await db.pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n).toBe(1);
-  } finally { await db.pool.query('ALTER TABLE audit_events DROP CONSTRAINT reject_audit'); }
+  } finally { await db.ownerPool.query('ALTER TABLE audit_events DROP CONSTRAINT reject_audit'); }
 });

@@ -18,7 +18,7 @@ afterAll(async () => { await db?.stop(); }, 30000);
 
 test('setup runs twice without replaying migrations or replacing settings, and protects tracking', async () => {
   const previous = await mkdtemp(join(tmpdir(), 'parking-previous-migrations-'));
-  const client = await db.pool.connect();
+  const client = await db.ownerPool.connect();
   try {
     await client.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
     await client.query('CREATE ROLE service_role BYPASSRLS; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
@@ -36,7 +36,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
       SELECT id,'initial','stripe',2,mode,300,600,ends_at,'paid',now() FROM permits_to_seed
       RETURNING *`)).rows;
     await applyMigrations(client);
-    await client.query("UPDATE settings SET property_name='Keep this property'");
+    await client.query("UPDATE properties SET name='Keep this property'");
     const first = (await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows;
     await applyMigrations(client);
     expect((await client.query('SELECT * FROM parking_schema_migrations ORDER BY filename')).rows).toEqual(first);
@@ -47,7 +47,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
       .toMatchObject(legacy.sort((a, b) => a.mode.localeCompare(b.mode)).map((order) =>
         order.mode === 'hourly' ? { ...order, quantity: 120 } : order));
     expect(first.length).toBeGreaterThanOrEqual(2);
-    expect((await client.query('SELECT property_name FROM settings')).rows[0].property_name).toBe('Keep this property');
+    expect((await client.query('SELECT name FROM properties')).rows[0].name).toBe('Keep this property');
     expect((await client.query("SELECT relrowsecurity FROM pg_class WHERE oid='parking_schema_migrations'::regclass")).rows[0].relrowsecurity).toBe(true);
     for (const role of ['anon', 'authenticated']) {
       expect((await client.query("SELECT has_table_privilege($1,'parking_schema_migrations','SELECT,INSERT,UPDATE,DELETE') AS allowed", [role])).rows[0].allowed).toBe(false);
@@ -63,7 +63,7 @@ test('setup runs twice without replaying migrations or replacing settings, and p
 
 test('a failed migration rolls back both its changes and tracking row and can be retried', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'parking-migrations-'));
-  const client = await db.pool.connect();
+  const client = await db.ownerPool.connect();
   try {
     await writeFile(join(directory, '9999_retry.sql'), 'BEGIN; CREATE TABLE setup_probe(id int); SELECT missing_setup_function(); COMMIT;');
     await expect(applyMigrations(client, directory)).rejects.toThrow();
@@ -76,11 +76,15 @@ test('a failed migration rolls back both its changes and tracking row and can be
   } finally { client.release(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('missing staff configuration fails only after migrations have committed', async () => {
-  const client = await db.pool.connect();
+test('provisions an empty staff list and updates the domain on every run', async () => {
+  const client = await db.ownerPool.connect();
   try {
     await client.query("DELETE FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'");
-    await expect(provision(client, {}, () => {})).rejects.toThrow('staff allow-list is empty. Set STAFF_EMAIL');
+    await provision(client, { STAFF_EMAIL_DOMAIN: 'AVANTSTAY.COM' }, () => {});
+    expect((await client.query('SELECT email_domain FROM signup_policy')).rows).toEqual([{ email_domain: 'avantstay.com' }]);
+    await provision(client, {}, () => {});
+    expect((await client.query('SELECT email_domain FROM signup_policy')).rows).toEqual([{ email_domain: null }]);
+    await expect(provision(client, { STAFF_EMAIL_DOMAIN: '@avantstay.com' }, () => {})).rejects.toThrow('STAFF_EMAIL_DOMAIN');
     expect((await client.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
     expect((await client.query('SELECT * FROM staff')).rows).toHaveLength(0);
   } finally { client.release(); }
@@ -95,7 +99,7 @@ const staffEnv = {
 const staffId = '00000000-0000-4000-8000-000000000001';
 
 test('creates a missing staff login, allow-lists it, and prints a fresh set-password link on every run', async () => {
-  const client = await db.pool.connect();
+  const client = await db.ownerPool.connect();
   const messages: string[] = [];
   const calls: string[] = [];
   let links = 0;
@@ -117,10 +121,20 @@ test('creates a missing staff login, allow-lists it, and prints a fresh set-pass
     return Response.json({ id: staffId, email: staffEnv.STAFF_EMAIL, hashed_token: `hash+/=?${++links}` });
   });
   try {
+    // The real setup connection has no property set, unlike the test harness default.
+    await client.query("SELECT set_config('app.property_id', '', false)");
     await provision(client, staffEnv, message => messages.push(message));
     await provision(client, staffEnv, message => messages.push(message));
     expect(calls).toEqual(['/auth/v1/admin/users', '/auth/v1/admin/generate_link', '/auth/v1/admin/generate_link']);
-    expect((await client.query('SELECT user_id,email FROM staff')).rows).toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL }]);
+    expect((await client.query('SELECT user_id,email,property_id FROM staff')).rows)
+      .toEqual([{ user_id: staffId, email: staffEnv.STAFF_EMAIL, property_id: 1 }]);
+    await expect(provision(client, { ...staffEnv, STAFF_PROPERTY: 'no-such-hotel' }, () => {}))
+      .rejects.toThrow('No property has the address name "no-such-hotel"');
+    await client.query("INSERT INTO properties(id,slug,name,timezone) VALUES (7,'second','Second','America/Chicago')");
+    await expect(provision(client, { ...staffEnv, STAFF_PROPERTY: 'second' }, () => {}))
+      .rejects.toThrow('already works at another property');
+    expect((await client.query('SELECT property_id FROM staff')).rows).toEqual([{ property_id: 1 }]);
+    await client.query('DELETE FROM properties WHERE id=7');
     const output = messages.join('\n');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F1');
     expect(output).toContain('https://parking.example.com/staff/set-password?token_hash=hash%2B%2F%3D%3F2');
@@ -128,7 +142,7 @@ test('creates a missing staff login, allow-lists it, and prints a fresh set-pass
     expect(output.split('\n').some(line => /link/i.test(line) && /npm run db:setup/.test(line))).toBe(true);
     expect(output).not.toContain(staffEnv.SUPABASE_SECRET_KEY);
     await expect(provision(client, {}, () => {})).resolves.toBeUndefined();
-  } finally { client.release(); }
+  } finally { await client.query('RESET app.property_id'); client.release(); }
 });
 
 test.each([
@@ -137,7 +151,7 @@ test.each([
   ['create staff login', 'missing@example.com', 200, { id: 'invalid' }],
   ['make set-password link', staffEnv.STAFF_EMAIL, 200, { properties: { hashed_token: 'private-token' } }],
 ])('reports %s failures safely (HTTP %s, status %s)', async (step, email, status, body) => {
-  const client = await db.pool.connect();
+  const client = await db.ownerPool.connect();
   try {
     const messages: string[] = [];
     vi.stubGlobal('fetch', async () => Response.json(body, { status }));
@@ -152,7 +166,7 @@ test.each([
 });
 
 test('missing setup secret gives its dashboard location before calling Auth', async () => {
-  const client = await db.pool.connect();
+  const client = await db.ownerPool.connect();
   try {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
@@ -167,20 +181,20 @@ test('CLI exits nonzero with staff instructions and never reports setup complete
   const directory = await mkdtemp(join(tmpdir(), 'parking-setup-cli-'));
   try {
     await cp(join(process.cwd(), 'supabase'), join(directory, 'supabase'), { recursive: true });
-    await db.pool.query('DELETE FROM staff');
+    await db.ownerPool.query('DELETE FROM staff');
     const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
-    for (const [email, message] of [['', 'staff allow-list is empty'], ['missing@example.com', 'Set SUPABASE_SECRET_KEY']]) {
+    for (const [email, message] of [['missing@example.com', 'Set SUPABASE_SECRET_KEY']]) {
       await expect(promisify(execFile)(process.execPath, ['--require', join(process.cwd(), 'scripts/local-runtime.cjs'), '--import', loader, join(process.cwd(), 'scripts/setup-supabase.ts')], {
         cwd: directory,
         windowsHide: true,
-        env: { ...process.env, SUPABASE_SECRET_KEY: '', STAFF_EMAIL: email, DATABASE_URL_DIRECT: `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres` },
+        env: { ...process.env, SUPABASE_SECRET_KEY: '', STAFF_EMAIL: email, DATABASE_URL_DIRECT: `postgres://postgres:test-only@127.0.0.1:${db.ownerPool.options.port}/postgres` },
       })).rejects.toMatchObject({
         code: 1,
         stdout: expect.not.stringContaining('Database setup complete.'),
         stderr: expect.stringContaining(message),
       });
     }
-    expect((await db.pool.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
+    expect((await db.ownerPool.query("SELECT 1 FROM parking_schema_migrations WHERE filename='0003_staff_notifications.sql'")).rowCount).toBe(1);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
