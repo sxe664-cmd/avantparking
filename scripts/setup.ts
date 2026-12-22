@@ -209,7 +209,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
     if (env.SUPABASE_ACCESS_TOKEN) {
       step = 'configure Supabase Auth';
-      await configureAuth(env, site, deps.fetch);
+      await configureAuth(env, site, deps.fetch).catch((error: Error) => { throw new SetupError(error.message); });
       deps.log('Configured Supabase Auth: staff sign-up, the @' + domain + ' hook and confirmation emails through Brevo.');
     } else {
       deps.log(`Set SUPABASE_ACCESS_TOKEN and rerun setup to configure Supabase Auth, or set it by hand: sign-ups on, the signup hook, Brevo SMTP, the confirmation email and Site URL ${site}.`);

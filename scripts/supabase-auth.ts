@@ -36,6 +36,9 @@ export async function configureAuth(env: Env, site: string, request: typeof fetc
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(`Supabase did not accept the Auth settings (HTTP ${response.status}). Check SUPABASE_ACCESS_TOKEN.`);
+    if (!response.ok) {
+      const reason = await response.json().then((body: { message?: string }) => body.message, () => undefined);
+      throw new Error(`Supabase did not accept the Auth settings (HTTP ${response.status}${reason ? `: ${reason}` : ''}). Check that SUPABASE_ACCESS_TOKEN can write Auth settings.`);
+    }
   }
 }

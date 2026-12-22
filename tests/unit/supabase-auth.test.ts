@@ -24,7 +24,7 @@ test('setup points Supabase Auth at the shared Brevo sender and the site', async
 });
 
 test('setup stops when Supabase refuses the Auth settings', async () => {
-  const request = vi.fn(async () => new Response('', { status: 401 }));
+  const request = vi.fn(async () => Response.json({ message: 'Missing required permission(s): auth_config_write' }, { status: 403 }));
   await expect(configureAuth({ NEXT_PUBLIC_SUPABASE_URL: 'https://abcd1234.supabase.co' }, 'https://x.test', request as unknown as typeof fetch))
-    .rejects.toThrow('HTTP 401');
+    .rejects.toThrow('HTTP 403: Missing required permission(s): auth_config_write');
 });
