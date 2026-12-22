@@ -367,6 +367,11 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
   // The sign must print on exactly one Letter page.
   const pdf = (await page.pdf({ preferCSSPageSize: true, printBackground: true })).toString('latin1');
   expect(pdf.match(/\/Type\s*\/Page(?!s)/g)).toHaveLength(1);
+  // Browsers print their date, title, address and page number in the page margin, so the sign's page has none.
+  const margin = await page.evaluate(() => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
+    .filter((rule): rule is CSSPageRule => rule instanceof CSSPageRule && rule.selectorText === 'parking-sign').map(rule => rule.style.margin));
+  expect(margin).toEqual(['0px']);
+  await expect(page.getByRole('article', { name: 'Sense28 parking sign' }).getByRole('heading')).toHaveCount(0);
 });
 
 test('cron expiring and expired emails sent exactly once across two runs',async({request})=>{

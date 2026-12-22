@@ -25,7 +25,6 @@
 .top { display: grid; justify-items: center; gap: 1.6cqw; }
 .logo { width: auto; height: 15cqw; max-width: 60cqw; object-fit: contain; }
 .property { margin-top: 1.5cqw; font-size: 3.6cqw; font-weight: 600; letter-spacing: 0.02em; color: #3c5570; }
-.title { font-size: 10.5cqw; font-weight: 700; line-height: 1; letter-spacing: -0.035em; }
 
 .qr { width: 50cqw; height: 50cqw; image-rendering: pixelated; }
 
@@ -68,9 +67,10 @@
 
 .help { font-size: 2.6cqw; color: #3c5570; }
 
+/* No page margin, so the browser has no room to print its date, title, address and page number around the sign. */
 @page parking-sign {
   size: letter portrait;
-  margin: 0.5in;
+  margin: 0;
 }
 
 @media print {
@@ -83,8 +83,8 @@
     display: none;
   }
 
-  /* 7.5in x 10in is a Letter page inside half-inch margins, so the sign is always exactly one page. */
-  .paper { width: 7.5in; }
+  /* The half-inch margin is padding instead, so the 7.5in x 10in sign still sits inside it and stays exactly one Letter page. */
+  .paper { width: 8.5in; padding: 0.5in 0.5in 0; }
   .sign {
     height: 10in;
     aspect-ratio: auto;

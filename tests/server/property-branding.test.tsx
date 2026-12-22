@@ -40,7 +40,8 @@ it.each(["staff", "api", "Bad_slug", "", "unknown", "no-logo"])("returns 404 for
 });
 it("shows the property logo in the staff header and printed sign, without repeating the name it already carries", async () => {
   for (const markup of [renderToStaticMarkup(await StaffLayout({ children: null })), renderToStaticMarkup(await SignagePage())]) {
-    expect(markup.match(/Hotel &amp; Spa/g)).toHaveLength(1);
+    // The name is in the logo's alt text, not repeated as visible text.
+    expect(markup).not.toMatch(/>Hotel &amp; Spa</);
     expect(markup).toContain('src="/hotel/logo"');
     expect(markup).toContain('alt="Hotel &amp; Spa"');
   }
