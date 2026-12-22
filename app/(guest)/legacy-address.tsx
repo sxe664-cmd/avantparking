@@ -14,7 +14,7 @@ export async function LegacyAddress({ policy = "" }: { policy?: string }) {
       <ul className="mt-5 grid gap-2">
         {properties.map(property => <li key={property.slug}>
           <Link href={`/${property.slug}${policy ? `/${policy}` : ""}`} className="flex min-h-14 items-center gap-3 rounded-md border p-3 hover:bg-muted">
-            <Image src={brandLogo(property).src} alt="" width={48} height={32} unoptimized className="h-8 w-12 shrink-0 object-contain" />
+            <Image src={brandLogo(property).src} alt="" width={80} height={40} unoptimized className="h-10 w-20 shrink-0 object-contain" />
             <span className="font-medium">{property.name}</span>
           </Link>
         </li>)}

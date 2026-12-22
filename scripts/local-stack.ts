@@ -1,7 +1,7 @@
 // Test doubles only: every listener binds to loopback and this script is never imported by the app.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { SMTPServer } from 'smtp-server';
@@ -353,6 +353,8 @@ async function runLocalStack() {
   const webhookSecret = 'whsec_local_fake_only';
   const db = await startDatabase();
   await db.ownerPool.query("UPDATE signup_policy SET email_domain='avantstay.com'");
+  // The real Sense28 logo, so screenshots show what guests and staff see. Other test properties keep the AvantStay fallback.
+  await db.ownerPool.query("UPDATE properties SET logo=$1, logo_type='image/webp' WHERE slug='sense28'", [await readFile('assets/properties/sense28.webp')]);
   const auth = createFakeAuthServer(async email => {
     const { rows } = await db.ownerPool.query<{ result: SignupHookResult }>(
       'SELECT public.hook_staff_signup($1::jsonb) AS result', [{ user: { email } }],

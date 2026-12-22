@@ -14,8 +14,8 @@ export function SetupFrame({ step, brand, signedIn = false, title, description, 
     <main className={`${styles.staff} grid min-h-dvh items-start justify-items-center px-4 py-10 print:block print:min-h-0 print:p-0`}>
       <section className="grid w-full max-w-lg gap-5 rounded-xl border bg-card p-6 sm:p-8 print:max-w-none print:border-0 print:p-0">
         <header className="flex items-center gap-3 print:hidden">
-          <Image src={logo.src} alt={logo.alt} width={80} height={44} unoptimized className="h-11 w-20 shrink-0 object-contain" />
-          {brand && <span className="min-w-0 break-words text-sm font-medium">{brand.name}</span>}
+          <Image src={logo.src} alt={logo.alt} width={176} height={56} unoptimized className="h-14 w-auto max-w-44 shrink-0 object-contain object-left" />
+          {brand && !brand.hasLogo && <span className="min-w-0 break-words text-sm font-medium">{brand.name}</span>}
           {signedIn && <SignOutButton compact />}
         </header>
         <div className="print:hidden">

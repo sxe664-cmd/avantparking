@@ -125,7 +125,10 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   // Guests are asked for these three things and nothing else.
   await expect(page.getByRole('textbox')).toHaveCount(3);
   expect((await plate.boundingBox())?.y).toBe((await make.boundingBox())?.y);
-  await expect(page.getByRole('img', { name: 'AvantStay' })).toBeVisible();
+  // Sense28 has its own logo, so the guest header shows it, served from the database, instead of AvantStay's.
+  const logo = page.getByRole('banner').getByRole('img', { name: 'Sense28' });
+  await expect(logo).toHaveAttribute('src', '/sense28/logo');
+  await expect.poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(476);
   const terms = page.getByRole('checkbox', { name: 'I agree to the terms' });
   const payButton = page.getByRole('button', { name: /Continue to payment/ });
   await expect(payButton).toBeDisabled();

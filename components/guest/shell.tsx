@@ -8,8 +8,8 @@ export function GuestShell({ children, brand }: { children: ReactNode; brand?: B
     <header className="border-b bg-white">
       <div className="mx-auto flex min-h-16 max-w-xl items-center justify-between gap-3 px-5 py-2">
         <Link href={brand ? `/${brand.slug}` : "/"} className="inline-flex min-h-11 min-w-0 items-center gap-3">
-          <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={80} height={44} unoptimized className="h-11 w-20 shrink-0 object-contain" />
-          {brand && <span className="truncate text-sm font-medium">{brand.name}</span>}
+          <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={176} height={56} unoptimized className="h-14 w-auto max-w-44 shrink-0 object-contain object-left" />
+          {brand && !brand.hasLogo && <span className="truncate text-sm font-medium">{brand.name}</span>}
         </Link>
         <span className="text-xs text-muted-foreground">Guest parking</span>
       </div>

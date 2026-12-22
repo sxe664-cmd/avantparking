@@ -38,9 +38,9 @@ it.each(["staff", "api", "Bad_slug", "", "unknown", "no-logo"])("returns 404 for
   expect(response.status).toBe(404);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
 });
-it("shows the property name and logo in the staff header and printed sign", async () => {
+it("shows the property logo in the staff header and printed sign, without repeating the name it already carries", async () => {
   for (const markup of [renderToStaticMarkup(await StaffLayout({ children: null })), renderToStaticMarkup(await SignagePage())]) {
-    expect(markup).toContain("Hotel &amp; Spa");
+    expect(markup.match(/Hotel &amp; Spa/g)).toHaveLength(1);
     expect(markup).toContain('src="/hotel/logo"');
     expect(markup).toContain('alt="Hotel &amp; Spa"');
   }
@@ -57,7 +57,8 @@ it("links the guest header to its property and keeps the fallback accessible", (
     const markup = renderToStaticMarkup(<GuestShell brand={{ ...brand, hasLogo }}>Parking</GuestShell>);
     expect(markup).toContain('href="/hotel"');
     expect(markup).toContain(hasLogo ? 'alt="Hotel &amp; Spa"' : 'alt="AvantStay"');
-    expect(markup).toContain("Hotel &amp; Spa");
+    // The name shows as text only beside the AvantStay fallback; a property logo already says it.
+    expect(markup.includes(">Hotel &amp; Spa</span>")).toBe(!hasLogo);
     expect(markup.includes('src="/hotel/logo"')).toBe(hasLogo);
   }
   expect(renderToStaticMarkup(<GuestShell>Parking</GuestShell>)).toContain('alt="AvantStay"');
@@ -66,7 +67,7 @@ it("links the guest header to its property and keeps the fallback accessible", (
 it("keeps the property name on staff screens when using the AvantStay fallback", async () => {
   brand.hasLogo = false;
   for (const markup of [renderToStaticMarkup(await StaffLayout({ children: null })), renderToStaticMarkup(await SignagePage())]) {
-    expect(markup).toContain("Hotel &amp; Spa");
+    expect(markup).toMatch(/>Hotel &amp; Spa<\/(span|p)>/);
     expect(markup).not.toContain('src="/hotel/logo"');
     expect(markup).toContain('alt="AvantStay"');
   }
