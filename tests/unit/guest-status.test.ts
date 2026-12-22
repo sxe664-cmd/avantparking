@@ -26,7 +26,7 @@ test("guest status only changes its version when the displayed permit changes", 
 });
 
 const { getPermitByToken, settleCheckoutSession } = vi.hoisted(() => ({ getPermitByToken: vi.fn(), settleCheckoutSession: vi.fn() }));
-vi.mock("@/lib/server/property-scope", () => ({ withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn() }));
+vi.mock("@/lib/server/property-scope", () => ({ withPropertySlug: (_slug: string, fn: () => Promise<unknown>) => fn(), withPermitToken: (token: string, fn: (token: string) => Promise<unknown>) => fn(token), propertyBrand: async () => ({ slug: "sense28", name: "Sense28", hasLogo: false }) }));
 vi.mock("@/lib/server/checkout", () => ({ getPermitByToken, settleCheckoutSession }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({
   propertyName: "Hotel", capacity: 20, hourlyRateCents: 500, nightlyRateCents: 2000,

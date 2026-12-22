@@ -9,7 +9,7 @@ const headers = { "Cache-Control": "private, no-store" };
 
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  return withPermitToken(token, async () => {
+  return withPermitToken(token, async (token) => {
     let permit = await getPermitByToken(token);
     if (permit && await settleReturn(permit, new URL(request.url).searchParams.get("session_id")) === "settled") {
       permit = await getPermitByToken(token);

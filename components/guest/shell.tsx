@@ -1,14 +1,15 @@
 import type { ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import avantStayLogo from "./avantstay-logo.png";
+import { brandLogo, type Brand } from "@/components/brand-logo";
 
-export function GuestShell({ children }: { children: ReactNode }) {
+export function GuestShell({ children, brand }: { children: ReactNode; brand?: Brand }) {
   return <div className="min-h-dvh bg-background">
     <header className="border-b bg-white">
       <div className="mx-auto flex min-h-16 max-w-xl items-center justify-between gap-3 px-5 py-2">
-        <Link href="/" className="inline-flex min-h-11 items-center">
-          <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 sm:w-20" />
+        <Link href={brand ? `/${brand.slug}` : "/"} className="inline-flex min-h-11 min-w-0 items-center gap-3">
+          <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={80} height={44} unoptimized className="h-11 w-20 shrink-0 object-contain" />
+          {brand && <span className="truncate text-sm font-medium">{brand.name}</span>}
         </Link>
         <span className="text-xs text-muted-foreground">Guest parking</span>
       </div>

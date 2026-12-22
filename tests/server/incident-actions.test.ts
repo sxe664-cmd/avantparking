@@ -6,7 +6,7 @@ vi.mock("../../lib/db", () => ({ query: vi.fn(async () => []), unscopedQuery: vi
 vi.mock("../../lib/server/auth", () => ({ requireStaff: async () => ({ userId: "staff", propertyId: 1 }),
   withStaff: (fn: (staff: unknown) => Promise<unknown>) => fn({ userId: "staff", email: "staff@example.test", propertyId: 1 }) }));
 vi.mock("../../lib/server/property-scope", () => ({
-  withGuestProperty: (fn: () => Promise<unknown>) => fn(), withPermitToken: (_token: string, fn: () => Promise<unknown>) => fn(),
+  withPropertySlug: (_slug: string, fn: () => Promise<unknown>) => fn(), withPermitToken: (token: string, fn: (token: string) => Promise<unknown>) => fn(token), propertyBrand: async () => ({ slug: "sense28", name: "Sense28", hasLogo: false }),
 }));
 vi.mock("../../lib/server/mail-account", () => ({ saveMailAccount: vi.fn(), getMailAccount: vi.fn(), sendTestEmail: vi.fn() }));
 vi.mock("../../lib/server/settings", () => ({ getSettings: vi.fn() }));
@@ -35,14 +35,14 @@ function form() { const f = new FormData(); for (const [k,v] of Object.entries({
 test.each(["register", "extend", "resume", "release"])("unexpected %s failure reports through the real action", async action => {
   vi.mocked(checkout.resumeCheckout).mockRejectedValue(new Error());
   vi.mocked(checkout.releaseHold).mockRejectedValue(new Error());
-  const result = action === "register" ? await registerAction({ok:true},form()) : action === "extend" ? await extendAction("token",{ok:true},form()) : action === "resume" ? await resumeAction("token") : await releaseAction("token");
+  const result = action === "register" ? await registerAction("sense28", {ok:true},form()) : action === "extend" ? await extendAction("token",{ok:true},form()) : action === "resume" ? await resumeAction("token") : await releaseAction("token");
   expect(result).toMatchObject({ok:false,error:"Parking payments are temporarily unavailable. Please try again or contact the front desk."});
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"guest_checkout_failed"'));
 });
 test("known guest refusals and invalid forms are not incidents", async () => {
   vi.mocked(checkout.resumeCheckout).mockRejectedValue(new AppError("capacity_full","Full"));
   expect(await resumeAction("token")).toEqual({ok:false,error:"Full"});
-  expect(await registerAction({ok:true},new FormData())).toMatchObject({ok:false});
+  expect(await registerAction("sense28", {ok:true},new FormData())).toMatchObject({ok:false});
   expect(log).not.toHaveBeenCalled();
 });
 test("a guest refusal code is read once, so the guest sees the base wording", async () => {
@@ -85,9 +85,9 @@ test("valid quote reaches checkout creation failure", async () => {
   vi.mocked(getSettings).mockResolvedValue(settings);
   vi.mocked(checkout.startCheckout).mockRejectedValue(new Error());
   const f = form(); f.set("amountCents","300");
-  const first = await registerAction({ok:true},f);
+  const first = await registerAction("sense28", {ok:true},f);
   if ("updatedQuote" in first && first.updatedQuote) f.set("endsAt",first.updatedQuote.endsAt);
-  expect(await registerAction({ok:true},f)).toMatchObject({ok:false});
+  expect(await registerAction("sense28", {ok:true},f)).toMatchObject({ok:false});
   expect(checkout.startCheckout).toHaveBeenCalled();
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"kind":"guest_checkout_failed"'));
 });

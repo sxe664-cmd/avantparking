@@ -1,6 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import Image from "next/image";
+import { brandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,6 +24,7 @@ export function PropertyForm({ properties }: { properties: SetupProperty[] }) {
         {matching.map(property => (
           <label key={property.id} className="flex cursor-pointer items-center gap-3 rounded-md border p-3 has-checked:border-primary">
             <input type="radio" name="propertyId" value={property.id} checked={selected === property.id} onChange={() => setSelected(property.id)} />
+            <Image src={brandLogo(property).src} alt="" width={48} height={32} unoptimized className="h-8 w-12 shrink-0 object-contain" />
             <span>{property.name}</span>
           </label>
         ))}

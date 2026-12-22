@@ -30,7 +30,7 @@ vi.mock("@/app/staff/actions", () => ({
   createPermit: vi.fn(), correctVehicle: vi.fn(), extendPermit: vi.fn(),
   cancelStaffPermit: vi.fn(), refundPayment: vi.fn(),
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({}), useParams: () => ({ property: "sense28" }) }));
 
 // Render the dialog forms in their interactive state without a browser portal.
 vi.mock("@/components/ui/dialog", async (importOriginal) => ({
@@ -74,7 +74,7 @@ test.each([
   { name: "staff email", form: createElement(EmailForm, { account: null, staffEmail: "staff@example.com" }), field: "smtpKey" },
   { name: "staff login", form: createElement(LoginForm), field: "password" },
   { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "propertyName" },
-  { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now }), field: "email" },
+  { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now, register: serverReference("register") as never }), field: "email" },
   { name: "guest extension", form: createElement(ParkingForm, { settings, initialNow: now, extension: { token: "test-token", endsAt: permit.endsAt } }), field: "quantity" },
   { name: "new permit", form: createElement(NewPermit, { settings, serverNow: 0 }), field: "email", state: true as const },
   { name: "permit detail", form: createElement(PermitDetailSheet, { permit, closeHref: "/staff", status: "active", timezone: settings.timezone }), field: "plate", state: "vehicle" as const },

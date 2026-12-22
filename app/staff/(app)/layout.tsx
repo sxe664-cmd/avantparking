@@ -1,21 +1,23 @@
 import Image from "next/image";
 import Link from "next/link";
-import avantStayLogo from "@/components/guest/avantstay-logo.png";
+import { brandLogo } from "@/components/brand-logo";
 import { SignOutButton } from "@/components/staff/auth-forms";
 import { StaffNav } from "@/components/staff/staff-nav";
-import { requireStaff } from "@/lib/server/auth";
+import { withStaff } from "@/lib/server/auth";
+import { propertyBrand } from "@/lib/server/property-scope";
 import styles from "../staff.module.css";
 
 export const dynamic = "force-dynamic";
 
 export default async function StaffLayout({ children }: { children: React.ReactNode }) {
-  await requireStaff();
+  const brand = await withStaff(() => propertyBrand());
   return (
     <>
       <header className={`${styles.staff} border-b bg-card print:hidden`}>
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-6">
-          <Link href="/staff" className="flex flex-1 items-center sm:flex-none">
-            <Image src={avantStayLogo} alt="AvantStay" unoptimized className="h-auto w-16 shrink-0" />
+          <Link href="/staff" className="flex min-w-0 flex-1 items-center gap-3 sm:flex-none">
+            <Image src={brandLogo(brand).src} alt={brandLogo(brand).alt} width={64} height={44} unoptimized className="h-11 w-16 shrink-0 object-contain" />
+            <span className="max-w-48 truncate text-sm font-medium">{brand.name}</span>
           </Link>
           <StaffNav />
           <SignOutButton compact />
