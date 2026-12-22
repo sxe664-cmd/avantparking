@@ -71,7 +71,13 @@ async function capture(page: Page, name: string, overlay = false) {
 async function login(page: Page, email='staff@avantstay.com', password='test-password') { await page.goto('/staff/login'); await page.getByLabel('Email',{exact:true}).fill(email); await page.getByLabel('Password',{exact:true}).fill(password); await page.getByRole('button',{name:'Sign in',exact:true}).click(); await expect(page).toHaveURL(email === 'outsider@example.test' ? /reason=unauthorized/ : `${urls.app}/staff`); }
 async function purchase(page: Page, plate: string, overnight=false) { await page.goto('/'); await page.getByLabel('License plate').fill(plate); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill(`${plate.toLowerCase()}@example.test`); if(overnight) await page.getByRole('radio',{name:'Overnight',exact:true}).click(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page).toHaveURL(url => url.origin === urls.stripe && url.pathname.startsWith('/checkout/')); }
 async function pay(page: Page) { await page.getByRole('button',{name:'Pay',exact:true}).click(); await expect(page).toHaveURL(/\/p\//); await expect(page.getByText('Active',{exact:true})).toBeVisible(); }
-async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
+// The local stack rewrites this file in place, so a read can land mid-write; read again until it parses.
+async function emails(): Promise<Array<{subject:string;text:string;html:string;to:string|string[];idempotencyKey:string}>> {
+  for (let attempt = 1; ; attempt++) {
+    try { return JSON.parse(await readFile('artifacts/emails.json','utf8')); }
+    catch (error) { if (!(error instanceof SyntaxError) || attempt === 20) throw error; await new Promise(resolve => setTimeout(resolve, 50)); }
+  }
+}
 
 test('staff email settings keep credentials private and send a test email', async ({ page, request }) => {
   const { address, key: password } = fakeMail;

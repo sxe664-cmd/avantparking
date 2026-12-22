@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+.env*
+**/.env*
+.worktrees
+.omx
+.agents
+.codex
+.claude
+.aws
+artifacts
+playwright-report
+test-results
+coverage
+*.log
+*.tsbuildinfo

@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,82 +8,26 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 import { connectionOptions, provision, StaffSetupError } from './setup-supabase';
 import { staffEmailDomain } from '../lib/server/staff-email-domain';
+import { localAddress, createdService, deployedEnv, findService, lightsailTarget, deploymentProblems, hostingProblems, origin, overrides, runAws, serviceOrigin, stableSecrets, type Aws } from './hosting';
+import { deploy } from './deploy';
+import { backupProblem } from './supabase-backups';
 
 const events = [
   'checkout.session.completed', 'checkout.session.expired', 'refund.created',
   'refund.updated', 'refund.failed', 'charge.refund.updated',
 ] satisfies Stripe.WebhookEndpointCreateParams.EnabledEvent[];
-const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
-const runtimeVars = [
-  'DATABASE_URL', 'DATABASE_CA_CERT', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-  'NEXT_PUBLIC_SITE_URL', 'STAFF_EMAIL_DOMAIN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', ...stableSecrets, 'CRON_SECRET',
-] as const;
-const overrides = ['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT'] as const;
-const loopback = ['localhost', '127.0.0.1', '[::1]'];
-
-function origin(value: string) {
-  if (!URL.canParse(value) || /[?#]/.test(value)) return undefined;
-  const url = new URL(value);
-  if (!url.username && !url.password && url.pathname === '/' && ['https:', 'http:'].includes(url.protocol)) return url;
-}
-
-function postgresUrl(value: string) {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname && url.username && url.password && url.pathname.length > 1);
-}
-
-function caPem(value: string) {
-  const pem = value.replaceAll('\\n', '\n').trim();
-  const certificates = /-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----/g;
-  try {
-    return !pem.replace(certificates, '').trim() && [...pem.matchAll(certificates)].map(([cert]) => new X509Certificate(cert)).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-function supabasePublicKey(value: string) {
-  if (/^sb_publishable_[\w-]+$/.test(value)) return true;
-  if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return false;
-  try {
-    return JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString()).role === 'anon';
-  } catch {
-    return false;
-  }
-}
 
 const config = z.looseObject({
-  DATABASE_URL: z.string().refine(postgresUrl),
-  DATABASE_URL_DIRECT: z.string().refine(value => !value || postgresUrl(value)).optional(),
-  DATABASE_CA_CERT: z.string().refine(value => !value || caPem(value)).optional(),
-  NEXT_PUBLIC_SUPABASE_URL: z.string().refine(value => origin(value)?.protocol === 'https:'),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().refine(supabasePublicKey),
-  STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   STAFF_EMAIL: z.union([z.email(), z.literal('')]).optional(),
   SUPABASE_SECRET_KEY: z.string().optional(),
-  NEXT_PUBLIC_SITE_URL: z.string().refine(value => {
-    const site = origin(value);
-    return !value || Boolean(site && (site.protocol === 'https:' || loopback.includes(site.hostname)));
-  }).optional(),
-  MAIL_SECRET_KEY: z.string().refine(value => !value || value.length >= 32).optional(),
 });
 const locations = {
-  DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
-  DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
-  DATABASE_CA_CERT: 'Leave it blank to use the bundled Supabase CA. If you need a custom CA, provide a valid PEM.',
-  NEXT_PUBLIC_SUPABASE_URL: 'Use the HTTPS project origin from Supabase Dashboard > Project Settings > Data API.',
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'Use the Publishable or legacy anon key from Supabase Dashboard > Project Settings > API Keys.',
-  STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   STAFF_EMAIL: 'Use the email for the staff login. Setup creates it if needed.',
-  SUPABASE_SECRET_KEY: 'Use a secret key (sb_secret_...) or legacy service_role key from Supabase Dashboard > Project Settings > API Keys. Setup only; never deployed.',
-  NEXT_PUBLIC_SITE_URL: 'Use an HTTPS origin from Vercel > Project > Domains, or leave it blank for automatic discovery.',
-  MAIL_SECRET_KEY: 'Use the original value of at least 32 characters from .env.local, or leave it blank to have setup generate one.',
+  SUPABASE_SECRET_KEY: 'Use a secret key or legacy service_role key from Supabase Dashboard > Project Settings > API Keys.',
 } satisfies Record<keyof typeof config.shape, string>;
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Endpoint = Pick<Stripe.WebhookEndpoint, 'id' | 'livemode' | 'url' | 'secret'>;
-type Command = (args: string[], options?: { stdin?: string; interactive?: boolean }) => Promise<string>;
 type Dependencies = {
   stripe: (key: string) => {
     list: () => AsyncIterable<Endpoint>;
@@ -92,7 +35,9 @@ type Dependencies = {
     update: (id: string, params: Stripe.WebhookEndpointUpdateParams) => Promise<unknown>;
     del: (id: string) => Promise<unknown>;
   };
-  vercel: Command;
+  aws: Aws;
+  checkBackups: (env: Env) => Promise<string | undefined>;
+  deploy: (cwd: string) => Promise<void>;
   fetch: typeof fetch;
   checkDatabase: (env: Env) => Promise<boolean>;
   provision: (env: Env) => Promise<unknown>;
@@ -120,6 +65,13 @@ function replaceEnvFile(path: string, contents: string) {
 }
 
 function saveEnv(path: string, original: string, updates: Record<string, string>) {
+  const quote = (value: string) => {
+    for (const delimiter of ["'", '"', '`']) {
+      const encoded = delimiter + value + delimiter;
+      if (parseEnv('VALUE=' + encoded).VALUE === value) return encoded;
+    }
+    throw new SetupError('The setting cannot be represented in .env.local.');
+  };
   const pending = new Map(Object.entries(updates));
   const newline = original.includes('\r\n') ? '\r\n' : '\n';
   const assignment = /^([\t ]*(?:export[\t ]+)?)([\w.-]+)([\t ]*=[\t ]*)(?:"[\s\S]*?"|'[\s\S]*?'|`[\s\S]*?`|[^\r\n#]*)([\t ]*(?:#[^\r\n]*)?)(?=\r?$)/gm;
@@ -127,11 +79,11 @@ function saveEnv(path: string, original: string, updates: Record<string, string>
     const value = updates[name];
     if (!Object.hasOwn(updates, name)) return line;
     pending.delete(name);
-    return `${prefix}${name}${equals}${value}${comment.startsWith('#') ? ' ' : ''}${comment}`;
+    return `${prefix}${name}${equals}${quote(value)}${comment.startsWith('#') ? ' ' : ''}${comment}`;
   });
   if (pending.size) {
     if (next && !next.endsWith('\n')) next += newline;
-    for (const [name, value] of pending) next += `${name}=${value}${newline}`;
+    for (const [name, value] of pending) next += `${name}=${quote(value)}${newline}`;
   }
   if (next === original) return original;
   const parsed = parseEnv(next);
@@ -145,21 +97,6 @@ function saveEnv(path: string, original: string, updates: Record<string, string>
   return next;
 }
 
-const identifier = z.string().regex(/^[A-Za-z0-9_-]+$/);
-const projectLink = z.object({ projectId: identifier, orgId: identifier });
-const environmentVariable = z.object({ key: z.string(), type: z.string().optional(), target: z.union([z.string(), z.array(z.string())]).optional() });
-const projectEnv = z.object({ envs: z.array(environmentVariable), sharedEnvVars: z.array(environmentVariable).optional() });
-const projectDomains = z.object({
-  domains: z.array(z.object({
-    name: z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+$/i),
-    verified: z.boolean(),
-    gitBranch: z.string().nullish(),
-    redirect: z.string().nullish(),
-    customEnvironmentId: z.string().nullish(),
-  })),
-  pagination: z.object({ next: z.number().nullish() }).optional(),
-});
-
 export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}) {
   let step = 'preflight (.env.local)';
   try {
@@ -167,8 +104,7 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     let original = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const local = parseEnv(original);
     const result = config.safeParse(local);
-    const invalid = overrides.filter(name => local[name] || inherited[name])
-      .map(name => `${name} must be unset for hosted setup. Remove the local test override.`);
+    const invalid = hostingProblems({ ...local, ...Object.fromEntries(overrides.map(name => [name, local[name] || inherited[name]])) });
     if (!result.success) for (const issue of result.error.issues) {
       const name = issue.path[0] as keyof typeof locations;
       invalid.push(`${name} is missing or invalid. ${locations[name]}`);
@@ -178,109 +114,73 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     catch (error) { invalid.push((error as Error).message); }
     if (local.STAFF_EMAIL && !local.SUPABASE_SECRET_KEY?.trim()) invalid.push('SUPABASE_SECRET_KEY is required when STAFF_EMAIL is set.');
     if (local.STAFF_EMAIL && !local.STAFF_EMAIL.toLowerCase().endsWith('@' + domain)) invalid.push('STAFF_EMAIL must use @' + domain + '.');
-    if (!result.success || invalid.length) throw new SetupError(invalid.join('\n'));
-    const refs = ['NEXT_PUBLIC_SUPABASE_URL', 'DATABASE_URL', 'DATABASE_URL_DIRECT'].flatMap(name => {
-      if (!local[name]) return [];
-      const url = new URL(local[name]);
-      const ref = url.hostname.match(/^(?:db\.)?([\w-]+)\.supabase\.co$/)?.[1]
-        ?? (url.hostname.endsWith('.pooler.supabase.com') ? decodeURIComponent(url.username).match(/^postgres\.([\w-]+)$/)?.[1] : undefined);
-      return ref ? [ref] : [];
-    });
-    if (new Set(refs).size > 1) throw new SetupError('NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL and DATABASE_URL_DIRECT refer to different Supabase projects.');
+    let target: ReturnType<typeof lightsailTarget> | undefined;
+    try { target = lightsailTarget(local); }
+    catch (error) { invalid.push((error as Error).message); }
+    if (!result.success || !target || invalid.length) throw new SetupError(invalid.join('\n'));
     const env: Record<string, string | undefined> = { ...local };
-    const stripe = deps.stripe(result.data.STRIPE_SECRET_KEY);
-    const live = /^(sk|rk)_live_/.test(result.data.STRIPE_SECRET_KEY);
+    const stripe = deps.stripe(local.STRIPE_SECRET_KEY!);
+    const live = /^(sk|rk)_live_/.test(local.STRIPE_SECRET_KEY!);
     const endpoints: Endpoint[] = [];
     const checks = await Promise.allSettled([
       deps.checkDatabase(env),
-      deps.fetch(new URL('/auth/v1/settings', result.data.NEXT_PUBLIC_SUPABASE_URL), {
-        headers: { apikey: result.data.NEXT_PUBLIC_SUPABASE_ANON_KEY }, redirect: 'error', signal: AbortSignal.timeout(10_000),
+      deps.fetch(new URL('/auth/v1/settings', local.NEXT_PUBLIC_SUPABASE_URL!), {
+        headers: { apikey: local.NEXT_PUBLIC_SUPABASE_ANON_KEY! }, redirect: 'error', signal: AbortSignal.timeout(10_000),
       }),
       (async () => { for await (const endpoint of stripe.list()) endpoints.push(endpoint); })(),
+      findService(deps.aws, target),
+      live ? deps.checkBackups(env) : Promise.resolve(undefined),
     ] as const);
-    const [db, auth, payment] = checks;
+    const [db, auth, payment, hosting, backups] = checks;
     if (db.status === 'rejected' || !db.value) {
       invalid.push(databaseAccessError(db.status === 'rejected' ? db.reason : undefined));
     }
     if (auth.status === 'rejected' || !auth.value.ok) invalid.push('Supabase Auth did not accept the key. Check NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in Project Settings.');
     if (payment.status === 'rejected') invalid.push('Stripe could not list webhook endpoints. Check STRIPE_SECRET_KEY and grant Webhook Endpoints Write for a restricted key.');
+    if (hosting.status === 'rejected') invalid.push(/NoCredentials/.test(String(hosting.reason))
+      ? 'Sign in to AWS with aws login.' : 'Could not check the Lightsail container service. Check your AWS access and region.');
+    const backupRefusal = backups.status === 'rejected' ? 'Could not check Supabase backups. Try again before going live.' : backups.value;
     if (invalid.length) throw new SetupError(invalid.join('\n'));
 
-    step = 'link Vercel project';
-    const link = join(cwd, '.vercel', 'project.json');
-    if (!existsSync(link)) {
-      deps.log('Link your Vercel project. Choose No if the CLI offers to pull environment variables.');
-      try {
-        await deps.vercel(['link'], { interactive: true });
-      } finally {
-        // Vercel link may pull development variables or refresh its OIDC token in .env.local.
-        const changed = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-        if (changed !== original) {
-          if (changed !== undefined) {
-            const backup = `${path}.${Date.now()}.bak`;
-            writeFileSync(backup, changed, { flag: 'wx', mode: 0o600 });
-            deps.log(`Saved changed .env.local content to ${backup} before restoring the setup input.`);
-          }
-          replaceEnvFile(path, original);
-        }
-      }
-    }
-    const project = projectLink.parse(JSON.parse(readFileSync(link, 'utf8')));
-    const team = project.orgId.startsWith('team_') ? `teamId=${project.orgId}` : '';
-    const api = async (path: string, query = ''): Promise<unknown> => {
-      const search = [team, query].filter(Boolean).join('&');
-      return JSON.parse(await deps.vercel(['api', `${path}${search ? `?${search}` : ''}`, '--raw']));
+    step = 'prepare Lightsail service';
+    let service = hosting.status === 'fulfilled' ? hosting.value : undefined;
+    const remote = deployedEnv(service);
+    const specified = origin(local.NEXT_PUBLIC_SITE_URL ?? '');
+    const customSite = specified?.protocol === 'https:' && !localAddress(specified.hostname) ? specified.origin : undefined;
+    const candidate: Record<string, string | undefined> = { ...env, STAFF_EMAIL_DOMAIN: domain,
+      NEXT_PUBLIC_SITE_URL: customSite ?? serviceOrigin(service),
     };
-
-    step = 'check existing Vercel production variables';
-    const remote = projectEnv.parse(await api(`/v10/projects/${project.projectId}/env`, 'target=production'));
-    const production = [...remote.envs, ...(remote.sharedEnvVars ?? [])].filter(entry =>
-      entry.target === undefined || [entry.target].flat().includes('production'));
-    const remoteOverrides = overrides.filter(name => production.some(entry => entry.key === name));
-    if (remoteOverrides.length) throw new SetupError(`Remove hosted test overrides from Vercel production: ${remoteOverrides.join(', ')}.`);
-    // Vercel cannot change a variable between secret and readable in place.
-    const hidden = production.find(entry => entry.key.startsWith('NEXT_PUBLIC_') && entry.type === 'sensitive');
-    if (hidden) throw new SetupError(`Remove ${hidden.key} from Vercel production (npx vercel@68 env rm ${hidden.key} production), then rerun setup.`);
+    for (const name of [...stableSecrets, 'CRON_SECRET']) {
+      if (candidate[name] === undefined || candidate[name] === '') candidate[name] = remote[name] || randomBytes(32).toString('hex');
+    }
+    const pending: ('NEXT_PUBLIC_SITE_URL' | 'STRIPE_WEBHOOK_SECRET')[] = [];
+    if (!service && !customSite) pending.push('NEXT_PUBLIC_SITE_URL');
+    if (candidate.STRIPE_WEBHOOK_SECRET === undefined || candidate.STRIPE_WEBHOOK_SECRET === '') pending.push('STRIPE_WEBHOOK_SECRET');
+    const refusal = deploymentProblems(candidate, service, pending, backupRefusal);
+    if (refusal.length) throw new SetupError(refusal.join('\n'));
+    if (!service) {
+      service = createdService(await deps.aws(['lightsail', 'create-container-service', '--region', target.region,
+        '--service-name', target.service, '--power', 'nano', '--scale', '1', '--output', 'json']));
+    }
     const save = (updates: Record<string, string>) => {
       original = saveEnv(path, original, updates);
       Object.assign(env, updates);
     };
+    step = 'select Lightsail site address';
+    const site = customSite ?? serviceOrigin(service);
+    if (!site) throw new SetupError('Lightsail did not return a public service address. Check the container service in the Lightsail console and rerun setup.');
+    candidate.NEXT_PUBLIC_SITE_URL = site;
+    const finalProblems = deploymentProblems(candidate, hosting.status === 'fulfilled' ? hosting.value : undefined, pending.filter(name => name !== 'NEXT_PUBLIC_SITE_URL'));
+    if (finalProblems.length) throw new SetupError(finalProblems.join('\n'));
+    if (!customSite) save({ NEXT_PUBLIC_SITE_URL: site });
+    else env.NEXT_PUBLIC_SITE_URL = site;
     step = 'save local secrets';
     save({ STAFF_EMAIL_DOMAIN: domain });
-    save(Object.fromEntries([...stableSecrets, 'CRON_SECRET'].filter(name => !env[name])
-      .map(name => [name, randomBytes(32).toString('hex')])));
-
-    step = 'discover Vercel production domain';
-    const specified = origin(result.data.NEXT_PUBLIC_SITE_URL ?? '');
-    let site = specified?.protocol === 'https:' && !loopback.includes(specified.hostname) ? specified.origin : undefined;
-    const deploy = () => deps.vercel(['deploy', '--prod', '--yes']);
-    const discover = async () => {
-      let next: number | null | undefined;
-      let alternative: string | undefined;
-      do {
-        const query = next ? `production=true&until=${next}` : 'production=true';
-        const page = projectDomains.parse(await api(`/v9/projects/${project.projectId}/domains`, query));
-        for (const domain of page.domains) {
-          if (!domain.verified || domain.gitBranch || domain.redirect || domain.customEnvironmentId) continue;
-          if (domain.name.endsWith('.vercel.app')) return `https://${domain.name}`;
-          alternative ??= `https://${domain.name}`;
-        }
-        next = page.pagination?.next;
-      } while (next);
-      return alternative;
-    };
-    if (!site) {
-      site = await discover();
-      if (!site) {
-        step = 'bootstrap Vercel production deployment';
-        await deploy();
-        step = 'discover Vercel production domain';
-        site = await discover();
+    for (const name of [...stableSecrets, 'CRON_SECRET']) {
+      if (!env[name]) {
+        save({ [name]: candidate[name]! });
+        if (stableSecrets.some(key => key === name) && remote[name]) deps.log(`Kept the existing ${name} from the running app.`);
       }
-      if (!site) throw new SetupError('Add a verified production domain under Vercel > Project > Domains and rerun setup.');
-      save({ NEXT_PUBLIC_SITE_URL: site });
-    } else {
-      env.NEXT_PUBLIC_SITE_URL = site;
     }
 
     step = 'configure Stripe webhook';
@@ -301,24 +201,8 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     }
     step = 'provision database and cron';
     await deps.provision(env);
-    for (const name of runtimeVars) {
-      // Rotating these breaks permit links and the saved Brevo SMTP key, and Vercel will not show
-      // the stored value to compare. So create them once and never overwrite them.
-      const stable = stableSecrets.some(secret => secret === name);
-      if (stable && production.some(entry => entry.key === name)) {
-        deps.log(`Kept the existing ${name} in Vercel production.`);
-        continue;
-      }
-      const value = env[name];
-      if (!value) continue;
-      step = `push Vercel production variable ${name}`;
-      const readable = name.startsWith('NEXT_PUBLIC_')
-        || production.some(entry => entry.key === name && entry.type !== undefined && entry.type !== 'sensitive');
-      const type = readable ? ['--type', 'config'] : ['--sensitive'];
-      await deps.vercel(['env', 'add', name, '--environment', 'production', ...(stable ? [] : ['--force']), '--yes', ...type], { stdin: value });
-    }
-    step = 'deploy Vercel production';
-    await deploy();
+    step = 'deploy Lightsail app';
+    await deps.deploy(cwd);
     step = 'remove replaced Stripe webhooks';
     for (const endpoint of sameUrl) if (endpoint.id !== webhookId) await stripe.del(endpoint.id);
     deps.log(`Deployed ${site} in Stripe ${live ? 'LIVE' : 'TEST'} mode.`);
@@ -329,28 +213,6 @@ export async function setup(cwd: string, deps: Dependencies, inherited: Env = {}
     const detail = (error instanceof SetupError || error instanceof StaffSetupError) ? `\n${error.message}` : '';
     throw new Error(`Setup failed at ${step}.${detail}\nAfter addressing the issue, re-running npm run setup is safe.`);
   }
-}
-
-function runVercel(cwd: string, args: string[], { stdin, interactive = false }: Parameters<Command>[1] = {}) {
-  const npxArgs = ['--yes', 'vercel@68', ...args];
-  const windows = process.platform === 'win32';
-  // cmd.exe expands percent and shell operators, so only permit these tokens and quote each argument.
-  if (!npxArgs.every(arg => /^[A-Za-z0-9_@/.?=&-]+$/.test(arg))) throw new Error('Invalid Vercel argument');
-  return new Promise<string>((resolve, reject) => {
-    const command = windows ? 'cmd.exe' : 'npx';
-    const argv = windows ? ['/d', '/s', '/c', ['npx.cmd', ...npxArgs.map(arg => `"${arg}"`)].join(' ')] : npxArgs;
-    const env = { ...process.env };
-    for (const name of Object.keys(env)) {
-      if (['VERCEL_ORG_ID', 'VERCEL_PROJECT_ID'].includes(name.toUpperCase())) delete env[name];
-    }
-    const child = spawn(command, argv, { cwd, env, windowsVerbatimArguments: windows, stdio: interactive ? 'inherit' : ['pipe', 'pipe', 'inherit'] });
-    let stdout = '';
-    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
-    child.stdin?.on('error', reject);
-    child.stdin?.end(stdin);
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error('Vercel CLI failed')));
-  });
 }
 
 async function withDatabase<T>(env: Env, operation: (client: Client) => Promise<T>) {
@@ -375,7 +237,9 @@ async function main() {
         del: id => endpoints.del(id),
       };
     },
-    vercel: (args, options) => runVercel(cwd, args, options),
+    aws: runAws,
+    checkBackups: env => backupProblem(env, fetch),
+    deploy: cwd => deploy(cwd),
     fetch,
     checkDatabase: async env => {
       if (env.DATABASE_URL_DIRECT) {

@@ -1,5 +1,5 @@
 // Book 1 h, extend 1 h from a fresh permit link, then staff refunds both against SITE in Stripe test mode.
-// Required env: STAFF_EMAIL, STAFF_PASSWORD, STRIPE_MODE=test; optional: SITE, RUN_TAG, HEADED, OUT.
+// Required env: SITE, STAFF_EMAIL, STAFF_PASSWORD, STRIPE_MODE=test; optional: RUN_TAG, HEADED, OUT.
 // Leaves an active test permit that staff may cancel.
 import { chromium } from "@playwright/test";
 import { expect as playwrightExpect } from "@playwright/test";
@@ -81,7 +81,8 @@ try {
   assert.equal(process.env.STRIPE_MODE, "test", "Refusing to run: STRIPE_MODE=test is required (test card only)");
   assert(STAFF_EMAIL && STAFF_PASSWORD, "STAFF_EMAIL and STAFF_PASSWORD are required");
   assert(/^[a-z0-9]{2,8}$/i.test(plate), "RUN_TAG must be 2â€“8 letters/numbers");
-  const target = new URL(process.env.SITE ?? "https://avantparking.vercel.app");
+  assert(process.env.SITE, "Set SITE to the site address printed by npm run deploy");
+  const target = new URL(process.env.SITE);
   assert(["https:", "http:"].includes(target.protocol) && !target.username && !target.password,
     "SITE must be an HTTP(S) URL without credentials");
   site = target.origin;

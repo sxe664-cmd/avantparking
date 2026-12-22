@@ -6,6 +6,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup.ts",
+    "deploy": "node --require ./scripts/local-runtime.cjs --import tsx scripts/deploy.ts",
     "db:setup": "node --require ./scripts/local-runtime.cjs --import tsx scripts/setup-supabase.ts",
     "property:add": "node --require ./scripts/local-runtime.cjs --import tsx scripts/add-property.ts",
     "dev": "next dev",
@@ -18,6 +19,7 @@
     "db:rehearse": "node --require ./scripts/local-runtime.cjs --import tsx scripts/rehearse-migrations.ts",
     "test": "vitest run",
     "e2e": "playwright test",
+    "e2e:standalone": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts --e2e-standalone",
     "local-stack": "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts"
   },
   "dependencies": {

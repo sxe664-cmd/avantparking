@@ -16,4 +16,3 @@ npm-debug.log*
 .worktrees/
 artifacts/
 
-.vercel

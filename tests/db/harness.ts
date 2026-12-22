@@ -70,7 +70,8 @@ export async function startDatabase(beforeMigration?: string) {
       } else {
         await database?.stop();
       }
-    } finally { await rm(directory, { recursive: true, force: true }); }
+    // Windows can hold the stopped server's files for a moment; rm retries EBUSY and EPERM.
+    } finally { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
   };
   try {
     if (windows) {
