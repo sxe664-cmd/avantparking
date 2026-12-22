@@ -6,6 +6,7 @@ import type { Settings } from "@/lib/types";
 vi.mock("@/app/staff/setup/actions", () => ({ setupPaymentsReady: vi.fn(), setupHasPermits: vi.fn().mockResolvedValue(false) }));
 vi.mock("@/lib/use-json-polling", () => ({ useJsonPolling: () => ({ data: null, stale: false }) }));
 vi.mock("@/components/staff/new-permit", () => ({ NewPermit: () => null }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 const render = async (paymentsReady: boolean, q = "") => renderToStaticMarkup(await StaffDashboardView({
     paymentsReady, settings: { timezone: "UTC" } as Settings,
     view: { q, status: q ? "all" : "now", explicitStatus: undefined, paymentsTab: false },
