@@ -14,6 +14,11 @@ test('setup points Supabase Auth at the shared Brevo sender and the site', async
     site_url: 'https://park.example.com', uri_allow_list: 'https://park.example.com/staff/confirm',
     disable_signup: false, hook_before_user_created_enabled: true,
     smtp_user: 'login@smtp-brevo.com', smtp_pass: 'key', smtp_admin_email: 'parking@example.com',
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  const template = JSON.parse((request.mock.calls[1] as unknown as [string, RequestInit])[1].body as string);
+  expect(template).toEqual({
+    mailer_subjects_confirmation: expect.any(String),
     mailer_templates_confirmation_content: expect.stringContaining('/staff/confirm?token_hash={{ .TokenHash }}'),
   });
 });
