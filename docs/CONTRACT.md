@@ -160,7 +160,7 @@ Guest orders expose `refundedCents`, the sum of succeeded refunds for that order
 payments show “Refund in progress” until the succeeded refunds cover the full amount.
 
 ## Payments
-- Stripe session: `expires_at` = now + 31 min; hold_until = expires_at + 5 min. `client_reference_id`
+- Stripe session: `expires_at` = now + 31 min (Stripe's minimum requires at least 30 min); hold_until = now + 5 min for initial bookings and extensions at every property. The checkout job expires open sessions once their hold lapses, picking them up even if checked within the last two minutes. A check after the lapse returns to the normal two-minute retry interval until the session closes. `client_reference_id`
   and metadata carry order_id. Line item description includes the exact "valid until" local time.
 - One function `settleCheckoutSession(sessionId)` retrieves the session from Stripe, requires
   `payment_status === 'paid'`, calls `settle_order`; on `refund_due` issues the Stripe refund with
@@ -176,7 +176,7 @@ payments show “Refund in progress” until the succeeded refunds cover the ful
 - Cron independently lists the Stripe refunds created in the last 40 days (a refund can bounce up to 30 days later) and records them through the webhook reconciliation path, within its shared deadline. Scan failures do not block other jobs or other refunds. Unknown payment intents and unmatched app refund metadata are ignored; metadata links in-flight app refunds to their reserved row. Unidentified legacy submissions defer external imports until recovery resolves them. More than 100 account refunds in this window, or an outage longer than seven days, requires manual reconciliation (a durable cursor is needed at higher volume).
 - Cancel URL: `/p/{token}?checkout=cancelled` with "Resume payment" and "Release my space".
 
-- Every minute cron reconciles at most ten pending or void Stripe checkouts older than two minutes, oldest checked first, claiming checks atomically. Paid complete sessions use the existing settlement and automatic refund path; expired sessions are voided and marked closed. Open void sessions are expired. Failed checks remain eligible for retry and do not block other orders. Jobs share a monotonic deadline and defer work when the remaining request/database budget is insufficient.
+- Every minute cron reconciles at most ten pending or void Stripe checkouts, oldest checked first, claiming checks atomically. Checks run every two minutes, or on the first run after a hold lapses if the last check preceded the lapse. Paid complete sessions use the existing settlement and automatic refund path; expired sessions are voided and marked closed. Open sessions with void orders or lapsed holds are expired. Failed checks remain eligible for retry and do not block other orders. Jobs share a monotonic deadline and defer work when the remaining request/database budget is insufficient.
 
 ## Notifications
 `/api/cron` (POST, `Authorization: Bearer CRON_SECRET`): enqueue, claim, send via Brevo SMTP with
