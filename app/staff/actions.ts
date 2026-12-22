@@ -1,7 +1,7 @@
 "use server";
 import { query } from "@/lib/db";
 import { requireCheckoutCharges } from "@/lib/server/checkout";
-import { getMailAccount } from "@/lib/server/mail-account";
+import { mailConfigured } from "@/lib/server/mail-account";
 import { sendPayLinkEmail } from "@/lib/server/email";
 import { reportIncident } from "@/lib/server/incidents";
 
@@ -28,8 +28,8 @@ export async function sendPayLink(input: unknown): Promise<ActionResult<void>> {
       }
       throw error;
     }
-    if (!(await getMailAccount())?.hasPassword) {
-      throw new AppError("mail_not_configured", "Guest emails are off. Connect Brevo in Settings first.");
+    if (!mailConfigured()) {
+      throw new AppError("mail_not_configured", "Guest emails are unavailable. Contact your administrator.");
     }
     // Reserve before SMTP so concurrent sends and lost delivery responses cannot bypass the limit.
     const actor = uuid.parse(userId);

@@ -26,6 +26,7 @@ export function parseSettingsForm(form: FormData) {
   };
   const input = {
     lotDirections: read("lotDirections"),
+    replyTo: read("replyTo"),
     propertyName: read("propertyName"),
     capacity: wholeNumber(read("capacity")),
     timezone: read("timezone"),

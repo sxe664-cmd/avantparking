@@ -6,7 +6,7 @@ import { query, withProperty } from "../db";
 import { listPropertyIds } from "./property-scope";
 import { AppError } from "./errors";
 import { stripeAccountClient, verifyStripeAccount } from "../../scripts/setup-supabase";
-import { getMailAccount, sendAccountEmail } from "./mail-account";
+import { mailConfigured, sendAccountEmail } from "./mail-account";
 import { reportIncident } from "./incidents";
 
 export type StripeAccountStatus = {
@@ -97,7 +97,7 @@ export async function saveStripeAccount(input: {
   }
   if (replacing) {
     try {
-      if (await getMailAccount()) {
+      if (mailConfigured()) {
         const staff = await query<{ userId: string; email: string; name: string | null }>("SELECT user_id,email,name FROM staff WHERE property_id=current_property_id() AND removed_at IS NULL");
         const actor = staff.find(member => member.userId === staffId);
         const who = actor ? actor.name ? `${actor.name} <${actor.email}>` : actor.email : "A staff member";

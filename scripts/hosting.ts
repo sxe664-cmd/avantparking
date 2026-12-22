@@ -3,14 +3,14 @@ import { X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 
-/** Generated once and never rotated: rotating them breaks permit links and the saved Brevo SMTP key. */
+/** Generated once and never rotated: rotating them breaks permit links and the saved Stripe keys. */
 export const stableSecrets = ['PERMIT_LINK_SECRET', 'MAIL_SECRET_KEY'] as const;
 /** Browser code inlines these at build time, so they are Docker build arguments as well as runtime settings. */
 export const buildArgs = ['NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY'] as const;
 /** Every setting the running container gets. The app reads nothing else at runtime except NODE_ENV and APP_RELEASE, which deploy sets. */
 export const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', ...buildArgs, 'STAFF_EMAIL_DOMAIN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
-  ...stableSecrets, 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL',
+  ...stableSecrets, 'SMTP_LOGIN', 'SMTP_KEY', 'MAIL_FROM', 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL',
 ] as const;
 /** Settings whose absence turns a feature off instead of blocking a deploy. */
 export const optionalRuntimeVars: readonly string[] = ['DATABASE_CA_CERT', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL'];
@@ -68,6 +68,9 @@ function supabasePublicKey(value: string) {
 }
 
 const hostingConfig = z.object({
+  SMTP_LOGIN: z.string().trim().min(1).max(254).regex(/^\S+$/),
+  SMTP_KEY: z.string().trim().min(1).max(1024).regex(/^\S+$/),
+  MAIL_FROM: z.email().max(254),
   STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]+$/),
   DATABASE_URL: z.string().refine(postgresUrl),
   DATABASE_URL_DIRECT: z.string().refine(value => !value || postgresUrl(value)).optional(),
@@ -77,6 +80,9 @@ const hostingConfig = z.object({
   MAIL_SECRET_KEY: z.string().refine(value => !value || value.length >= 32).optional(),
 });
 const hostingLocations = {
+  SMTP_LOGIN: 'Use the Brevo SMTP login.',
+  SMTP_KEY: 'Use the Brevo SMTP key.',
+  MAIL_FROM: 'Use a sender address verified in Brevo.',
   STRIPE_SECRET_KEY: 'Use an sk_test_, rk_test_, sk_live_, or rk_live_ key from Stripe Dashboard > Developers > API keys.',
   DATABASE_URL: 'Use Supabase Dashboard > Connect > Transaction pooler and substitute your database password.',
   DATABASE_URL_DIRECT: 'Use Supabase Dashboard > Connect > Direct or Session pooler, or leave it blank.',
@@ -196,6 +202,6 @@ export function deploymentProblems(env: Env, service: ContainerService | undefin
   const remoteOverrides = overrides.filter(name => remote[name]);
   if (remoteOverrides.length) problems.push(`Remove hosted test overrides from Lightsail: ${remoteOverrides.join(', ')}.`);
   const changed = stableSecrets.filter(name => remote[name] && remote[name] !== env[name]);
-  if (changed.length) problems.push(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Brevo key.`);
+  if (changed.length) problems.push(`Keep the deployed values for ${changed.join(', ')} in .env.local. Rotating these settings breaks permit links and the saved Stripe keys.`);
   return problems;
 }

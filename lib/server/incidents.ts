@@ -1,4 +1,5 @@
 import "server-only";
+import { mailConfigured } from "./mail-account";
 import { currentPropertyId, unscopedQuery, withProperty } from "../db";
 import { AppError } from "./errors";
 
@@ -19,12 +20,11 @@ const definitions = {
   notification_job_failed: ["error", "Notification job failed"],
   notification_gave_up: ["error", "Notification exhausted delivery attempts"],
   unexpected_request_error: ["error", "Unexpected server request error"],
-  mail_account_unreadable: ["error", "Saved mail account could not be read"],
 } as const satisfies Record<Kind, readonly ["error" | "warning", string]>;
 export type Kind = "stripe_account_restricted" | "guest_checkout_failed" | "payment_settlement_failed" | "stripe_webhook_failed" | "scheduled_job_failed" | "staff_mutation_failed"
   | "refund_failed" | "scheduled_job_missed" | "settings_save_failed" | "database_connection_failed" | "checkout_expiry_failed"
   | "checkout_missing" | "mail_delivery_failed" | "notification_job_failed"
-  | "notification_gave_up" | "mail_account_unreadable" | "unexpected_request_error";
+  | "notification_gave_up" | "unexpected_request_error";
 export type Job = "checkout" | "refund" | "notification" | "recent_refund" | "stripe_account";
 
 type Context = { error?: unknown; job?: Job; orderId?: string; refundId?: string; permitId?: string;
@@ -127,7 +127,7 @@ function trackDelivery(work: Promise<void>): void {
 export async function retryRefundAlerts(): Promise<void> {
   const propertyId = currentPropertyId();
   const slack = Boolean(process.env.SLACK_ALERT_WEBHOOK_URL);
-  const email = Boolean(process.env.ALERT_EMAIL);
+  const email = Boolean(process.env.ALERT_EMAIL) && mailConfigured();
   if (propertyId === undefined || (!slack && !email)) return;
   const refunds = await unscopedQuery<{ id: string; orderId: string; stripeRefundId: string | null }>(`
     SELECT r.id,r.order_id,r.stripe_refund_id FROM refunds r
@@ -136,7 +136,7 @@ export async function retryRefundAlerts(): Promise<void> {
       FROM (VALUES ('', $2::boolean), (':email', $3::boolean)) channel(suffix,enabled)
       LEFT JOIN incident_alert_limits l ON l.property_id=r.property_id AND l.kind='refund_failed'
         AND l.fingerprint=format('[%s,"refund_failed","%s"]%s',r.property_id,r.id,channel.suffix)
-      WHERE channel.enabled AND (channel.suffix='' OR EXISTS (SELECT 1 FROM mail_account m WHERE m.property_id=r.property_id))
+      WHERE channel.enabled
         AND l.delivered_at IS NULL
     ) due ON due.last_attempt IS NOT NULL
     WHERE r.property_id=$1 AND r.status='failed'

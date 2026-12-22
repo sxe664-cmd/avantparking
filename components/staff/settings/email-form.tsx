@@ -5,11 +5,11 @@ import { saveEmailAccount, sendStaffTestEmail } from "@/app/staff/(app)/settings
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { PropertyMailAccount as MailAccount } from "@/lib/server/mail-account";
+import type { MailAccount } from "@/lib/types";
 import type { ActionResult } from "@/lib/types";
 
 export function EmailForm({ account, staffEmail, loadError, propertyName }: {
-  account: MailAccount | null;
+  account: (MailAccount & { replyTo: string; healthy: boolean }) | null;
   staffEmail: string;
   loadError?: string;
   propertyName?: string;
