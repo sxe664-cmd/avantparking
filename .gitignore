@@ -16,3 +16,6 @@ npm-debug.log*
 .worktrees/
 artifacts/
 
+
+# Supabase CLI cache
+supabase/.temp/
