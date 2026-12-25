@@ -14,7 +14,7 @@ export default async function LoginPage({ searchParams }: {
   return (
     <main className={`${styles.staff} grid min-h-dvh place-items-center px-4 py-10`}>
       <section className="w-full max-w-sm rounded-xl border bg-card p-6 sm:p-8">
-        <Image src={avantStayLogo} alt="AvantStay" unoptimized className="mb-5 h-auto w-20" />
+        <Image src={avantStayLogo} alt="AvantStay" unoptimized className="mx-auto mb-5 block h-auto w-20" />
         <h1 className="text-2xl font-semibold tracking-tight">Staff sign in</h1>
         <p className="mt-2 mb-6 text-sm text-muted-foreground">Manage hotel parking permits and payments.</p>
         {!configured ? (
