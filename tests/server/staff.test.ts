@@ -162,6 +162,22 @@ test('revenue subtracts only succeeded refunds of paid orders, including refunds
   // 1000 today - 200 partial - 300 from an older paid order; refund_due contributes zero.
   expect((await getDashboard()).revenueTodayCents).toBe(500);
 });
+
+test('collected totals exclude pending and failed refunds and unpaid orders in every period', async () => {
+  const paid = await create('COLLECT', 2000);
+  const order = (await getPermitDetail(paid.id))!.orders[0];
+  await refundOrder(order.id, 200, 'Succeeded collection refund', staff);
+  for (const [status, amount] of [['pending', 300], ['failed', 400]] as const) {
+    const refund = await refundOrder(order.id, amount, `Collection ${status}`, staff);
+    await database.pool.query('UPDATE refunds SET status=$2 WHERE id=$1', [refund.id, status]);
+  }
+  for (const status of ['pending', 'void', 'refund_due']) {
+    const unpaid = await create(`BAD${status.replace('_', '')}`.slice(0,8), 500);
+    // Retain a timestamp to prove status, rather than a missing date, excludes the order.
+    await database.pool.query('UPDATE orders SET status=$2 WHERE permit_id=$1', [unpaid.id, status]);
+  }
+  expect(await getDashboard()).toMatchObject({ revenueTodayCents: 1800, revenueWeekCents: 1800, revenueThirtyDaysCents: 1800, revenueMonthCents: 1800 });
+});
 test('capacity counts distinct permits and clamps available when capacity is reduced', async () => {
   await create();
   await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes','2026-12-21')");
