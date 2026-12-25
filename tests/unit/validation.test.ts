@@ -167,3 +167,8 @@ describe("settings validation", () => {
     expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyMaxHours: 0 }).success).toBe(false);
   });
 });
+
+
+it.each([1.5, 5.25])('rejects a fractional longest stay of %s hours', hourlyMaxHours => {
+  expect(settingsSchema.safeParse({ ...settings, hourlyMaxHours }).success).toBe(false);
+});

@@ -82,3 +82,28 @@ test.each([
   expect(forms?.[0]).toMatch(/\bmethod="post"/i);
   expect(html).not.toMatch(/\bformmethod="get"/i);
 });
+
+
+test.each([2, 5, 24])('guest duration dial ends at the configured %i-hour maximum', async (hourlyMaxHours) => {
+  const html = await new Response(await renderToReadableStream(createElement(ParkingForm, {
+    settings: { ...settings, hourlyMaxHours }, initialNow: now, register: serverReference('register') as never,
+  }))).text();
+  const range = html.match(/<input\b[^>]*type="range"[^>]*>/)?.[0];
+  expect(range).toBeDefined();
+  expect(range).toContain('max="' + hourlyMaxHours * 60 + '"');
+  expect(range).toContain('min="60"');
+  expect(range).toContain('step="15"');
+});
+
+test.each([
+  [1, ['1 hour']], [5, ['1 hour', '2 hours', '4 hours', '5 hours']],
+  [24, ['1 hour', '2 hours', '4 hours', '8 hours', '24 hours']],
+] as const)('staff quick picks respect the %i-hour maximum and include its endpoint', async (hourlyMaxHours, expected) => {
+  dialogState.value = true;
+  const html = await new Response(await renderToReadableStream(createElement(NewPermit, {
+    settings: { ...settings, hourlyMaxHours }, serverNow: 0,
+  }))).text();
+  const durations = Array.from(html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g), match => match[1].replace(/<[^>]*>/g, '').trim())
+    .filter(label => /^\d+ hours?$/.test(label));
+  expect(durations).toEqual(expected);
+});
