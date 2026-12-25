@@ -87,7 +87,7 @@ test("setup copies the environment key once without overwriting it", async () =>
   expect(first).toHaveLength(1);
   expect(first[0]).toMatchObject({charges_enabled:true, details_reason:null, stripe_account_id:"we_test"});
   const retry = await db.ownerPool.connect();
-  try { await seedStripeAccount(retry, env); await expect(seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" })).rejects.toThrow("Property 1 already has a Stripe key. To change it, paste the new key in Settings."); } finally { retry.release(); }
+  try { await seedStripeAccount(retry, env); const log = vi.fn(); await seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" }, log); expect(log).toHaveBeenCalledWith("Property 1 keeps the Stripe key saved in its Settings. To change it, paste the new key there."); } finally { retry.release(); }
   expect((await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows).toEqual(first);
   const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example", charges_enabled: true, secret: "whsec_registered_test" }));
   vi.stubGlobal("fetch", fetchStripe);

@@ -128,6 +128,7 @@ cp .env.example .env.local
 | `SMTP_KEY` | The shared Brevo SMTP key. |
 | `MAIL_FROM` | A sender address verified in Brevo. |
 | `STAFF_EMAIL_DOMAIN` | Use `avantstay.com` in production. Blank allows any address for local database setup. |
+| `STAFF_EMAIL_ALLOW` | Test sites only. Exact addresses allowed besides the domain, separated by commas, such as a tester's own inbox. Leave blank in production. Rerun `npm run setup` after changing it. |
 | `STAFF_EMAIL` | Optional recovery email for an existing staff member or a legacy staff login. |
 | `SUPABASE_SECRET_KEY` | Supabase **Project Settings > API Keys**. Use a secret key (`sb_secret_...`) or the legacy `service_role` key. Required only for the optional recovery email, never deployed. |
 | `NEXT_PUBLIC_SITE_URL` | Leave empty the first time to use the Lightsail HTTPS address. See **Custom domain** below. |

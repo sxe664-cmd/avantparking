@@ -10,10 +10,10 @@ export const buildArgs = ['NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'N
 /** Every setting the running container gets. The app reads nothing else at runtime except NODE_ENV and APP_RELEASE, which deploy sets. */
 export const runtimeVars = [
   'DATABASE_URL', 'DATABASE_CA_CERT', ...buildArgs, 'STAFF_EMAIL_DOMAIN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
-  ...stableSecrets, 'SMTP_LOGIN', 'SMTP_KEY', 'MAIL_FROM', 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL',
+  ...stableSecrets, 'SMTP_LOGIN', 'SMTP_KEY', 'MAIL_FROM', 'CRON_SECRET', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL', 'STAFF_EMAIL_ALLOW',
 ] as const;
 /** Settings whose absence turns a feature off instead of blocking a deploy. */
-export const optionalRuntimeVars: readonly string[] = ['DATABASE_CA_CERT', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL'];
+export const optionalRuntimeVars: readonly string[] = ['DATABASE_CA_CERT', 'SLACK_ALERT_WEBHOOK_URL', 'ALERT_EMAIL', 'STAFF_EMAIL_ALLOW'];
 /** Local test overrides that must never reach a hosted container. */
 export const overrides = ['STRIPE_API_BASE', 'SMTP_HOST', 'SMTP_PORT'] as const;
 

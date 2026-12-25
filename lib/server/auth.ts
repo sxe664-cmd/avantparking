@@ -5,7 +5,7 @@ import { cache } from "react";
 import { query, unscopedQuery, withProperty } from "@/lib/db";
 import { createAuthClient } from "@/lib/supabase/server";
 import type { Staff } from "../types";
-import { staffEmailDomain } from "./staff-email-domain";
+import { staffEmailAllow, staffEmailDomain } from "./staff-email-domain";
 
 // The staff row says which property a signed-in person works for; nothing from the browser does.
 export async function findStaff(userId: string): Promise<Staff | undefined> {
@@ -24,7 +24,8 @@ export function passwordUpdateError(code: string | undefined): string {
 
 export function workEmailError(email: string): string | null {
   const domain = staffEmailDomain(process.env.STAFF_EMAIL_DOMAIN);
-  return domain && !email.toLowerCase().endsWith(`@${domain}`)
+  const address = email.toLowerCase();
+  return domain && !address.endsWith(`@${domain}`) && !staffEmailAllow(process.env.STAFF_EMAIL_ALLOW).includes(address)
     ? `Use your @${domain} work email.`
     : null;
 }

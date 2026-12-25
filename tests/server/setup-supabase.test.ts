@@ -76,6 +76,22 @@ test('a failed migration rolls back both its changes and tracking row and can be
   } finally { client.release(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test('setup lets in exactly the allowed addresses besides the domain, and clearing the setting closes them again', async () => {
+  const client = await db.ownerPool.connect();
+  const hook = async (email: string) => (await client.query('SELECT public.hook_staff_signup($1) AS result', [{ user: { email } }])).rows[0].result;
+  const refused = { error: { http_code: 403, message: 'Use your @avantstay.com work email.' } };
+  try {
+    await provision(client, { STAFF_EMAIL_DOMAIN: 'avantstay.com', STAFF_EMAIL_ALLOW: ' Tester@Example.com , second@example.org ' }, () => {});
+    expect((await client.query('SELECT allowed_emails FROM signup_policy')).rows).toEqual([{ allowed_emails: ['tester@example.com', 'second@example.org'] }]);
+    expect(await hook('staff@avantstay.com')).toEqual({});
+    expect(await hook('TESTER@example.com')).toEqual({});
+    for (const email of ['other@example.com', 'tester@example.com.evil.test', 'xtester@example.com']) expect(await hook(email)).toEqual(refused);
+    await provision(client, { STAFF_EMAIL_DOMAIN: 'avantstay.com' }, () => {});
+    expect(await hook('tester@example.com')).toEqual(refused);
+    await expect(provision(client, { STAFF_EMAIL_DOMAIN: 'avantstay.com', STAFF_EMAIL_ALLOW: 'not-an-email' }, () => {})).rejects.toThrow('STAFF_EMAIL_ALLOW');
+  } finally { client.release(); }
+});
+
 test('provisions an empty staff list and updates the domain on every run', async () => {
   const client = await db.ownerPool.connect();
   try {
