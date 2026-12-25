@@ -661,7 +661,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await expect(page.getByRole('region', { name: 'Parking metrics' })).toContainText('0 of 12');
   await expect(page.getByText('FIRSTLOT', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByLabel('Property name', { exact: true })).toHaveValue('Signup Property');
+  await expect(page.getByLabel('Property name', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Hourly rate (USD)', { exact: true })).toHaveValue('4.25');
   await expect(page.getByLabel('Nightly rate (USD)', { exact: true })).toHaveValue('19.50');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();

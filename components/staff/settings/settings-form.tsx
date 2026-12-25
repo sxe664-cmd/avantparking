@@ -125,7 +125,6 @@ export function SettingsForm({
         <section aria-labelledby="property-heading" className={sectionClass}>
           <h2 id="property-heading" className="text-lg font-semibold">Property</h2>
           <div className={gridClass}>
-            {textField("propertyName", "Property name", { defaultValue: settings.propertyName, maxLength: 160 })}
             {textField("capacity", "Parking capacity", { defaultValue: settings.capacity, inputMode: "numeric" },
               "Maximum number of concurrent parking permits.")}
             <div className="min-w-0 space-y-2">

@@ -25,23 +25,24 @@ export async function updateSettings(input: LotSettingsInput, staffId: string): 
     ...s.overnightDurations].some((value) => value > 2_147_483_647)) {
     throw new AppError("invalid_settings", "Settings contain a number outside the supported range.");
   }
-  // One statement, so the name and the lot settings change together or not at all.
+  // One statement, so the time zone and the lot settings change together or not at all.
+  // The property name is not staff's to change; only the owner's property:add script sets it.
   const [settings] = await query<LotSettings>(`
     WITH property AS (
-      UPDATE properties SET name=$1, timezone=$10 WHERE id=current_property_id()
+      UPDATE properties SET timezone=$9 WHERE id=current_property_id()
         AND EXISTS (SELECT 1 FROM settings WHERE property_id=current_property_id()) RETURNING name
     ), lot AS (
-      UPDATE settings SET capacity=$2, hourly_rate_cents=$3, nightly_rate_cents=$4,
-        hourly_enabled=$5, overnight_enabled=$6, hourly_durations=$7, overnight_durations=$8,
-        checkout_time=$9, timezone=$10, reminder_minutes=$11, notify_expiring=$12, notify_expired=$13,
-        lot_directions=$15, reply_to=$16
+      UPDATE settings SET capacity=$1, hourly_rate_cents=$2, nightly_rate_cents=$3,
+        hourly_enabled=$4, overnight_enabled=$5, hourly_durations=$6, overnight_durations=$7,
+        checkout_time=$8, timezone=$9, reminder_minutes=$10, notify_expiring=$11, notify_expired=$12,
+        lot_directions=$14, reply_to=$15
       WHERE property_id=current_property_id() RETURNING *
     ), audit AS (
       INSERT INTO audit_events(permit_id,actor,action,details)
-      SELECT NULL,$14,'settings_saved','{}'::jsonb FROM lot
+      SELECT NULL,$13,'settings_saved','{}'::jsonb FROM lot
     )
     SELECT lot.*, property.name AS property_name FROM lot, property
-  `, [s.propertyName, s.capacity, s.hourlyRateCents, s.nightlyRateCents, s.hourlyEnabled,
+  `, [s.capacity, s.hourlyRateCents, s.nightlyRateCents, s.hourlyEnabled,
     s.overnightEnabled, s.hourlyDurations, s.overnightDurations, s.checkoutTime, s.timezone,
     s.reminderMinutes, s.notifyExpiring, s.notifyExpired, staffId, lotDirections, s.replyTo]);
   if (!settings) throw new AppError("configuration_error", "Parking settings are missing.");

@@ -27,7 +27,6 @@ export function parseSettingsForm(form: FormData) {
   const input = {
     lotDirections: read("lotDirections"),
     replyTo: read("replyTo"),
-    propertyName: read("propertyName"),
     capacity: wholeNumber(read("capacity")),
     timezone: read("timezone"),
     checkoutTime: read("checkoutTime"),
@@ -47,7 +46,6 @@ export function parseSettingsForm(form: FormData) {
   if (input.lotDirections.length > 500) Object.assign(fieldErrors, { lotDirections: ["Keep directions to 500 characters or fewer."] });
   const messages: Record<string, string> = {
     replyTo: "Enter a valid email address for guest replies.",
-    propertyName: "Enter a property name of 160 characters or fewer.",
     capacity: "Enter the capacity as a non-negative whole number.",
     hourlyRateCents: "Enter a dollar amount with up to two decimal places.",
     nightlyRateCents: "Enter a dollar amount with up to two decimal places.",

@@ -36,7 +36,7 @@ it("saves every field in the grouped settings form through its single save", asy
   await expect(save.count()).resolves.toBe(1);
   const group = page.getByRole("group", { name: "Property, rates and notifications" });
   expect(await group.getByRole("button", { name: "Save settings", exact: true }).count()).toBe(1);
-  await page.getByLabel("Property name", { exact: true }).fill("Updated Hotel");
+  expect(await page.getByLabel("Property name", { exact: true }).count()).toBe(0);
   expect(await page.getByLabel("Pay within (minutes)").count()).toBe(0);
   await page.getByLabel("Directions to the lot").fill("South entrance");
   const replyTo = page.getByLabel("Front desk email for guest replies", { exact: true });
@@ -51,7 +51,7 @@ it("saves every field in the grouped settings form through its single save", asy
   for (const [key, value] of entries) data.append(key, String(value));
   expect(await saveSettings(data)).toEqual({ ok: true });
   expect(update).toHaveBeenLastCalledWith({
-    propertyName: "Updated Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
+    capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
     hourlyRateCents: 900, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
     hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
     notifyExpiring: true, notifyExpired: true, lotDirections: "South entrance", replyTo: "updated-desk@example.test",

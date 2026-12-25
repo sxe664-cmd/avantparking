@@ -109,7 +109,7 @@ test("settings_save_failed from a real database refusal", async () => {
   await database.ownerPool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
   try {
     const form = new FormData();
-    for (const [key,value] of Object.entries({propertyName:"Incident Test Hotel",capacity:"20",timezone:"America/New_York",checkoutTime:"11:00",hourlyRateCents:"3",nightlyRateCents:"20",hourlyEnabled:"on",overnightEnabled:"on",hourlyDurations:"1,2",overnightDurations:"1,2",reminderMinutes:"15"})) form.set(key,value);
+    for (const [key,value] of Object.entries({capacity:"20",timezone:"America/New_York",checkoutTime:"11:00",hourlyRateCents:"3",nightlyRateCents:"20",hourlyEnabled:"on",overnightEnabled:"on",hourlyDurations:"1,2",overnightDurations:"1,2",reminderMinutes:"15"})) form.set(key,value);
     expect(await saveSettings(form)).toMatchObject({ok:false, error:"Settings could not be saved. Try again."});
     await flushIncidents();
     expect(slack.messages).toHaveLength(1);

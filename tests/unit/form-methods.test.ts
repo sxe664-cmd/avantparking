@@ -69,7 +69,7 @@ const permit: PermitDetail = {
 
 test.each([
   { name: "staff login", form: createElement(LoginForm), field: "password" },
-  { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "propertyName" },
+  { name: "parking settings", form: createElement(SettingsForm, { settings, timezones: ["America/New_York"], qrSection: null }), field: "capacity" },
   { name: "guest registration", form: createElement(ParkingForm, { settings, initialNow: now, register: serverReference("register") as never }), field: "email" },
   { name: "guest extension", form: createElement(ParkingForm, { settings, initialNow: now, extension: { token: "test-token", endsAt: permit.endsAt } }), field: "quantity" },
   { name: "new permit", form: createElement(NewPermit, { settings, serverNow: 0 }), field: "email", state: true as const },
