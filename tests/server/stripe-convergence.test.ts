@@ -16,6 +16,7 @@ let endpointDisabled = false;
 let replayDeleted = false;
 let creates = 0;
 let webhookFails = false;
+let listed: { id: string; url: string }[] = [];
 vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ...await importOriginal(), sendAccountEmail: vi.fn().mockResolvedValue(undefined) }));
 import { sendAccountEmail } from "../../lib/server/mail-account";
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
@@ -30,7 +31,7 @@ beforeAll(async () => {
 afterAll(async () => { await db.stop(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 beforeEach(async () => {
  await db.ownerPool.query("DELETE FROM notifications; DELETE FROM refunds; DELETE FROM orders; DELETE FROM permits; DELETE FROM stripe_accounts");
- webhookFails=false; vi.stubEnv("SMTP_KEY", undefined); vi.mocked(sendAccountEmail).mockClear();
+ webhookFails=false; listed=[]; vi.stubEnv("SMTP_KEY", undefined); vi.mocked(sendAccountEmail).mockClear();
  calls=[]; enabled=true; accountId="acct_convergence"; endpointDisabled=false; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
@@ -41,6 +42,7 @@ beforeEach(async () => {
    if (webhookFails) return Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503});
    creates++; return Response.json({id:replayDeleted && creates===1 ? "we_deleted" : "we_current",secret:"whsec_convergence"});
   }
+  if (request.method === "GET" && request.url.includes("/webhook_endpoints?")) return Response.json({object:"list",has_more:false,data:listed});
   if (request.url.endsWith("/we_deleted")) return Response.json({error:{type:"invalid_request_error",code:"resource_missing",message:"No endpoint"}},{status:404});
   return Response.json({id:"we_current",status:endpointDisabled ? "disabled" : "enabled",url:"https://parking.example/api/stripe/webhook/sense28",enabled_events:["account.updated"]});
  }));
@@ -50,6 +52,29 @@ const event=(type:string, object:unknown)=>{
  const payload=JSON.stringify({id:"evt_convergence",type,data:{object}});
  return receiveWebhook(new Request("https://parking.example/hook",{method:"POST",body:payload,headers:{"stripe-signature":new Stripe("sk_test_signer").webhooks.generateTestHeaderString({payload,secret:"whsec_test"})}}),"whsec_test");
 };
+const site="https://parking.example/api/stripe/webhook/sense28";
+const deleted=()=>calls.filter(c=>c.method==="DELETE").map(c=>c.url.split("/").at(-1));
+test("saving deletes this property's orphaned endpoints and nothing else",async()=>{
+ listed=[{id:"we_current",url:site},{id:"we_orphan",url:site},{id:"we_other_site",url:"https://other.example/api/stripe/webhook/sense28"},{id:"we_other_property",url:"https://parking.example/api/stripe/webhook/nexo"}];
+ await save();
+ expect(deleted()).toEqual(["we_orphan"]);
+ expect(reportIncident).not.toHaveBeenCalled();
+});
+test("the scheduled check also deletes orphans left next to a working endpoint",async()=>{
+ await save(); calls=[];
+ listed=[{id:"we_current",url:site},{id:"we_orphan",url:site}];
+ await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ await runStripeAccountJob(Infinity);
+ expect(deleted()).toEqual(["we_orphan"]);
+});
+test("a failed cleanup reports and still saves the key",async()=>{
+ listed=[{id:"we_orphan",url:site}];
+ const fetcher=vi.mocked(fetch).getMockImplementation()!;
+ vi.mocked(fetch).mockImplementation(async (url, init)=>init?.method==="DELETE" ? Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503}) : fetcher(url, init));
+ await save();
+ expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
+ expect(reportIncident).toHaveBeenCalledWith(expect.objectContaining({kind:"settings_save_failed"}));
+});
 test("foreign property checkouts acknowledge without effects",async()=>{
  expect((await event("checkout.session.completed",{id:"cs_foreign",metadata:{order_id:"foreign",property:"101"}})).status).toBe(200);
  expect(reportIncident).not.toHaveBeenCalled();

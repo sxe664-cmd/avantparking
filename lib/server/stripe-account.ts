@@ -161,6 +161,7 @@ export async function ensureStripeWebhookEndpoint(): Promise<void> {
     if (existing.status === "disabled" || "deleted" in existing) throw new Stripe.errors.StripeInvalidRequestError({ message: "Endpoint unavailable", code: "resource_missing" });
     if (existing.url !== webhookUrl || (existing.enabled_events && !existing.enabled_events.includes("account.updated"))) await stripe.webhookEndpoints.update(existing.id, { url: webhookUrl, enabled_events });
     await query("UPDATE stripe_accounts SET webhook_url=$1 WHERE property_id=current_property_id() AND secret_key_ciphertext=$2", [webhookUrl, account.secretKeyCiphertext]);
+    await removeOrphanedEndpoints(stripe, webhookUrl, existing.id);
     return;
     } catch (error) { if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== "resource_missing") throw error; }
   }
@@ -177,6 +178,21 @@ export async function ensureStripeWebhookEndpoint(): Promise<void> {
     endpoint.id, encryptAccountSecret(endpoint.secret, `stripe:${account.propertyId}:webhook-secret`, encryptionKey()), account.secretKeyCiphertext, webhookUrl,
   ]);
   if (!saved.length && (await readStripeCredential()).key !== plaintextKey) await stripe.webhookEndpoints.del(endpoint.id);
+  else await removeOrphanedEndpoints(stripe, webhookUrl, endpoint.id);
+}
+
+/**
+ * Deletes this property's other endpoints at the same address. Their signing secrets are gone, so every
+ * delivery to them fails, and Stripe holds a paying guest on its page for about 10 seconds waiting on them.
+ */
+async function removeOrphanedEndpoints(stripe: Stripe, webhookUrl: string, keepId: string): Promise<void> {
+  try {
+    // An account has at most 16 endpoints, so one page holds them all.
+    const { data } = await stripe.webhookEndpoints.list({ limit: 100 });
+    for (const orphan of data.filter(endpoint => endpoint.url === webhookUrl && endpoint.id !== keepId)) {
+      await stripe.webhookEndpoints.del(orphan.id);
+    }
+  } catch (error) { reportIncident({ kind: "settings_save_failed", error }); }
 }
 
 export async function refreshStripeReadiness(account: Stripe.Account, checkedAt: Date): Promise<void> {

@@ -233,6 +233,10 @@ export function createFakeStripeServer(
         sessionKeys.set(id, account);
         return save(session);
       }
+      if (path === '/v1/webhook_endpoints' && req.method === 'GET') {
+        const data = [...(endpoints.get(account)?.values() ?? [])].map(endpoint => ({ id: endpoint.id, object: endpoint.object, url: endpoint.url, status: endpoint.status, enabled_events: endpoint.enabled_events }));
+        return json(res, { object: 'list', data, has_more: false, url: '/v1/webhook_endpoints' });
+      }
       if (path === '/v1/webhook_endpoints' && req.method === 'POST') {
         const form = new URLSearchParams(await body(req));
         const events = [...form].filter(([name]) => /^enabled_events\[(?:\d*)\]$/.test(name)).map(([, event]) => event);

@@ -286,6 +286,7 @@ test("old endpoint deletion failure preserves the new working key and reports on
   vi.mocked(reportIncident).mockClear();
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (init?.method === "DELETE") return Response.json({error:{type:"api_error",message:"unavailable"}},{status:500});
+    if (String(url).includes("/webhook_endpoints?")) return Response.json({object:"list",has_more:false,data:[]});
     return Response.json(String(url).endsWith("/account") ? {id:"acct_new",charges_enabled:true} : {id:"we_new",secret:"whsec_new",url:"https://parking.example/api/stripe/webhook/avant"});
   }));
   await expect(saveStripeAccount({secretKey:"sk_test_cleanup_new"},staffId)).resolves.toMatchObject({stripeAccountId:"acct_new"});
