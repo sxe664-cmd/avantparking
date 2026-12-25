@@ -216,6 +216,7 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   expect(new Set(smtp.messages.map((message) => message.messageId)).size).toBe(4);
   for (const message of smtp.messages) {
     expect(message.from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
+    expect(message.headers.has("reply-to")).toBe(false);
     expect(message.to).toMatchObject({ value: [{ address: permit.email }] });
     expect(message.html).toContain("&lt;script&gt;");
     expect(message.html).not.toContain("<script>");
@@ -230,12 +231,14 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   }
 });
 
-test("confirmation email never shows a room or color stored on an older permit", async () => {
+test("confirmation email omits legacy room, color and directions from both bodies", async () => {
   const permit = {
     id: staffId, plate: "ABC123", make: "Toyota", room: "QX418", color: "Crimson",
     email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
   } as unknown as Permit;
-  const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
+  const settings = {
+    propertyName: "Hotel & Spa", timezone: "America/New_York", lotDirections: "Use the side entrance",
+  } as Settings & { lotDirections: string };
   await email.sendPermitEmail("confirmation", permit, settings, 1234, "confirmation:older-permit");
 
   expect(smtp.messages).toHaveLength(1);
@@ -245,6 +248,7 @@ test("confirmation email never shows a room or color stored on an older permit",
   for (const body of [message.text, message.html]) {
     expect(body).toContain("$12.34");
     expect(body).not.toMatch(/Room|QX418|Color:|Crimson|null/);
+    expect(body).not.toMatch(/\bDirections\b|Use the side entrance/i);
   }
 });
 
