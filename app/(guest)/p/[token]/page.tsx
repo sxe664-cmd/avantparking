@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Your parking permit", robots: { index: false, follow: false }, referrer: "same-origin" };
 
-export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[] }> }) {
+export default async function PermitPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<{ session_id?: string | string[]; checkout?: string | string[]; existing?: string | string[] }> }) {
   const { token } = await params;
   const search = await searchParams;
   const loaded = await withPermitToken(token, async (token) => {
@@ -45,6 +45,7 @@ export default async function PermitPage({ params, searchParams }: { params: Pro
       {active && <PermitCountdown endsAt={permit.endsAt} serverNow={now.getTime()} />}
       <dl className="mt-6 space-y-4 border-t pt-5"><div><dt className="text-xs text-muted-foreground">Valid from</dt><dd className="mt-1 text-sm">{formatDateTime(permit.startsAt, settings.timezone)}</dd></div><div><dt className="text-xs text-muted-foreground">Valid until</dt><dd className="mt-1 text-base font-semibold">{formatDateTime(permit.endsAt, settings.timezone)}</dd></div><div className="flex items-center justify-between border-t pt-4"><dt className="text-sm text-muted-foreground">Amount paid</dt><dd className="font-semibold">{formatMoney(paid)}</dd></div></dl>
       {active && search.checkout === "cancelled" && <p role="status" className="mt-5 text-sm leading-6 text-muted-foreground">Extension not paid. Your current permit is unchanged.</p>}
+      {active && search.existing === "1" && <p role="status" className="mt-5 text-sm leading-6">This car already has parking, so you weren’t charged again. Add time below if you need it.</p>}
       {state === "active" && <p className="mt-5 text-sm text-success">Your parking is confirmed. Keep this link to view or extend your permit.</p>}
       {state === "expiring" && <p className="mt-5 text-sm text-warning">Your parking expires soon. Extend below if you need more time.</p>}
       {state === "expired" && <p className="mt-5 text-sm text-warning">This permit has expired. Register again if you still need parking.</p>}

@@ -457,18 +457,27 @@ test('text typed before the booking page finishes loading is kept', async ({ con
   await expect(plate).toHaveValue('EARLY1');
 });
 
-test('a second booking for a car that already has parking says why', async ({ page }) => {
+test('a second booking for a car that already has parking opens its permit on the same phone and explains elsewhere', async ({ page, browser }) => {
   await purchase(page, 'E2ETWICE');
   await pay(page);
-  await page.goto('/sense28');
-  await waitForHydration(page);
-  await page.getByLabel('License plate').fill('E2ETWICE');
-  await page.getByLabel('Vehicle make').fill('Toyota');
-  await page.getByLabel('Email address').fill('e2etwice@example.test');
- 
-  await page.getByRole('checkbox', { name: 'I agree to the terms' }).check();
-  await page.getByRole('button', { name: /Continue to payment/ }).click();
-  await expect(page.getByText(/This car already has parking/)).toBeVisible();
+  const rebook = async (guest: Page) => {
+    await guest.goto('/sense28');
+    await waitForHydration(guest);
+    await guest.getByLabel('License plate').fill('e2e twice');
+    await guest.getByLabel('Vehicle make').fill('Toyota');
+    await guest.getByLabel('Email address').fill('e2etwice@example.test');
+    await guest.getByRole('checkbox', { name: 'I agree to the terms' }).check();
+    await guest.getByRole('button', { name: /Continue to payment/ }).click();
+  };
+  await rebook(page);
+  await expect(page).toHaveURL(/\/p\/[^?]+\?existing=1$/);
+  await expect(page.getByText('This car already has parking, so you weren’t charged again.')).toBeVisible();
+  await expect(page.getByText('E2ETWICE', { exact: true })).toBeVisible();
+  const other = await (await browser.newContext({ baseURL: urls.app })).newPage();
+  await rebook(other);
+  await expect(other.getByText(/This car already has parking/)).toBeVisible();
+  await expect(other).toHaveURL(/\/sense28$/);
+  await other.context().close();
 });
 
 test('the open dashboard shows new cars and time left by itself and keeps what staff type', async ({ page, browser }) => {

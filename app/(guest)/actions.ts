@@ -2,11 +2,13 @@
 
 import { rememberPermit } from "./remember-permit";
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
+import { guestPermitCookie, readPermitTokens } from "@/components/guest/remembered-permits";
 import { revalidatePath } from "next/cache";
 import { registrationSchema, extensionSchema } from "@/lib/validation";
 import { startCheckout, startExtension, releaseHold, resumeCheckout, getPermitByToken, expectedReservationErrors } from "@/lib/server/checkout";
 import { getSettings } from "@/lib/server/settings";
-import { withPropertySlug, withPermitToken } from "@/lib/server/property-scope";
+import { withPropertySlug, withPermitToken, propertyBrand } from "@/lib/server/property-scope";
 import { quote } from "@/lib/pricing";
 import { TERMS_VERSION, needsQuoteConfirmation, type CheckoutResult } from "@/components/guest/quote-confirmation";
 import { reportIncident } from "@/lib/server/incidents";
@@ -38,8 +40,26 @@ export async function registerAction(slug: string, _previous: CheckoutResult, fo
     });
     if (typeof outcome !== "string") return outcome;
     url = outcome;
-  } catch (error) { return failure(error); }
+  } catch (error) {
+    // A guest who already paid on this phone and books again gets their permit, not a dead end.
+    const token = error instanceof AppError && error.code === "already_has_parking" ? await rememberedActivePermit(slug, parsed.data.plate) : null;
+    if (!token) return failure(error);
+    url = `/p/${encodeURIComponent(token)}?existing=1`;
+  }
   redirect(url);
+}
+
+async function rememberedActivePermit(slug: string, plate: string): Promise<string | null> {
+  let tokens: string[];
+  try { tokens = readPermitTokens((await cookies()).get(guestPermitCookie)?.value); } catch { return null; }
+  for (const token of tokens) {
+    const match = await withPermitToken(token, async (token) => {
+      const permit = await getPermitByToken(token);
+      return permit?.status === "active" && permit.plate === plate && Date.parse(permit.endsAt) > Date.now() && (await propertyBrand()).slug === slug;
+    }).catch(() => false);
+    if (match) return token;
+  }
+  return null;
 }
 
 export async function extendAction(token: string, _previous: CheckoutResult, form: FormData): Promise<CheckoutResult> {
