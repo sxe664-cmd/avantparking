@@ -21,9 +21,8 @@ export async function sendAccountEmail(message: {
   if (!login || !password || !address) {
     throw new AppError("mail_not_configured", "Email is not configured. Contact your administrator.");
   }
-  const [property] = await query<{ name: string; replyTo: string | null }>(`
-    SELECT p.name, s.reply_to FROM properties p
-    LEFT JOIN settings s ON s.property_id=p.id WHERE p.id=current_property_id()
+  const [property] = await query<{ name: string }>(`
+    SELECT p.name FROM properties p WHERE p.id=current_property_id()
   `);
   if (!property) throw new AppError("configuration_error", "Parking property is missing.");
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
@@ -51,7 +50,6 @@ export async function sendAccountEmail(message: {
       ...message,
       to: { address: message.to, name: "" },
       from: { address, name: `${property.name} Parking` },
-      ...(property.replyTo !== null && { replyTo: property.replyTo }),
       signal: AbortSignal.timeout(SMTP_SEND_TIMEOUT_MS),
     });
     if (result.accepted.length !== 1) throw new Error();

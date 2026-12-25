@@ -30,7 +30,7 @@ vi.mock("@/lib/server/property-scope", () => ({ withPropertySlug: (_slug: string
 vi.mock("@/lib/server/checkout", () => ({ getPermitByToken, settleCheckoutSession }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({
   propertyName: "Hotel", capacity: 20, hourlyRateCents: 500, nightlyRateCents: 2000,
-  hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1], overnightDurations: [1],
+  hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 1, overnightDurations: [1],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 15,
   notifyExpiring: false, notifyExpired: false,
 }) }));

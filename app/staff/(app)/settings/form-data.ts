@@ -25,8 +25,6 @@ export function parseSettingsForm(form: FormData) {
     return typeof value === "string" ? value.trim() : "";
   };
   const input = {
-    lotDirections: read("lotDirections"),
-    replyTo: read("replyTo"),
     capacity: wholeNumber(read("capacity")),
     timezone: read("timezone"),
     checkoutTime: read("checkoutTime"),
@@ -34,7 +32,7 @@ export function parseSettingsForm(form: FormData) {
     nightlyRateCents: dollarCents(read("nightlyRateCents")),
     hourlyEnabled: read("hourlyEnabled") === "on",
     overnightEnabled: read("overnightEnabled") === "on",
-    hourlyDurations: durationList(read("hourlyDurations")),
+    hourlyMaxHours: wholeNumber(read("hourlyMaxHours")),
     overnightDurations: durationList(read("overnightDurations")),
     reminderMinutes: wholeNumber(read("reminderMinutes")),
     notifyExpiring: read("notifyExpiring") === "on",
@@ -43,13 +41,11 @@ export function parseSettingsForm(form: FormData) {
 
   const parsed = settingsSchema.safeParse(input);
   const fieldErrors = parsed.success ? {} : z.flattenError(parsed.error).fieldErrors;
-  if (input.lotDirections.length > 500) Object.assign(fieldErrors, { lotDirections: ["Keep directions to 500 characters or fewer."] });
   const messages: Record<string, string> = {
-    replyTo: "Enter a valid email address for guest replies.",
     capacity: "Enter the capacity as a non-negative whole number.",
     hourlyRateCents: "Enter a dollar amount with up to two decimal places.",
     nightlyRateCents: "Enter a dollar amount with up to two decimal places.",
-    hourlyDurations: "Enter whole hours from 1 to 24, separated by commas.",
+    hourlyMaxHours: "Enter a whole number from 1 to 24.",
     overnightDurations: "Enter positive whole nights separated by commas.",
     reminderMinutes: "Enter the lead time as a non-negative whole number.",
   };
@@ -64,7 +60,7 @@ export function parseSettingsForm(form: FormData) {
       fieldErrors[field] = [field.endsWith("Cents") ? "Enter $21,474,836.47 or less." : "Enter 2,147,483,647 or less."];
     }
   }
-  for (const field of ["hourlyDurations", "overnightDurations"] as const) {
+  for (const field of ["overnightDurations"] as const) {
     if (!input[field].length) {
       fieldErrors[field] ??= ["Keep at least one permitted duration."];
     } else if (field === "overnightDurations" && input[field].some((value) => value > maxDbInteger)) {
@@ -81,6 +77,6 @@ export function parseSettingsForm(form: FormData) {
     fieldErrors.overnightDurations = ["Enter durations of 365 nights or less."];
   }
 
-  if (parsed.success && Object.keys(fieldErrors).length === 0) return { success: true as const, data: { ...parsed.data, lotDirections: input.lotDirections } };
+  if (parsed.success && Object.keys(fieldErrors).length === 0) return { success: true as const, data: parsed.data };
   return { success: false as const, fieldErrors };
 }

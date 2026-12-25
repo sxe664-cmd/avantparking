@@ -14,7 +14,7 @@ export function quote(
   if (!enabled) throw new RangeError("This parking mode is disabled");
   const permitted = mode === "hourly"
     ? quantity >= HOURLY_MIN_MINUTES && quantity % HOURLY_STEP_MINUTES === 0
-      && quantity <= Math.max(...settings.hourlyDurations) * 60
+      && quantity <= settings.hourlyMaxHours * 60
     : quantity > 0 && settings.overnightDurations.includes(quantity);
   if (!Number.isSafeInteger(quantity) || !permitted) {
     throw new RangeError("This duration is not permitted");

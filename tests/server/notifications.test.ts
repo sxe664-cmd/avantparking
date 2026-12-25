@@ -427,37 +427,13 @@ test("payment alert email works without Slack and skips missing shared mail conf
   }
 });
 
-test.each(["", "Use the north gate. <script>alert('x')</script> & turn left."])("confirmation directions are optional escaped text: %s", async directions => {
-  await database.pool.query("UPDATE settings SET lot_directions=$1", [directions]);
-  await notification();
-  await runNotificationJob(cronDeadline());
-  expect(smtp.messages).toHaveLength(1);
-  const message = smtp.messages[0];
-  if (directions) {
-    expect(message.text).toContain("Directions to the lot: " + directions);
-    expect(message.html).toContain("Directions to the lot");
-    expect(message.html).toContain("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; turn left.");
-    expect(message.html).not.toContain("<script>");
-  } else {
-    expect(message.text).not.toContain("Directions to the lot");
-    expect(message.html).not.toContain("Directions to the lot");
-  }
-});
-
-test("properties share SMTP credentials with their own From names and optional Reply-To", async () => {
-  await database.ownerPool.query("UPDATE settings SET reply_to = CASE WHEN property_id=101 THEN 'desk@example.test' END WHERE property_id IN (1,101)");
-  try {
-    const message = { to: "guest@example.test", subject: "Parking", text: "Your permit" };
-    await withProperty(101, () => sendAccountEmail(message));
-    await sendAccountEmail(message);
-    expect(smtp.authAttempts).toEqual([login, login]);
-    expect(smtp.messages[0].from?.value).toEqual([{ address, name: "Other 101 Parking" }]);
-    expect(smtp.messages[0].replyTo?.value).toEqual([{ address: "desk@example.test", name: "" }]);
-    expect(smtp.messages[1].from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
-    expect(smtp.messages[1].replyTo).toBeUndefined();
-  } finally {
-    await database.ownerPool.query("UPDATE settings SET reply_to=NULL WHERE property_id IN (1,101)");
-  }
+test("properties share SMTP credentials with their own From names", async () => {
+  const message = { to: "guest@example.test", subject: "Parking", text: "Your permit" };
+  await withProperty(101, () => sendAccountEmail(message));
+  await sendAccountEmail(message);
+  expect(smtp.authAttempts).toEqual([login, login]);
+  expect(smtp.messages[0].from?.value).toEqual([{ address, name: "Other 101 Parking" }]);
+  expect(smtp.messages[1].from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
 });
 
 test("guest credential and sender refusals alert Slack", async () => {

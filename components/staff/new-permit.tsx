@@ -132,7 +132,7 @@ export function NewPermit({ settings, serverNow }: { settings: Settings; serverN
             </div>
             {mode === "hourly" && <fieldset>
               <legend className="mb-2 text-sm font-medium">Duration</legend>
-              <HourlyDuration quantity={quantity} quickPickHours={settings.hourlyDurations} onChange={setQuantity} />
+              <HourlyDuration quantity={quantity} quickPickHours={Array.from(new Set([...([1, 2, 4, 8].filter(hours => hours <= settings.hourlyMaxHours)), settings.hourlyMaxHours]))} onChange={setQuantity} />
             </fieldset>}
             {source === "manual" && <AmountField />}
             <div className="rounded-md bg-muted px-3 py-2 text-sm">

@@ -103,7 +103,7 @@ Use a Stripe **test** key the first time. You need [Git](https://git-scm.com), N
 
 `npm run setup` deploys these credentials for every property. The SMTP key is not stored in the database. There is no Brevo form or test-email button in the app.
 
-Guests see `<Property> Parking` as the sender name. In **Settings**, staff can set the optional **Front desk email for guest replies**, which becomes Reply-To.
+Guests see `<Property> Parking` as the sender name.
 
 The app sends permit confirmations, extension confirmations, expiration reminders and expired permit notices. Guest permit emails include the logo and a **View your permit** button. Check delivery with a test purchase and Brevo's **Transactional > Logs**. An SMTP `250` means Brevo accepted the message, not that it arrived. [Brevo transactional logs](https://help.brevo.com/hc/en-us/articles/360021533839-Manage-your-transactional-logs-and-email-previews). See [Brevo sending limits](#brevo-sending-limits) for the shared allowance.
 
@@ -154,7 +154,7 @@ Setup checks your settings and AWS access. It creates the Lightsail container se
 ### 4. Finish in the browser
 
 1. If setup ran without `SUPABASE_ACCESS_TOKEN`, complete the manual Supabase steps below. Add the properties before staff sign up.
-2. Open `/staff/signup`. Front desk setup has five screens: create account, property, lot, payments (Stripe), and sign. Confirm the work email, choose the property, enter lot capacity and rates, and connect Stripe. Staff can change their password and lot settings in **Settings**, including the optional **Front desk email for guest replies**.
+2. Open `/staff/signup`. Front desk setup has five screens: create account, property, lot, payments (Stripe), and sign. Confirm the work email, choose the property, enter lot capacity and rates, and connect Stripe. Staff can change their password and lot settings in **Settings**.
 3. Buy one hour of parking with Stripe's test card `4242 4242 4242 4242` and check the confirmation email. Buy another hour on an iPhone with Apple Pay. In test mode Apple Pay charges nothing, even with a real card in the wallet. In Stripe under **Developers > Webhooks**, the delivery must show success (200). The permit can turn Active even when the webhook is broken, so check this.
 4. Leave that permit alone until its reminder email arrives, about 30 minutes later with the default settings. That proves the scheduled job works.
 5. Then extend it, cancel it and refund it from the staff dashboard.
@@ -276,3 +276,5 @@ Sending limits depend on your [Brevo plan](https://www.brevo.com/pricing/). All 
 - Extensions charge current rates. Original orders retain their purchased rates.
 - Capacity counts authorized permits and holds, not physical vehicles. There is no gate or occupancy sensor integration.
 - SMTP has no provider deduplication guarantee. A crash after sending but before recording success can resend an email.
+
+Owners can remove staff access with `npm run staff:remove -- <email>`. This loads `.env.local`, retains history, reports the property, refuses unknown emails and is safe to rerun. Settings uses **Longest stay (hours)** for the hourly maximum; guests choose any length in 15-minute steps from one hour up to it. The dashboard shows Active permits, Available permits and Collected, with Today, Last 7 days, Last 30 days and This month calculated in the property time zone.

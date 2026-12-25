@@ -13,7 +13,7 @@ export interface Settings {
   nightlyRateCents: number;
   hourlyEnabled: boolean;
   overnightEnabled: boolean;
-  hourlyDurations: number[];
+  hourlyMaxHours: number;
   overnightDurations: number[];
   checkoutTime: string;
   timezone: string;
@@ -117,8 +117,10 @@ export interface Dashboard {
   activeCount: number;
   capacity: number;
   available: number;
-  expiringSoon: number;
   revenueTodayCents: number;
+  revenueWeekCents: number;
+  revenueThirtyDaysCents: number;
+  revenueMonthCents: number;
   held: number;
 }
 

@@ -24,7 +24,7 @@
     day at the same checkout time. The billed quantity stays the same.
     The amount is `quantity * unitRateCents`; the quantity must be in `overnightDurations`.
   - Disabled modes are rejected.
-- `hourlyDurations` contains whole-hour quick picks up to 24 hours. The minimum card charge
+- `hourlyMaxHours` is one whole-number maximum from 1 to 24 hours. Staff quick picks are 1, 2, 4 and 8 hours within that maximum, plus the maximum itself. The minimum card charge
   for the 60-minute hourly stay is $0.50, regardless of the configured quick picks.
 - `checkout_time` must be 06:00..23:59.
 - Extension: `quote` with `start` = current `endsAt` of the permit and **current** rates.
@@ -51,10 +51,10 @@
   property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
   `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
 - `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
-  hourly_enabled, overnight_enabled, hourly_durations int[], overnight_durations int[],
+  hourly_enabled, overnight_enabled, hourly_max_hours integer, overnight_durations int[],
   checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
-  notify_expired bool, reply_to nullable text. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
-- `mail_account` is a legacy table. Migrations preserve existing rows and credentials. Migration 0038 copies the legacy reply-to address or sender address into settings. Email delivery uses the shared environment account.
+  notify_expired bool. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
+- `mail_account` is a legacy table. Migrations preserve existing rows and credentials. Migration 0041 drops the retired directions and reply-address settings. Email delivery uses the shared environment account.
 - `signup_policy`: one row with boolean primary key `id=true` and nullable `email_domain`. NULL allows any email domain. Supabase Auth reads it through `hook_staff_signup(event jsonb)`, a STABLE function that returns a 403 refusal for email addresses outside the configured domain.
 - `staff` (user_id uuid pk, email, name nullable for legacy members, property_id). A confirmed, signed-in user with an allowed email can join one property. The user_id primary key prevents a second membership. The row survives Auth user deletion to preserve history; `requireStaff` verifies the user with Supabase Auth.
 - `permits`: id uuid, code text unique (short human reference), room, plate (new registrations,
@@ -176,8 +176,7 @@ sent with last_error='skipped: stale') an `expiring` notice whose permit was ext
 or has already expired.
 
 All properties send through one Brevo SMTP account using `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
-The From name is the current property name followed by " Parking". Reply-To is included when
-`settings.reply_to` is set. SMTP delivery failures alert Slack as `mail_delivery_failed`.
+The From name is the current property name followed by " Parking". SMTP delivery failures alert Slack as `mail_delivery_failed`.
 Unexpected settings save failures alert as `settings_save_failed`.
 Exhausted guest notification retries alert as `notification_gave_up`.
 
@@ -220,7 +219,7 @@ Staff may change their password in Settings by confirming their current password
 - `checkout.ts`: startCheckout(registrationInput) -> {url, token}; startExtension(token, quantity, mode) -> {url};
   getPermitByToken(token) -> GuestPermit|null; settleCheckoutSession(sessionId); releaseHold(token);
   resumeCheckout(token) -> {url}; runCheckoutJob(deadline) reconciles unsettled Stripe sessions
-- `staff.ts`: getDashboard() -> {activeCount, capacity, available, expiringSoon, revenueTodayCents,
+- `staff.ts`: getDashboard() -> {activeCount, capacity, available, revenueTodayCents, revenueWeekCents, revenueThirtyDaysCents, revenueMonthCents,
   held}; listPermits({q, status}); getPermitDetail(id) (orders, refunds, audit, notifications);
   createStaffPermit(input, staffId); updateVehicle(id, input, staffId);
   staffExtend(id, input, staffId); cancelPermit(id, reason, staffId); refundOrder(orderId,
@@ -234,11 +233,11 @@ Staff may change their password in Settings by confirming their current password
 - `mail-account.ts`: mailConfigured(), sendAccountEmail(message)
 - Expected user errors are thrown as `AppError(code, message)`; actions return
   `{ ok: false, error, fieldErrors? }` and never leak internals.
-- Revenue today = paid order amounts with paid_at today (property timezone) minus succeeded
-  refunds created today. `refund_due` amounts are not revenue.
+- Collected = paid order amounts minus succeeded refunds on paid orders, each counted by its payment/refund timestamp in the property timezone. Today starts at local midnight; Last 7 days and Last 30 days include today and the preceding 6 or 29 local dates; This month starts on the first local date. `refund_due` amounts are not revenue.
 - Validation: zod schemas in `lib/validation.ts`, shared by client and server.
 
 ## Staff dashboard
+- Three equal-width metric cards show Active permits, Available permits and Collected. The Collected period picker survives automatic refreshes.
 - The default permit filter is `now` ("Parked now"): active permits with `ends_at > now() - 24 hours`. An ended permit is hidden if the same plate has an active, unended permit.
 - `now` and `active` sort by end time ascending; other filters sort newest first. An unfiltered search covers all statuses; an explicitly chosen status is respected.
 - The permits table shares one browser timer anchored to the dashboard server timestamp. Active rows show time left, amber within the reminder window, or red elapsed overstay time. Other statuses have no countdown.
@@ -319,11 +318,11 @@ Stripe account IDs are unique across properties. A non-null account ID cannot ch
 
 Staff access uses nullable staff.removed_at and retains historical staff rows. Active membership queries exclude removed rows. Setup must call joinStaffProperty({userId,email,name}) in the selected property scope with verified Auth identity, replacing direct membership insertion. It returns changed rows and atomically records staff_joined; repeated active joins change nothing. Settings saves and removals atomically record settings_saved and staff_removed with staff actor, current property and null permit_id.
 
-Removed staff cannot rejoin through setup. Only active staff at that property can restore access. Restoration records staff_restored with null permit_id. Staff access changes serialize on the property row. Self-removal and removing the last active staff member are refused. Staff email recipients exclude removed rows. First-time lot creation records settings_saved atomically.
+Removed staff cannot rejoin through setup. Access restoration is an owner database operation. Restoration records staff_restored with null permit_id. Staff access changes serialize on the property row. The retained staff removal service refuses self-removal and removal of the last active member. The owner command needs no staff actor and audits as `owner`. Staff email recipients exclude removed rows. First-time lot creation records settings_saved atomically.
 
 Property setup completion is stored in `properties.setup_completed_at`. Migration 0034 completes properties with existing settings. New properties resume across browsers from saved state: property selection, lot, payments without a saved Stripe account, then sign. Skip links open the next screen. Go to dashboard sets completion once for the whole property, including later members. Until then, signing in and opening the dashboard resume setup. A member who already saved the lot can still open Settings, Signage and permit actions directly: they act on their own property, and Settings holds the same Stripe form as setup.
 
-Every property has a fixed five-minute payment window. The sign and guest registration page show "Pay within 5 minutes of parking." Staff cannot change it. Settings include optional lot_directions of at most 500 characters. The existing settings save and settings_saved audit event cover directions. Confirmation emails include directions as escaped text only when set.
+Every property has a fixed five-minute payment window. The sign and guest registration page show "Pay within 5 minutes of parking." Staff cannot change it.
 
 ## Guest terms acceptance
 Initial online bookings require explicit acceptance of the current TERMS_VERSION in the server action. The shared terms template and version live in components/guest/quote-confirmation.ts. Bump the version and its text fingerprint together whenever terms change. Plates are kept for 13 months for parking records.
@@ -332,3 +331,5 @@ Migration 0035 adds nullable terms_version and terms_accepted_at to orders. New 
 Staff pay links contain only plate and email query parameters on the normal property booking page. Each value is validated with the shared form rules; invalid values are ignored. Sending uses the authenticated staff property and shared Brevo account, creates no permit or hold, and records pay_link_sent with null permit_id. Drivers choose duration, accept terms and pay normally. Links need no expiry.
 
 Staff pay links require the shared checkout readiness check. Each property reserves at most 30 pay links per rolling hour from pay_link_sent audit events under the property row lock before email delivery. Failed or interrupted delivery consumes the allowance so retries cannot bypass the limit. Missing email configuration reserves nothing. Paused payment status retains the saved test or live mode.
+
+Hourly settings use `hourly_max_hours` (integer 1-24), migrated from the maximum of the former duration array. Guests choose any 15-minute step from one hour through the maximum. Overnight permitted nights are unchanged. Settings no longer contains a Staff section. Owners remove access with `npm run staff:remove -- <email>`; removal retains the staff row, blocks setup rejoining and records one audit event. Repeated removal is a no-op.

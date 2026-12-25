@@ -139,7 +139,7 @@ export function ParkingForm({ settings, initialNow, register, extension, prefill
         <legend className="mb-3 text-sm font-medium">{extension ? "Add more time" : "How long are you parking?"}</legend>
         <div ref={durationPanel}>
           <div>
-            {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={Math.max(...settings.hourlyDurations) * 60} disabled={pending} onChange={setQuantity} /> :
+            {mode === "hourly" ? <DurationDial quantity={quantity} maxMinutes={settings.hourlyMaxHours * 60} disabled={pending} onChange={setQuantity} /> :
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {settings.overnightDurations.map((value) => <Button key={value} type="button" variant={value === quantity ? "default" : "outline"}
                   className={`h-12 ${selectedButton}`} aria-pressed={value === quantity} onClick={() => setQuantity(value)}>{formatDuration(value, mode)}</Button>)}

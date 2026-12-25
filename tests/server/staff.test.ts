@@ -165,7 +165,7 @@ test('revenue subtracts only succeeded refunds of paid orders, including refunds
 test('capacity counts distinct permits and clamps available when capacity is reduced', async () => {
   await create();
   await database.pool.query("SELECT reserve_permit('2','HELD','','','hold@example.com','hourly',120,300,600,now(),now()+interval '2 hours',now()+interval '30 minutes','2026-12-21')");
-  expect(await getDashboard()).toMatchObject({activeCount:1,held:1,available:18,expiringSoon:1});
+  expect(await getDashboard()).toMatchObject({activeCount:1,held:1,available:18});
   await database.pool.query('UPDATE settings SET capacity=1');
   expect((await getDashboard()).available).toBe(0);
 });
@@ -193,3 +193,21 @@ test('refund bound prevents overspending and vehicle correction has before/after
   expect((await getPermitDetail(p.id))!.audit.filter(a=>a.action==='cancel')).toHaveLength(1);
 });
 
+
+
+test.each(["America/Los_Angeles", "Asia/Tokyo"])("collected periods use calendar midnights in %s and subtract refunds", async timezone => {
+  await database.pool.query("UPDATE settings SET timezone=$1", [timezone]);
+  const offsets = [0, 6, 6, 29, 29];
+  const justBefore = [false, false, true, false, true];
+  let monthPaid = 0;
+  for (let i=0;i<offsets.length;i++) {
+    const permit = await create(`PERIOD${i}`,1000);
+    const {rows:[payment]} = await database.pool.query(`UPDATE orders SET paid_at=
+      (((now() AT TIME ZONE $2)::date - $3::int)::timestamp - $4::interval) AT TIME ZONE $2
+      WHERE permit_id=$1 RETURNING (paid_at AT TIME ZONE $2)::date::text AS day,
+      to_char(now() AT TIME ZONE $2,'YYYY-MM') AS month`, [permit.id,timezone,offsets[i],justBefore[i] ? '1 second' : '0 seconds']);
+    if (payment.day.startsWith(payment.month)) monthPaid+=1000;
+    if (i===0) await refundOrder((await getPermitDetail(permit.id))!.orders[0].id,200,'Period refund',staff);
+  }
+  expect(await getDashboard()).toMatchObject({revenueTodayCents:800,revenueWeekCents:1800,revenueThirtyDaysCents:3800,revenueMonthCents:monthPaid-200});
+});

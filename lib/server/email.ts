@@ -40,7 +40,7 @@ function layout(title: string, intro: string, [property, ...details]: string[], 
 <p style="margin:16px 0 0;font-size:13px;color:#595959">Need a hand? Your front desk can help with parking.</p>
 </td></tr></table>`;
 }
-export async function sendPermitEmail(kind: NotificationKind, permit: Permit, settings: Settings & { lotDirections?: string }, amountCents: number, dedupeKey: string): Promise<void> {
+export async function sendPermitEmail(kind: NotificationKind, permit: Permit, settings: Settings, amountCents: number, dedupeKey: string): Promise<void> {
   const site = process.env.NEXT_PUBLIC_SITE_URL;
   if (!site) throw new AppError("configuration_error", "NEXT_PUBLIC_SITE_URL is required.");
   const link = `${site.replace(/\/$/, "")}/p/${createPermitToken(permit.id)}`;
@@ -49,7 +49,6 @@ export async function sendPermitEmail(kind: NotificationKind, permit: Permit, se
   const logo = brand.hasLogo ? await propertyLogo(brand.slug) : undefined;
   const lines = [brand.name, `Plate: ${permit.plate}`,
     `Valid until: ${formatDateTime(permit.endsAt, settings.timezone)}`, `Amount: ${formatMoney(amountCents)}`];
-  if (kind === "confirmation" && settings.lotDirections?.trim()) lines.push(`Directions to the lot: ${settings.lotDirections.trim()}`);
   const messageId = `<${createHash("sha256").update(dedupeKey).digest("hex")}@avantparking>`;
   await sendAccountEmail({ to: permit.email, subject: title, messageId,
     text: [title, ...lines, `View your permit: ${link}`].join("\n"),

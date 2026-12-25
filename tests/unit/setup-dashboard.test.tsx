@@ -10,7 +10,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 const render = async (paymentsReady: boolean, q = "") => renderToStaticMarkup(await StaffDashboardView({
     paymentsReady, settings: { timezone: "UTC" } as Settings,
     view: { q, status: q ? "all" : "now", explicitStatus: undefined, paymentsTab: false },
-    initial: { now: 1000, permits: [], payments: [], dashboard: { activeCount: 0, capacity: 10, available: 10, held: 0, expiringSoon: 0, revenueTodayCents: 0 } },
+    initial: { now: 1000, permits: [], payments: [], dashboard: { activeCount: 0, capacity: 10, available: 10, held: 0, revenueTodayCents: 0, revenueWeekCents: 0, revenueThirtyDaysCents: 0, revenueMonthCents: 0 } },
   }));
 it("shows a payment setup link only while the property cannot charge", async () => {
   expect(await render(false)).toContain("Payments are not set up yet");

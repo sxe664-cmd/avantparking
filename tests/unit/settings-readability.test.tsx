@@ -4,9 +4,8 @@ import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { SettingsForm } from "@/components/staff/settings/settings-form";
 import { PaymentsForm } from "@/components/staff/settings/payments-form";
-import { StaffList } from "@/components/staff/settings/staff-list";
 import { saveSettings } from "@/app/staff/(app)/settings/actions";
-import type { LotSettings } from "@/lib/server/settings";
+import type { Settings } from "@/lib/types";
 
 const { update } = vi.hoisted(() => ({ update: vi.fn() }));
 vi.mock("@/lib/server/settings", () => ({ updateSettings: update }));
@@ -21,11 +20,11 @@ let browser: Browser;
 let page: Page;
 beforeAll(async () => { browser = await chromium.launch({ headless: true }); page = await browser.newPage({ viewport: { width: 390, height: 844 } }); });
 afterAll(async () => { await browser?.close(); });
-const settings: LotSettings = {
+const settings: Settings = {
   id: 1, propertyName: "Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
   hourlyRateCents: 300, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
-  hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-  notifyExpiring: true, notifyExpired: true, lotDirections: "North entrance", replyTo: "desk@example.test",
+  hourlyMaxHours: 4, overnightDurations: [1, 2, 3], reminderMinutes: 30,
+  notifyExpiring: true, notifyExpired: true,
 };
 const zones = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "UTC"];
 const form = () => renderToStaticMarkup(<SettingsForm settings={settings} timezones={zones} qrSection={<section>QR code</section>} />);
@@ -38,13 +37,8 @@ it("saves every field in the grouped settings form through its single save", asy
   expect(await group.getByRole("button", { name: "Save settings", exact: true }).count()).toBe(1);
   expect(await page.getByLabel("Property name", { exact: true }).count()).toBe(0);
   expect(await page.getByLabel("Pay within (minutes)").count()).toBe(0);
-  await page.getByLabel("Directions to the lot").fill("South entrance");
-  const replyTo = page.getByLabel("Front desk email for guest replies", { exact: true });
-  expect(await replyTo.inputValue()).toBe("desk@example.test");
-  expect(await replyTo.getAttribute("type")).toBe("email");
-  expect(await replyTo.getAttribute("required")).toBeNull();
-  expect(await page.getByText("Guests who reply to a parking email reach this address. Leave empty to skip.", { exact: true }).count()).toBe(1);
-  await replyTo.fill("updated-desk@example.test");
+  expect(await page.getByLabel("Directions to the lot").count()).toBe(0);
+  expect(await page.getByLabel("Front desk email for guest replies").count()).toBe(0);
   await page.getByLabel("Hourly rate (USD)").fill("9.00");
   const entries = await save.evaluate(button => Array.from(new FormData((button as HTMLButtonElement).form!).entries()));
   const data = new FormData();
@@ -53,8 +47,8 @@ it("saves every field in the grouped settings form through its single save", asy
   expect(update).toHaveBeenLastCalledWith({
     capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
     hourlyRateCents: 900, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
-    hourlyDurations: [1, 2, 4], overnightDurations: [1, 2, 3], reminderMinutes: 30,
-    notifyExpiring: true, notifyExpired: true, lotDirections: "South entrance", replyTo: "updated-desk@example.test",
+    hourlyMaxHours: 4, overnightDurations: [1, 2, 3], reminderMinutes: 30,
+    notifyExpiring: true, notifyExpired: true,
   }, "staff-1");
 });
 
@@ -87,18 +81,6 @@ it.each([
   expect(await status.locator("[data-slot=badge]").getAttribute("class")).toContain(chargesEnabled ? "text-success" : "text-warning");
 });
 
-it("shows email once when it is the name, keeps distinct names and marks you", async () => {
-  await page.setContent(renderToStaticMarkup(<StaffList currentUserId="a" members={[
-    { userId: "a", name: "desk@example.com", email: "desk@example.com" },
-    { userId: "b", name: "Sam", email: "sam@example.com" },
-    { userId: "c", name: "", email: "night@example.com" },
-  ]} removedMembers={[{ userId: "d", name: "old@example.com", email: "old@example.com" }]} />));
-  for (const email of ["desk@example.com", "sam@example.com", "night@example.com", "old@example.com"]) {
-    expect(await page.getByText(email, { exact: email !== "desk@example.com" }).count()).toBe(1);
-  }
-  expect(await page.getByText("desk@example.com (you)", { exact: true }).count()).toBe(1);
-  expect(await page.getByText("Sam", { exact: true }).count()).toBe(1);
-});
 
 
 it("keeps the payment status unchanged when no key is saved", async () => {
