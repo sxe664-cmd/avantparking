@@ -28,7 +28,7 @@ export async function joinProperty(_previous: string, form: FormData): Promise<s
     await withProperty(property.id, async () => {
       try {
         if (!joined.length || !await hasParkingSettings(property.id)) return;
-        const staff = await query<{ email: string }>("SELECT email FROM staff WHERE removed_at IS NULL AND lower(email) <> lower($1)", [user.email]);
+        const staff = await query<{ email: string }>("SELECT email FROM staff WHERE lower(email) <> lower($1)", [user.email]);
         await Promise.allSettled(staff.map(member => sendAccountEmail({
           to: member.email, subject: `${name || user.email} joined ${property.name}`,
           text: `${name || user.email} (${user.email}) joined ${property.name}.`,

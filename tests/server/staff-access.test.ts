@@ -28,10 +28,12 @@ beforeEach(async () => {
   await database.ownerPool.query("TRUNCATE staff,audit_events CASCADE");
   await database.ownerPool.query("INSERT INTO staff(user_id,email) VALUES($1,'a@example.test'),($2,'b@example.test')", [a, b]);
   await database.ownerPool.query("UPDATE properties SET setup_completed_at=now() WHERE id=1");
-  getUser.mockResolvedValue({
-    data: { user: { id: b, email: "b@example.test", email_confirmed_at: "2026-01-01" } },
-    error: null,
-  });
+  await database.ownerPool.query("DELETE FROM auth.users");
+  await database.ownerPool.query("INSERT INTO auth.users(id,email) VALUES($1,'a@example.test'),($2,'b@example.test')", [a, b]);
+  // Like Supabase, a session only resolves while its login still exists.
+  getUser.mockImplementation(async () => (await database.ownerPool.query("SELECT 1 FROM auth.users WHERE id=$1", [b])).rowCount
+    ? { data: { user: { id: b, email: "b@example.test", email_confirmed_at: "2026-01-01" } }, error: null }
+    : { data: { user: null }, error: { message: "User from sub claim in JWT does not exist", status: 403, code: "user_not_found" } });
 });
 
 async function removeDeskStaff() {
@@ -43,22 +45,18 @@ async function removeDeskStaff() {
   }
 }
 
-test("staff removed by the owner script cannot rejoin by running setup again", async () => {
-  await removeDeskStaff();
-  await expect(withProperty(1, () => joinStaffProperty({ userId: b, email: "b@example.test", name: null })))
-    .rejects.toMatchObject({ code: "invalid_input" });
-  const { rows } = await database.ownerPool.query(
-    "SELECT user_id, removed_at IS NOT NULL AS removed FROM staff ORDER BY user_id",
-  );
-  expect(rows).toEqual([{ user_id: a, removed: false }, { user_id: b, removed: true }]);
-});
-
-test("an already authenticated staff member loses access to Settings immediately after owner removal", async () => {
+test("removing staff signs out their open session at once", async () => {
   expect(renderToStaticMarkup(await SettingsPage())).toMatch(/<h1[^>]*>Settings<\/h1>/);
   await removeDeskStaff();
-  await expect(SettingsPage()).rejects.toMatchObject({
-    digest: expect.stringContaining(";/staff/setup?step=property;"),
-  });
+  await expect(SettingsPage()).rejects.toMatchObject({ digest: expect.stringContaining(";/staff/login") });
+});
+
+test("a removed person who signs up again joins their property like anyone new", async () => {
+  await removeDeskStaff();
+  await database.ownerPool.query("INSERT INTO auth.users(id,email) VALUES($1,'b@example.test')", [b]);
+  expect(await withProperty(1, () => joinStaffProperty({ userId: b, email: "b@example.test", name: null })))
+    .toEqual([{ userId: b, email: "b@example.test", name: null }]);
+  expect(renderToStaticMarkup(await SettingsPage())).toMatch(/<h1[^>]*>Settings<\/h1>/);
 });
 
 test("Settings offers lot, payment and password controls without a Staff section", async () => {

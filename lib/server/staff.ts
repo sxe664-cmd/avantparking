@@ -141,8 +141,6 @@ export interface StaffMember { userId: string; email: string; name: string | nul
 
 
 export async function joinStaffProperty(user: StaffMember): Promise<StaffMember[]> {
-  const [existing] = await query<{ removedAt: string | null }>("SELECT removed_at FROM staff WHERE user_id=$1", [user.userId]);
-  if (existing?.removedAt) throw new AppError("invalid_input", "Removed by its staff. Ask them to restore your access.");
   return query<StaffMember>(`WITH joined AS (
     INSERT INTO staff(user_id,email,name) VALUES($1,$2,$3)
     ON CONFLICT(user_id) DO NOTHING
