@@ -75,6 +75,7 @@ const fake = createServer(async (request, response) => {
   const form = new URLSearchParams(body);
   // Each secret key is its own Stripe account, as at Stripe.
   if (request.url === "/v1/account") return send(200, { id: `acct_${String(request.headers.authorization).replace(/^Bearer /, "")}`, charges_enabled: true });
+  if (request.url?.startsWith("/v1/webhook_endpoints?") && request.method === "GET") return send(200, { object: "list", has_more: false, data: [] });
   if (request.url === "/v1/webhook_endpoints" && request.method === "POST") return send(200, { id: "we_checkout", secret: "whsec_checkout_registered" });
   if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "GET") return send(200, { id: "we_checkout", url: "https://parking.example/api/stripe/webhook/sense28", enabled_events: ["account.updated"] });
   if (request.url?.startsWith("/v1/webhook_endpoints/") && request.method === "DELETE") return send(200, { deleted: true });

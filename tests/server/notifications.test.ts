@@ -285,6 +285,19 @@ test("cron rejects absent secret, missing bearer, and wrong bearer", async () =>
   expect((await POST(request({ authorization: "Bearer secret" }))).status).toBe(200);
 });
 
+test("cron leaves a property that is not set up alone", async () => {
+  vi.stubEnv("CRON_SECRET", "secret");
+  await database.ownerPool.query("INSERT INTO properties(id, slug, name, timezone) VALUES (200, 'not-set-up', 'Not Set Up', 'America/Chicago')");
+  try {
+    const response = await POST(new Request("http://local/api/cron", { method: "POST", headers: { authorization: "Bearer secret" } }));
+    await flushIncidents();
+    expect(slack.messages.filter(message => message.text.includes("scheduled_job_failed"))).toEqual([]);
+    expect(response.status).toBe(200);
+  } finally {
+    await database.ownerPool.query("DELETE FROM incident_alert_limits WHERE property_id=200; DELETE FROM properties WHERE id=200");
+  }
+});
+
 function incidentMessage(kind: string) {
   const messages = slack.messages.filter(message => message.text.includes(`*Kind:* ${kind}\n`));
   expect(messages).toHaveLength(1);
