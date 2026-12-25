@@ -23,7 +23,6 @@ export function SetupServiceForm({ step, draftKey }: { step: "payments"; draftKe
       <Label htmlFor={name}>{label}</Label>
       <Input id={name} name={name} type={type} autoComplete={type === "password" ? "new-password" : "off"} defaultValue={drafts.get(key)?.[name] ?? ""} required />
     </div>)}
-    <p className="-mt-2 text-xs text-muted-foreground">Starts with sk_ or rk_. <a href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">Where do I find this?</a></p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <SetupActions back={<SetupBack href="/staff/setup?step=lot" />}>
       <Button asChild variant="ghost"><Link href={setupStep("sign").href}>Skip for now</Link></Button>
