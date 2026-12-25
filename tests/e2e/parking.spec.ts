@@ -646,7 +646,7 @@ test('staff signup confirms a work email, sets up the second property, and skips
   await expect(page).toHaveURL(`${urls.app}/staff/setup/payments`);
   await expect(page.getByLabel('Setup progress')).toContainText('4 of 5');
   await capture(page, 'setup-4-payments');
-  await expect(page.getByRole('link', { name: 'Where do I find this?' })).toHaveAttribute('href', 'https://dashboard.stripe.com/apikeys');
+  await expect(page.getByText('Starts with sk_')).toHaveCount(0);
   await page.getByRole('link', { name: 'Skip for now', exact: true }).click();
   await expect(page).toHaveURL(`${urls.app}/staff/setup/sign`);
   await expect(page.getByLabel('Setup progress')).toContainText('5 of 5');

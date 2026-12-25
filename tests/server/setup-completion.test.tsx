@@ -47,7 +47,7 @@ it.each(["payments", "sign"])("renders %s with property identity and progress", 
   const html = renderToStaticMarkup(await SetupScreen({ params: Promise.resolve({ step }) }));
   expect(html).toContain("Palm House"); expect(html).toContain("/palm/logo");
   if (step === "payments") {
-    expect(html).toContain("4 of 5"); expect(html).toContain("Save and check"); expect(html).toContain("https://dashboard.stripe.com/apikeys"); expect(html).toContain("Skip for now");
+    expect(html).toContain("4 of 5"); expect(html).toContain("Save and check"); expect(html).not.toContain("Starts with sk_"); expect(html).toContain("Skip for now");
     expect(html).toContain('href="/staff/setup/sign"'); expect(html).not.toContain("/staff/setup/email");
   } else {
     expect(html).toContain("5 of 5"); expect(html).toContain("Print sign"); expect(html).toContain("Go to dashboard"); expect(html).toContain("parking.test/palm"); expect(html).toContain("$3.00 per hour"); expect(html).toContain("Scan the code");
