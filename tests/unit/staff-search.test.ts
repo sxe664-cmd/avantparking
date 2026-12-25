@@ -12,7 +12,7 @@ vi.mock("@/lib/server/auth", () => ({ requireStaff, withStaff: async (fn: (staff
 vi.mock("@/lib/db", () => ({ withProperty: (_id: number, fn: () => Promise<unknown>) => fn(), query: async () => [{ hasPermits: false }] }));
 vi.mock("@/lib/server/settings", () => ({ getSettings: async () => ({ timezone: "UTC" }) }));
 vi.mock("@/lib/server/staff", () => ({
-  listPermits, getDashboard: async () => ({ capacity: 1, activeCount: 0, held: 0, available: 1, expiringSoon: 0, revenueTodayCents: 0 }),
+  listPermits, getDashboard: async () => ({ capacity: 1, activeCount: 0, held: 0, available: 1, revenueTodayCents: 0, revenueWeekCents: 0, revenueThirtyDaysCents: 0, revenueMonthCents: 0 }),
   listPayments, getPermitDetail: vi.fn(),
 }));
 vi.mock("@/components/staff/new-permit", () => ({ NewPermit: () => null }));

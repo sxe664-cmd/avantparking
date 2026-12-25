@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ChevronDown } from "lucide-react";
 import { setupHasPermits, setupPaymentsReady } from "@/app/staff/setup/actions";
 import { Button } from "@/components/ui/button";
 import { useState, useEffect } from "react";
@@ -53,17 +54,13 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
     return () => { active = false; };
   }, [now, initialHasPermits, hasPermitHistory, paymentsTab]);
   const updated = formatInTimeZone(now, settings.timezone, "h:mm a");
-  const { capacity, activeCount, held, available, expiringSoon, revenueTodayCents } = dashboard;
+  const { capacity, activeCount, held, available } = dashboard;
   const barTotal = Math.max(capacity, activeCount + held, 1);
   const activeWidth = activeCount / barTotal * 100;
   const heldWidth = held / barTotal * 100;
   const date = (value: string) => formatDateTime(value, settings.timezone);
-  const metrics = [
-    ["Active permits", `${activeCount} of ${capacity}`],
-    ["Available permits", available],
-    ["Expiring soon", expiringSoon],
-    ["Collected today", formatMoney(revenueTodayCents)],
-  ];
+  const [period, setPeriod] = useState<CollectedPeriod>("today");
+  const collected = { today: dashboard.revenueTodayCents, week: dashboard.revenueWeekCents, thirtyDays: dashboard.revenueThirtyDaysCents, month: dashboard.revenueMonthCents }[period];
 
   return (
     <>
@@ -75,13 +72,16 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
       {stale
         ? <p role="status" className="text-sm font-medium text-amber-700">Not updating. The parking system can’t be reached. This list is from {updated}.</p>
         : <p className="text-xs text-muted-foreground">Updated {updated}</p>}
-      <section aria-label="Parking metrics" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
-        {metrics.map(([label, value]) => (
-          <div key={label} className="rounded-lg border bg-card p-3 sm:p-4">
-            <p className="text-sm text-muted-foreground">{label}</p>
-            <p className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">{value}</p>
-          </div>
-        ))}
+      <section aria-label="Parking metrics" className="grid grid-cols-3 gap-2 text-center sm:gap-4">
+        <Metric label="Active permits" value={`${activeCount} of ${capacity}`} />
+        <Metric label="Available permits" value={available} />
+        <Metric label={<>Collected{" "}<span className="relative inline-flex items-center">
+          <select aria-label="Collected period" value={period} onChange={event => setPeriod(event.target.value as CollectedPeriod)}
+            className="cursor-pointer appearance-none rounded bg-transparent pr-4 text-foreground underline decoration-dotted underline-offset-4 [field-sizing:content] focus-visible:outline-2">
+            {collectedPeriods.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+          <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-0 size-3.5" />
+        </span></>} value={formatMoney(collected)} />
       </section>
       <section aria-labelledby="capacity-heading" className="rounded-lg border bg-card p-4">
         <h2 id="capacity-heading" className="text-sm font-semibold">Authorized permit capacity</h2>
@@ -137,4 +137,16 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
       </section>
     </>
   );
+}
+
+type CollectedPeriod = "today" | "week" | "thirtyDays" | "month";
+const collectedPeriods: readonly (readonly [CollectedPeriod, string])[] = [
+  ["today", "today"], ["week", "last 7 days"], ["thirtyDays", "last 30 days"], ["month", "this month"],
+];
+
+function Metric({ label, value }: { label: React.ReactNode; value: React.ReactNode }) {
+  return <div className="min-w-0 rounded-lg border bg-card p-2.5 sm:p-4">
+    <div className="text-xs text-muted-foreground sm:text-sm">{label}</div>
+    <p className="mt-1.5 text-lg font-semibold tracking-tight tabular-nums sm:text-2xl">{value}</p>
+  </div>;
 }

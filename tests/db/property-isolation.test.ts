@@ -108,3 +108,15 @@ test('staff cannot rename their property, through settings or directly', async (
   await expect(withProperty(2, () => query("UPDATE properties SET name='Renamed' WHERE id=current_property_id()"))).rejects.toThrow(/permission denied/);
   expect(await unscopedQuery('SELECT name FROM properties WHERE id=2')).toEqual([before]);
 });
+
+
+test('saving a changed hourly maximum persists only for the selected property', async () => {
+  const other = await withProperty(1, getSettings);
+  const settings = await withProperty(2, getSettings);
+  for (const hourlyMaxHours of [5, 1, 24]) {
+    const saved = await withProperty(2, () => updateSettings({ ...settings, hourlyMaxHours, reminderMinutes: 7 }, 'staff'));
+    expect(saved.hourlyMaxHours).toBe(hourlyMaxHours);
+    expect((await withProperty(2, getSettings)).hourlyMaxHours).toBe(hourlyMaxHours);
+    expect((await withProperty(1, getSettings)).hourlyMaxHours).toBe(other.hourlyMaxHours);
+  }
+});

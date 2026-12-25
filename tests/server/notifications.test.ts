@@ -216,6 +216,7 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   expect(new Set(smtp.messages.map((message) => message.messageId)).size).toBe(4);
   for (const message of smtp.messages) {
     expect(message.from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
+    expect(message.headers.has("reply-to")).toBe(false);
     expect(message.to).toMatchObject({ value: [{ address: permit.email }] });
     expect(message.html).toContain("&lt;script&gt;");
     expect(message.html).not.toContain("<script>");
@@ -230,12 +231,14 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
   }
 });
 
-test("confirmation email never shows a room or color stored on an older permit", async () => {
+test("confirmation email omits legacy room, color and directions from both bodies", async () => {
   const permit = {
     id: staffId, plate: "ABC123", make: "Toyota", room: "QX418", color: "Crimson",
     email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
   } as unknown as Permit;
-  const settings = { propertyName: "Hotel & Spa", timezone: "America/New_York" } as Settings;
+  const settings = {
+    propertyName: "Hotel & Spa", timezone: "America/New_York", lotDirections: "Use the side entrance",
+  } as Settings & { lotDirections: string };
   await email.sendPermitEmail("confirmation", permit, settings, 1234, "confirmation:older-permit");
 
   expect(smtp.messages).toHaveLength(1);
@@ -245,6 +248,7 @@ test("confirmation email never shows a room or color stored on an older permit",
   for (const body of [message.text, message.html]) {
     expect(body).toContain("$12.34");
     expect(body).not.toMatch(/Room|QX418|Color:|Crimson|null/);
+    expect(body).not.toMatch(/\bDirections\b|Use the side entrance/i);
   }
 });
 
@@ -427,37 +431,13 @@ test("payment alert email works without Slack and skips missing shared mail conf
   }
 });
 
-test.each(["", "Use the north gate. <script>alert('x')</script> & turn left."])("confirmation directions are optional escaped text: %s", async directions => {
-  await database.pool.query("UPDATE settings SET lot_directions=$1", [directions]);
-  await notification();
-  await runNotificationJob(cronDeadline());
-  expect(smtp.messages).toHaveLength(1);
-  const message = smtp.messages[0];
-  if (directions) {
-    expect(message.text).toContain("Directions to the lot: " + directions);
-    expect(message.html).toContain("Directions to the lot");
-    expect(message.html).toContain("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; turn left.");
-    expect(message.html).not.toContain("<script>");
-  } else {
-    expect(message.text).not.toContain("Directions to the lot");
-    expect(message.html).not.toContain("Directions to the lot");
-  }
-});
-
-test("properties share SMTP credentials with their own From names and optional Reply-To", async () => {
-  await database.ownerPool.query("UPDATE settings SET reply_to = CASE WHEN property_id=101 THEN 'desk@example.test' END WHERE property_id IN (1,101)");
-  try {
-    const message = { to: "guest@example.test", subject: "Parking", text: "Your permit" };
-    await withProperty(101, () => sendAccountEmail(message));
-    await sendAccountEmail(message);
-    expect(smtp.authAttempts).toEqual([login, login]);
-    expect(smtp.messages[0].from?.value).toEqual([{ address, name: "Other 101 Parking" }]);
-    expect(smtp.messages[0].replyTo?.value).toEqual([{ address: "desk@example.test", name: "" }]);
-    expect(smtp.messages[1].from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
-    expect(smtp.messages[1].replyTo).toBeUndefined();
-  } finally {
-    await database.ownerPool.query("UPDATE settings SET reply_to=NULL WHERE property_id IN (1,101)");
-  }
+test("properties share SMTP credentials with their own From names", async () => {
+  const message = { to: "guest@example.test", subject: "Parking", text: "Your permit" };
+  await withProperty(101, () => sendAccountEmail(message));
+  await sendAccountEmail(message);
+  expect(smtp.authAttempts).toEqual([login, login]);
+  expect(smtp.messages[0].from?.value).toEqual([{ address, name: "Other 101 Parking" }]);
+  expect(smtp.messages[1].from?.value).toEqual([{ address, name: "Sense28 Parking" }]);
 });
 
 test("guest credential and sender refusals alert Slack", async () => {

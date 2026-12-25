@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const state = vi.hoisted(() => ({ account: null as {chargesEnabled:boolean} | null }));
 vi.mock("@/lib/server/stripe-account", () => ({getStripeAccount: async () => state.account}));
 vi.mock("@/lib/server/property-scope", () => ({withPropertySlug: (_slug:string, fn:()=>unknown) => fn(), propertyBrand: async()=>({slug:"hotel",name:"Hotel",hasLogo:false})}));
-vi.mock("@/lib/server/settings", () => ({getSettings: async()=>({lotDirections:"",propertyName:"Hotel",capacity:20,hourlyRateCents:300,nightlyRateCents:2500,hourlyEnabled:true,overnightEnabled:true,hourlyDurations:[1],overnightDurations:[1],checkoutTime:"11:00",timezone:"UTC",reminderMinutes:30,notifyExpiring:true,notifyExpired:true})}));
+vi.mock("@/lib/server/settings", () => ({getSettings: async()=>({propertyName:"Hotel",capacity:20,hourlyRateCents:300,nightlyRateCents:2500,hourlyEnabled:true,overnightEnabled:true,hourlyMaxHours: 1,overnightDurations:[1],checkoutTime:"11:00",timezone:"UTC",reminderMinutes:30,notifyExpiring:true,notifyExpired:true})}));
 vi.mock("@/components/guest/parking-form", () => ({ParkingForm:({prefill}: {prefill?: {plate:string;email:string}})=> <form><input name="plate" defaultValue={prefill?.plate} /><input name="email" defaultValue={prefill?.email} /></form>}));
 vi.mock("@/app/(guest)/[property]/remembered-parking", () => ({RememberedParking:()=>null}));
 vi.mock("@/app/(guest)/actions", () => ({registerAction:vi.fn()}));

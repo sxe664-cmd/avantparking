@@ -1,5 +1,3 @@
-import { StaffList } from "@/components/staff/settings/staff-list";
-import { listStaff, listRemovedStaff } from "@/lib/server/staff";
 import { Download, ExternalLink } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -19,12 +17,10 @@ export const metadata = { title: "Settings | Avant Parking" };
 
 export default async function SettingsPage() {
   const staff = await requireStaff();
-  const [settings, qr, stripeAccount, members, removedMembers] = await withProperty(staff.propertyId, () => Promise.all([
+  const [settings, qr, stripeAccount] = await withProperty(staff.propertyId, () => Promise.all([
     getSettings(),
     getGuestQrCode(),
     getStripeAccount(),
-    listStaff(),
-    listRemovedStaff(),
   ]));
   const timezones = Array.from(new Set([...Intl.supportedValuesOf("timeZone"), "UTC", settings.timezone])).sort();
 
@@ -70,7 +66,6 @@ export default async function SettingsPage() {
         </section>
       } />
       <PaymentsForm account={stripeAccount} />
-      <StaffList removedMembers={removedMembers} members={members} currentUserId={staff.userId} />
       <PasswordForm />
     </main>
   );

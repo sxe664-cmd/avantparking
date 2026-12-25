@@ -12,7 +12,7 @@ function parseSettings(overrides: Record<string, string> = {}) {
     nightlyRateCents: "25.00",
     hourlyEnabled: "on",
     overnightEnabled: "on",
-    hourlyDurations: "2, 3",
+    hourlyMaxHours: "3",
     overnightDurations: "3, 2",
     reminderMinutes: "30",
     ...overrides,
@@ -42,15 +42,11 @@ it("preserves existing saves for disabled modes", () => {
   expect(parseSettings({ overnightEnabled: "", nightlyRateCents: "1000.01" }).success).toBe(true);
 });
 
-it("accepts empty and 500-character directions and refuses 501", () => {
-  expect(parseSettings({lotDirections:""})).toMatchObject({success:true,data:{lotDirections:""}});
-  expect(parseSettings({lotDirections:"a".repeat(500)}).success).toBe(true);
-  expect(parseSettings({lotDirections:"a".repeat(501)})).toEqual({success:false,fieldErrors:{lotDirections:["Keep directions to 500 characters or fewer."]}});
-});
-
-it("accepts optional guest reply addresses and trims the saved value", () => {
-  expect(parseSettings({ replyTo: "  desk@example.test  " })).toMatchObject({ success: true, data: { replyTo: "desk@example.test" } });
-  expect(parseSettings({ replyTo: "" })).toMatchObject({ success: true, data: { replyTo: null } });
-  expect(parseSettings()).toMatchObject({ success: true, data: { replyTo: null } });
-  expect(parseSettings({ replyTo: "invalid" })).toEqual({ success: false, fieldErrors: { replyTo: ["Enter a valid email address for guest replies."] } });
+it("ignores removed settings fields", () => {
+  const result = parseSettings({ lotDirections: "x".repeat(501), replyTo: "invalid" });
+  expect(result.success).toBe(true);
+  if (result.success) {
+    expect(result.data).not.toHaveProperty("lotDirections");
+    expect(result.data).not.toHaveProperty("replyTo");
+  }
 });

@@ -6,11 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import type { ActionResult, SettingsInput } from "@/lib/types";
+import type { ActionResult, Settings, SettingsInput } from "@/lib/types";
 
-import type { LotSettings } from "@/lib/server/settings";
 
-type FieldName = keyof SettingsInput | "lotDirections" | "replyTo";
+type FieldName = keyof SettingsInput;
 
 const sectionClass = "space-y-5 p-5 sm:p-6";
 const timezoneNames: Record<string, string> = {
@@ -58,7 +57,7 @@ export function SettingsForm({
   timezones,
   qrSection,
 }: {
-  settings: LotSettings;
+  settings: Settings;
   timezones: string[];
   qrSection: ReactNode;
 }) {
@@ -141,16 +140,6 @@ export function SettingsForm({
             {textField("checkoutTime", "Overnight checkout time", {
               type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
             })}
-            {textField("replyTo", "Front desk email for guest replies", {
-              type: "email", defaultValue: settings.replyTo ?? "", maxLength: 254, autoComplete: "email",
-            }, "Guests who reply to a parking email reach this address. Leave empty to skip.")}
-            <div className="min-w-0 space-y-2">
-              <Label htmlFor="lotDirections">Directions to the lot</Label>
-              <textarea {...fieldProps("lotDirections")} defaultValue={settings.lotDirections} maxLength={500} rows={3}
-                className="w-full rounded-md border border-input bg-card p-3 text-sm" />
-              <p className="text-sm text-muted-foreground">Optional. Included in parking confirmation emails. Up to 500 characters.</p>
-              {fieldError("lotDirections")}
-            </div>
           </div>
         </section>
 
@@ -163,8 +152,8 @@ export function SettingsForm({
                 {textField("hourlyRateCents", "Hourly rate (USD)", {
                   defaultValue: displayDollars(settings.hourlyRateCents), inputMode: "decimal",
                 })}
-                {textField("hourlyDurations", "Permitted hours", { defaultValue: settings.hourlyDurations.join(", ") },
-                  "Durations guests can pick, in hours, e.g. 1, 2, 4.")}
+                {textField("hourlyMaxHours", "Longest stay (hours)", { type: "number", min: 1, max: 24, step: 1, defaultValue: settings.hourlyMaxHours },
+                  "Guests choose any length from 1 hour up to this.")}
               </div>
             </div>
             <div className="space-y-4 border-t pt-5">

@@ -99,20 +99,13 @@ export const staffExtendSchema = z.object({
 export const cancelSchema = z.object({ reason }, { error: "Enter a cancellation reason" });
 export const refundSchema = z.object({ amountCents: wholeNumber("the refund in cents", 1), reason }, { error: "Enter a refund amount and reason" });
 
-const senderAddress = text("the sender email", 254)
-  .pipe(z.email({ error: "Enter a valid sender email address" }));
-
 export const settingsSchema = z.object({
-  replyTo: z.string().trim().transform((value) => value || null).nullable().optional()
-    .pipe(senderAddress.nullable().optional()).transform((value) => value ?? null),
   capacity: wholeNumber("the capacity"),
   hourlyRateCents: wholeNumber("the hourly rate in cents"),
   nightlyRateCents: wholeNumber("the nightly rate in cents"),
   hourlyEnabled: z.boolean({ error: "Choose whether hourly parking is enabled" }),
   overnightEnabled: z.boolean({ error: "Choose whether overnight parking is enabled" }),
-  hourlyDurations: durations("hourly").refine((values) => values.every((value) => value <= 24), {
-    message: "The longest hourly stay must be 24 hours or less",
-  }),
+  hourlyMaxHours: wholeNumber("the longest stay in hours", 1).max(24, "The longest hourly stay must be 24 hours or less"),
   overnightDurations: durations("overnight"),
   checkoutTime: z.string({ error: "Enter a checkout time" }).pipe(z.string()
     .min(1, { error: "Enter a checkout time", abort: true })
@@ -128,9 +121,6 @@ export const settingsSchema = z.object({
 }, { error: "Complete the parking settings" }).superRefine((value, context) => {
   if (!value.hourlyEnabled && !value.overnightEnabled) {
     context.addIssue({ code: "custom", message: "Enable at least one parking mode", path: ["hourlyEnabled"] });
-  }
-  if (value.hourlyEnabled && !value.hourlyDurations.length) {
-    context.addIssue({ code: "custom", message: "Choose at least one hourly duration", path: ["hourlyDurations"] });
   }
   if (value.overnightEnabled && !value.overnightDurations.length) {
     context.addIssue({ code: "custom", message: "Choose at least one overnight duration", path: ["overnightDurations"] });

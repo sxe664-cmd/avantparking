@@ -23,7 +23,7 @@ import { AppError } from "../../lib/server/errors";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import type { GuestPermit, Settings } from "../../lib/types";
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
-const settings = { hourlyEnabled: true, hourlyRateCents: 300, hourlyDurations: [1], timezone: "America/New_York" , lotDirections:"", replyTo:null } as Settings & {lotDirections:string; replyTo:string | null};
+const settings = { hourlyEnabled: true, hourlyRateCents: 300, hourlyMaxHours: 1, timezone: "America/New_York" , } as Settings;
 beforeEach(() => {
   vi.clearAllMocks(); resetIncidentLimits();
   vi.mocked(getSettings).mockRejectedValue(new Error("private@example.test PRIVATEPLATE"));

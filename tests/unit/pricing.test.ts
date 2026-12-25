@@ -7,7 +7,7 @@ export const settings: Settings = {
   id: 1, propertyName: "Avant", capacity: 20,
   hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true,
-  hourlyDurations: [1, 2, 3], overnightDurations: [1, 2, 3],
+  hourlyMaxHours: 3, overnightDurations: [1, 2, 3],
   checkoutTime: "11:00", timezone: "America/New_York",
   reminderMinutes: 30, notifyExpiring: true, notifyExpired: true,
 };
@@ -70,7 +70,7 @@ describe("quote", () => {
     [60, 300, 300, "07:00"], [75, 300, 375, "07:15"],
     [180, 300, 900, "09:00"], [90, 301, 452, "07:30"],
   ])("quotes %i minutes at %i cents per hour", (minutes, hourlyRateCents, amountCents, end) => {
-    expect(quote({ ...settings, hourlyDurations: [3, 2], hourlyRateCents }, "hourly", minutes, "2027-03-14T06:00:00Z"))
+    expect(quote({ ...settings, hourlyMaxHours: 3, hourlyRateCents }, "hourly", minutes, "2027-03-14T06:00:00Z"))
       .toMatchObject({ amountCents, unitRateCents: hourlyRateCents, endsAt: `2027-03-14T${end}:00.000Z` });
   });
 
@@ -89,4 +89,11 @@ describe("quote", () => {
   it("rejects invalid dates", () => {
     expect(() => quote(settings, "hourly", 60, "invalid")).toThrow(RangeError);
   });
+});
+
+it.each([1, 5, 24])("accepts every 15-minute step through a %i-hour maximum and rejects above it", hourlyMaxHours => {
+  for (let minutes=60;minutes<=hourlyMaxHours*60;minutes+=15) {
+    expect(() => quote({...settings,hourlyMaxHours},"hourly",minutes,"2027-03-14T06:00:00Z")).not.toThrow();
+  }
+  expect(() => quote({...settings,hourlyMaxHours},"hourly",hourlyMaxHours*60+15,"2027-03-14T06:00:00Z")).toThrow(RangeError);
 });

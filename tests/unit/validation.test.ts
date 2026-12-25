@@ -10,7 +10,7 @@ const registrationFields = {
 const registration = { plate: " ab-123 ", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 120 };
 const settings = {
   capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
-  hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1, 2], overnightDurations: [1, 2],
+  hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 2, overnightDurations: [1, 2],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
   notifyExpiring: true, notifyExpired: true,
 };
@@ -135,14 +135,14 @@ describe("registration and staff validation", () => {
 describe("settings validation", () => {
   it.each([
     { hourlyRateCents: 49 }, { nightlyRateCents: 0 },
-    { hourlyRateCents: 49, hourlyDurations: [3, 2] },
+    { hourlyRateCents: 49, hourlyMaxHours: 3 },
   ])("rejects enabled stays below the card minimum %j", (change) => {
     const result = settingsSchema.safeParse({ ...settings, ...change });
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.issues.some((issue) => issue.message.includes("at least $0.50"))).toBe(true);
   });
   it("accepts exactly 50 cents for the shortest duration and ignores disabled rates", () => {
-    expect(settingsSchema.safeParse({ ...settings, hourlyRateCents: 50, hourlyDurations: [24, 2], nightlyRateCents: 50 }).success).toBe(true);
+    expect(settingsSchema.safeParse({ ...settings, hourlyRateCents: 50, hourlyMaxHours: 24, nightlyRateCents: 50 }).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyRateCents: 0 }).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, overnightEnabled: false, nightlyRateCents: 0 }).success).toBe(true);
   });
@@ -158,12 +158,17 @@ describe("settings validation", () => {
   });
   it.each([
     { timezone: "Not/A_Zone" }, { hourlyEnabled: false, overnightEnabled: false },
-    { hourlyDurations: [] }, { overnightDurations: [] }, { hourlyDurations: [0] }, { hourlyDurations: [2, 25] },
+    { hourlyMaxHours: 0 }, { overnightDurations: [] }, { hourlyMaxHours: 0 }, { hourlyMaxHours: 25 },
     { nightlyRateCents: 10.5 }, { hourlyRateCents: -1 }, { capacity: 1.5 },
   ])("rejects invalid settings %j", (change) => {
     expect(settingsSchema.safeParse({ ...settings, ...change }).success).toBe(false);
   });
-  it("allows empty durations when the corresponding mode is disabled", () => {
-    expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyDurations: [] }).success).toBe(true);
+  it("requires a valid maximum even when hourly parking is disabled", () => {
+    expect(settingsSchema.safeParse({ ...settings, hourlyEnabled: false, hourlyMaxHours: 0 }).success).toBe(false);
   });
+});
+
+
+it.each([1.5, 5.25])('rejects a fractional longest stay of %s hours', hourlyMaxHours => {
+  expect(settingsSchema.safeParse({ ...settings, hourlyMaxHours }).success).toBe(false);
 });

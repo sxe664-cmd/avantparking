@@ -4,7 +4,6 @@ import { reportIncident } from "@/lib/server/incidents";
 import { revalidatePath } from "next/cache";
 import { passwordUpdateError, requireStaff, withStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
-import { removeStaff, restoreStaff } from "@/lib/server/staff";
 import { updateSettings } from "@/lib/server/settings";
 import type { ActionResult } from "@/lib/types";
 import { createAuthClient } from "@/lib/supabase/server";
@@ -54,35 +53,5 @@ export async function saveSettings(form: FormData): Promise<ActionResult> {
     revalidatePath("/staff", "layout");
     revalidatePath("/");
     return { ok: true };
-  });
-}
-
-export async function removeStaffMember(userId: string): Promise<ActionResult> {
-  return withStaff(async (staff) => {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) return { ok: false, error: "Choose a staff member." };
-    try {
-      await removeStaff(userId, staff.userId);
-      revalidatePath("/staff/settings");
-      return { ok: true };
-    } catch (error) {
-      if (error instanceof AppError) return { ok: false, error: error.message };
-      reportIncident({ kind: "staff_mutation_failed", error });
-      return { ok: false, error: "This person could not be removed. Try again." };
-    }
-  });
-}
-
-export async function restoreStaffMember(userId: string): Promise<ActionResult> {
-  return withStaff(async staff => {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) return { ok: false, error: "Choose a staff member." };
-    try {
-      await restoreStaff(userId, staff.userId);
-      revalidatePath("/staff/settings");
-      return { ok: true };
-    } catch (error) {
-      if (error instanceof AppError) return { ok: false, error: error.message };
-      reportIncident({ kind: "staff_mutation_failed", error });
-      return { ok: false, error: "Access could not be restored. Try again." };
-    }
   });
 }
