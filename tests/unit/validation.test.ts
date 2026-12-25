@@ -9,7 +9,7 @@ const registrationFields = {
 };
 const registration = { plate: " ab-123 ", make: "Toyota", email: "guest@example.com", mode: "hourly", quantity: 120 };
 const settings = {
-  propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
+  capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyDurations: [1, 2], overnightDurations: [1, 2],
   checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
   notifyExpiring: true, notifyExpired: true,

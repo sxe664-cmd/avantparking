@@ -94,9 +94,17 @@ test('every parking function that changes data refuses a role that bypasses row 
   expect(await withProperty(2, () => query('SELECT require_property_scope() AS id'))).toEqual([{ id: 2 }]);
 });
 
-test('a failed settings save changes neither the property name nor the lot', async () => {
+test('a failed settings save changes neither the time zone nor the lot', async () => {
   const settings = await withProperty(2, getSettings);
   await unscopedQuery("INSERT INTO properties(id,slug,name,timezone) VALUES (9,'no-lot','Before','America/Chicago')");
-  await expect(withProperty(9, () => updateSettings({ ...settings, propertyName: 'After' }, 'staff'))).rejects.toThrow('Parking settings are missing.');
-  expect(await unscopedQuery('SELECT name FROM properties WHERE id=9')).toEqual([{ name: 'Before' }]);
+  await expect(withProperty(9, () => updateSettings({ ...settings, timezone: 'America/New_York' }, 'staff'))).rejects.toThrow('Parking settings are missing.');
+  expect(await unscopedQuery('SELECT timezone FROM properties WHERE id=9')).toEqual([{ timezone: 'America/Chicago' }]);
+});
+
+test('staff cannot rename their property, through settings or directly', async () => {
+  const [before] = await unscopedQuery<{ name: string }>('SELECT name FROM properties WHERE id=2');
+  const settings = await withProperty(2, getSettings);
+  await withProperty(2, () => updateSettings({ ...settings, propertyName: 'Renamed' } as Parameters<typeof updateSettings>[0], 'staff'));
+  await expect(withProperty(2, () => query("UPDATE properties SET name='Renamed' WHERE id=current_property_id()"))).rejects.toThrow(/permission denied/);
+  expect(await unscopedQuery('SELECT name FROM properties WHERE id=2')).toEqual([before]);
 });

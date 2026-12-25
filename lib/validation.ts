@@ -105,7 +105,6 @@ const senderAddress = text("the sender email", 254)
 export const settingsSchema = z.object({
   replyTo: z.string().trim().transform((value) => value || null).nullable().optional()
     .pipe(senderAddress.nullable().optional()).transform((value) => value ?? null),
-  propertyName: text("a property name", 160),
   capacity: wholeNumber("the capacity"),
   hourlyRateCents: wholeNumber("the hourly rate in cents"),
   nightlyRateCents: wholeNumber("the nightly rate in cents"),
