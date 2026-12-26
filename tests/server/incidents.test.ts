@@ -1,10 +1,11 @@
 import Stripe from "stripe";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
-const injected = vi.hoisted(() => ({ fail: false, outage: false, slow: false }));
+const injected = vi.hoisted(() => ({ fail: false, outage: false, slow: false, live: false, accountFailure: false }));
 vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
   if (injected.slow) await new Promise(resolve => setTimeout(resolve, 1500));
+  if (sql.includes("FROM stripe_accounts")) { if (injected.accountFailure) throw new Error("lookup failed"); return [{stripeAccountId:"acct_Synthetic123",livemode:injected.live}]; }
   if (injected.outage) throw new Error("database unavailable");
   if (sql.includes("SELECT id FROM properties")) return [{id:1}];
   if (sql.includes("SELECT name FROM properties")) return [{name:"Fault Hotel"}];
@@ -18,21 +19,34 @@ return { DB_QUERY_BUDGET_MS: 6000, query, unscopedQuery: query, currentPropertyI
 });
 vi.mock("next/server", () => ({ after: () => { throw new Error("No request context"); } }));
 vi.mock("../../lib/server/stripe", () => ({ STRIPE_REQUEST_TIMEOUT_MS: 1000, getStripe: () => { throw new Error("unique-guest@example.test SECRETPLATE"); } }));
-import { reportIncident } from "../../lib/server/incidents";
+import { definitions, reportIncident } from "../../lib/server/incidents";
 import { POST as cron } from "../../app/api/cron/route";
 import { POST as webhook } from "../../app/api/stripe/webhook/route";
 import { scheduleNotifications } from "../../lib/server/notifications";
 import { onRequestError } from "../../instrumentation";
 let slack: Awaited<ReturnType<typeof startFakeSlack>>;
+vi.mock("../../lib/server/mail-account", () => ({ SMTP_SEND_TIMEOUT_MS: 10000, mailConfigured: () => true, sendAccountEmail: vi.fn() }));
 const log=vi.spyOn(console,"error").mockImplementation(() => {});
 beforeAll(async () => { slack=await startFakeSlack(); vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
   vi.stubEnv("CRON_SECRET","synthetic-cron"); vi.stubEnv("STRIPE_WEBHOOK_SECRET","synthetic-hook"); vi.stubEnv("NEXT_RUNTIME","nodejs"); });
-beforeEach(async () => { await flushIncidents(); resetIncidentLimits(); injected.fail=true; slack.messages.length=0; log.mockClear(); });
+let testTime = Date.now();
+beforeEach(async () => {
+  await flushIncidents();
+  resetIncidentLimits();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(testTime += 120_000);
+  injected.fail = true;
+  injected.live = false;
+  injected.accountFailure = false;
+  slack.messages.length = 0;
+  log.mockClear();
+});
+afterEach(() => vi.useRealTimers());
 afterAll(async () => { await slack.stop(); vi.unstubAllEnvs(); log.mockRestore(); });
 function received(kind: string) {
   expect(slack.messages.length).toBeGreaterThanOrEqual(1);
   expect(slack.messages[0].text).toContain("Fault Hotel");
-  expect(slack.messages[0].text).toContain(kind);
+  expect(slack.messages[0].text).toContain(definitions[kind as keyof typeof definitions].title);
   const all=JSON.stringify([slack.messages,log.mock.calls]);
   expect(all).not.toContain("unique-guest"); expect(all).not.toContain("SECRETPLATE");
 }
@@ -107,5 +121,70 @@ function failedWebhookRequest() {
 test("Stripe account job failures keep their job label", async () => {
  reportIncident({kind:"scheduled_job_failed",job:"stripe_account",error:new Error("failed")});
  await flushIncidents();
- expect(JSON.stringify([slack.messages,log.mock.calls])).toContain('stripe_account');
+ expect(slack.messages[0].text).toContain("*Job:* stripe_account");
+});
+
+const permitId = "00000000-0000-4000-8000-000000000001";
+const stripeSessionId = "cs_test_12345678901234567890";
+test.each(Object.keys(definitions) as (keyof typeof definitions)[])("%s tells readers what happened and what to do", async kind => {
+  reportIncident({kind}); await flushIncidents();
+  expect(definitions[kind].meaning.trim().length).toBeGreaterThan(0);
+  expect(definitions[kind].action.trim().length).toBeGreaterThan(0);
+  expect(slack.messages[0].text).toContain(`*Means:* ${definitions[kind].meaning}`);
+  expect(slack.messages[0].text).toContain(`*Do:* ${definitions[kind].action}`);
+});
+test.each([
+  { live: false, path: "test/search", ids: { stripeSessionId }, id: stripeSessionId },
+  { live: true, path: "search", ids: { paymentIntentId: "pi_12345678901234567890" }, id: "pi_12345678901234567890" },
+  { live: true, path: "search", ids: { stripeRefundId: "re_12345678901234567890" }, id: "re_12345678901234567890" },
+])("Stripe link uses the property account and $path for $id", async ({ live, path, ids, id }) => {
+  injected.live = live;
+  reportIncident({ kind: "checkout_missing", ...ids });
+  await flushIncidents();
+  expect(slack.messages[0].text).toContain(`<https://dashboard.stripe.com/acct_Synthetic123/${path}?query=${id}|Stripe>`);
+});
+test("failed account lookup still posts without a Stripe link", async () => {
+  injected.accountFailure = true;
+  reportIncident({ kind: "checkout_missing", stripeSessionId });
+  await flushIncidents();
+  expect(slack.messages).toHaveLength(1);
+  expect(slack.messages[0].text).not.toContain("*Links:*");
+});
+test.each([[permitId,"https://parking.example",true],["bad","https://parking.example",false],[stripeSessionId,"https://parking.example",false],[permitId,"",false]] as const)("permit link validates permit %s and site %s", async (id,site,present) => {
+  vi.stubEnv("NEXT_PUBLIC_SITE_URL",site);
+  try {
+    reportIncident({kind:"staff_mutation_failed",permitId:id}); await flushIncidents();
+    expect(slack.messages[0].text.includes("|Permit>")).toBe(present);
+    if (present) expect(slack.messages[0].text).toContain(`<https://parking.example/staff?permit=${id}|Permit>`);
+  } finally { vi.stubEnv("NEXT_PUBLIC_SITE_URL",""); }
+});
+test("Slack reference matches its log record and layout", async () => {
+  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
+  vi.stubEnv("APP_RELEASE", "test-release");
+  reportIncident({ kind: "checkout_missing", error: new Error(), stripeSessionId, permitId });
+  await flushIncidents();
+  const record = JSON.parse(String(log.mock.calls[0][0]));
+  expect(record.ref).toMatch(/^[a-f0-9]{8}$/);
+  expect(slack.messages[0].text.split("\n")).toEqual([
+    "Fault Hotel \u00b7 Stripe does not know checkout (warning)",
+    `*Means:* ${definitions.checkout_missing.meaning}`,
+    `*Do:* ${definitions.checkout_missing.action}`,
+    `*Ref:* ${record.ref}`,
+    `*Links:* <https://dashboard.stripe.com/acct_Synthetic123/test/search?query=${stripeSessionId}|Stripe> \u00b7 <https://parking.example/staff?permit=${permitId}|Permit>`,
+    `*Related IDs:* propertyId=1, permitId=${permitId}, stripeSessionId=${stripeSessionId}`,
+    "*Error:* Error",
+    "*Environment:* test \u00b7 *Release:* test-release",
+  ]);
+  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+});
+test("email contains plain URLs", async () => {
+  const { sendAccountEmail } = await import("../../lib/server/mail-account");
+  vi.stubEnv("ALERT_EMAIL","owner@example.test"); vi.stubEnv("NEXT_PUBLIC_SITE_URL","https://parking.example");
+  try {
+    reportIncident({kind:"checkout_missing",stripeSessionId,permitId}); await flushIncidents();
+    const message=vi.mocked(sendAccountEmail).mock.calls.at(-1)![0];
+    expect(message.text.split("\n")).toContain(
+      `*Links:* https://dashboard.stripe.com/acct_Synthetic123/test/search?query=${stripeSessionId} \u00b7 https://parking.example/staff?permit=${permitId}`,
+    );
+  } finally { vi.stubEnv("ALERT_EMAIL",""); vi.stubEnv("NEXT_PUBLIC_SITE_URL",""); }
 });

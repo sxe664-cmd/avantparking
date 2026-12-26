@@ -11,7 +11,7 @@ import { query, useTestProperty } from "../../lib/db";
 import { beforeAll, afterAll, beforeEach, expect, test, vi } from "vitest";
 import { startDatabase } from "./harness";
 import { startFakeSlack } from "../e2e/local-stack";
-import { reportIncident, type Kind } from "../../lib/server/incidents";
+import { definitions, reportIncident, type Kind } from "../../lib/server/incidents";
 let database: Awaited<ReturnType<typeof startDatabase>>;
 let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -46,8 +46,13 @@ test.each(kinds)("serializes only allowed context for %s", async kind => {
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Incident Test Hotel");
-  expect(slack.messages[0].text).toContain(kind);
-  expect(slack.messages[0].text).toContain(id);
+  const { title, severity, meaning, action } = definitions[kind];
+  expect(slack.messages[0].text.split("\n").slice(0, 3)).toEqual([
+    `Incident Test Hotel \u00b7 ${title} (${severity})`,
+    `*Means:* ${meaning}`,
+    `*Do:* ${action}`,
+  ]);
+  expect(slack.messages[0].text).toContain(`*Related IDs:* propertyId=1, orderId=${id}`);
   expect(log).toHaveBeenCalledTimes(1);
   const all = JSON.stringify([slack.messages, log.mock.calls]);
   expect(all).not.toContain("distinctive-guest"); expect(all).not.toContain("PRIVATEPLATE");
@@ -96,7 +101,7 @@ test("staff_mutation_failed from a real database refusal", async () => {
     await correctVehicle(permit.id,{plate:"ABC123",make:"Toyota"});
     await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text).toContain("staff_mutation_failed");
+    expect(slack.messages[0].text).toContain(definitions.staff_mutation_failed.title);
     expect(slack.messages[0].text).toContain(permit.id);
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
@@ -113,7 +118,7 @@ test("settings_save_failed from a real database refusal", async () => {
     expect(await saveSettings(form)).toMatchObject({ok:false, error:"Settings could not be saved. Try again."});
     await flushIncidents();
     expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text).toContain("settings_save_failed");
+    expect(slack.messages[0].text).toContain(definitions.settings_save_failed.title);
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
   } finally { await database.ownerPool.query("DROP TRIGGER incident_refuse ON settings; DROP FUNCTION incident_refuse()"); }
@@ -123,7 +128,7 @@ test("database_connection_failed from a terminated real idle pool client", async
   await database.ownerPool.query("SELECT pg_terminate_backend($1)",[client.pid]);
   await vi.waitFor(() => expect(slack.messages).toHaveLength(1));
   await flushIncidents();
-  expect(slack.messages[0].text).toContain("database_connection_failed");
+  expect(slack.messages[0].text).toContain(definitions.database_connection_failed.title);
   expect(slack.messages[0].text).toContain("Incident Test Hotel");
   expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
 });

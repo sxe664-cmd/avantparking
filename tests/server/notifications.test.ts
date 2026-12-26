@@ -1,5 +1,5 @@
 import { withProperty } from "../../lib/db";
-import { flushIncidents, resetIncidentLimits, reportIncident } from "../../lib/server/incidents";
+import { definitions, flushIncidents, resetIncidentLimits, reportIncident } from "../../lib/server/incidents";
 import { startFakeSlack } from "../e2e/local-stack";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
@@ -295,15 +295,15 @@ test("cron leaves a property that is not set up alone", async () => {
   try {
     const response = await POST(new Request("http://local/api/cron", { method: "POST", headers: { authorization: "Bearer secret" } }));
     await flushIncidents();
-    expect(slack.messages.filter(message => message.text.includes("scheduled_job_failed"))).toEqual([]);
+    expect(slack.messages.filter(message => message.text.includes(definitions.scheduled_job_failed.title))).toEqual([]);
     expect(response.status).toBe(200);
   } finally {
     await database.ownerPool.query("DELETE FROM incident_alert_limits WHERE property_id=200; DELETE FROM properties WHERE id=200");
   }
 });
 
-function incidentMessage(kind: string) {
-  const messages = slack.messages.filter(message => message.text.includes(`*Kind:* ${kind}\n`));
+function incidentMessage(kind: keyof typeof definitions) {
+  const messages = slack.messages.filter(message => message.text.includes(definitions[kind].title));
   expect(messages).toHaveLength(1);
   expect(messages[0].text).toContain("Sense28");
   expect(JSON.stringify(messages)).not.toMatch(/distinctive-guest|PRIVATEPLATE|guest@example.com|ABC123/);
@@ -405,9 +405,9 @@ test("payment alerts reach the property's Slack and Brevo once per cause", async
       const messages = smtp.messages.filter(message => message.subject?.includes(kind));
       expect(messages).toHaveLength(1);
       expect(messages[0].text).toContain(property.name);
-      expect(messages[0].text).toContain(kind);
+      expect(messages[0].text).toContain(definitions[kind].title);
       expect(JSON.stringify(messages[0])).not.toMatch(/private-guest|PRIVATEPLATE|4242424242424242/);
-      expect(slack.messages.filter(message => message.text.includes(kind))).toHaveLength(1);
+      expect(slack.messages.filter(message => message.text.includes(definitions[kind].title))).toHaveLength(1);
     }
   } finally { vi.stubEnv("ALERT_EMAIL", undefined); }
 });
@@ -424,7 +424,7 @@ test("payment alert email works without Slack and skips missing shared mail conf
     reportIncident({ kind: "checkout_missing" });
     await flushIncidents();
     expect(smtp.messages).toHaveLength(1);
-    expect(smtp.messages[0].text).toContain("checkout_missing");
+    expect(smtp.messages[0].text).toContain(definitions.checkout_missing.title);
   } finally {
     vi.stubEnv("ALERT_EMAIL", undefined);
     vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
