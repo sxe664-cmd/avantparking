@@ -73,3 +73,11 @@ test("the alert code's own frames are skipped", () => {
   const stack = `Error: x\n    at reportIncident (${root}/lib/server/incidents.ts:5:1)\n    at quote (${root}/lib/pricing.ts:20:11)`;
   expect(sourceLocation(withStack(stack))).toBe("lib/pricing.ts:20");
 });
+
+test.each([
+  ["a named call", (file: string) => `at submit (${file}:20:5)`],
+  ["an anonymous call", (file: string) => `at ${file}:20:5`],
+])("a route group path with parentheses keeps its location (%s)", (_name, frame) => {
+  const file = path.join(root, "app", "(guest)", "actions.ts");
+  expect(sourceLocation(withStack(`Error: x\n    ${frame(file)}`))).toBe("app/(guest)/actions.ts:20");
+});

@@ -76,7 +76,8 @@ async function addGuestOrder(orderStatus: string, permitStatus: string) {
 test.each([
   ["paid", "active", "charged $12.00 \u00b7 permit active"],
   ["refund_due", "void", "charged $12.00 \u00b7 permit void"],
-  ["void", "void", "not charged \u00b7 permit void"],
+  ["void", "void", "order voided \u00b7 permit void"],
+  ["pending", "pending", "payment not confirmed \u00b7 permit pending"],
 ])("guest outcome for a %s order", async (orderStatus, permitStatus, outcome) => {
   const order = await addGuestOrder(orderStatus, permitStatus);
   reportIncident({ kind: "payment_settlement_failed", orderId: order.id, permitId: order.permit_id });

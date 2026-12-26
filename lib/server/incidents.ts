@@ -242,7 +242,9 @@ async function guestOutcome(propertyId: number, ids: Record<string, string>): Pr
       ? `permit ${row.permitStatus}` : undefined;
     if (!permit) return "could not be read";
     if (!orderId) return permit;
-    if (row.orderStatus === "pending" || row.orderStatus === "void") return `not charged \u00b7 ${permit}`;
+    // Pending or void only means our records never confirmed a payment; Stripe may still have taken one.
+    if (row.orderStatus === "pending") return `payment not confirmed \u00b7 ${permit}`;
+    if (row.orderStatus === "void") return `order voided \u00b7 ${permit}`;
     const cents = bounded(row.amountCents, 0, 2_147_483_647);
     if ((row.orderStatus === "paid" || row.orderStatus === "refund_due") && cents !== undefined) {
       return `charged ${formatMoney(cents)} \u00b7 ${permit}`;

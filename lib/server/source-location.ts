@@ -6,7 +6,7 @@ import path from "node:path";
 // That keeps guest data in an error message or a rewritten stack out of the alert.
 const SOURCE = /^(app|lib|components)\/[\w\-./[\]()]+\.tsx?$/;
 const SKIP = new Set(["lib/server/incidents.ts", "lib/server/source-location.ts"]);
-const FRAME = /\(?((?:file:\/\/\/?)?[^\s()]+):(\d+):(\d+)\)?$/;
+const LOCATION = /^(.+):(\d+):(\d+)$/;
 const maps = new Map<string, SourceMap | null>();
 const lineCounts = new Map<string, number>();
 
@@ -52,8 +52,13 @@ export function sourceLocation(error: unknown): string | undefined {
     // The header is "Name: message"; skip as many lines as the message has, so text in the message is never read as a frame.
     const headerLines = typeof message === "string" ? message.split("\n").length : 1;
     for (const text of stack.split("\n").slice(headerLines)) {
-      const match = FRAME.exec(text.trim());
-      if (!match || !text.trim().startsWith("at ")) continue;
+      const frame = text.trim();
+      if (!frame.startsWith("at ")) continue;
+      // "at fn (path:1:2)" or "at path:1:2"; route group folders put parentheses in the path itself.
+      const call = frame.slice(3);
+      const open = call.indexOf(" (");
+      const match = LOCATION.exec(open >= 0 && call.endsWith(")") ? call.slice(open + 2, -1) : call);
+      if (!match) continue;
       const file = path.resolve(match[1].replace(/^file:\/\/\/?/, ""));
       const line = Number(match[2]);
       const map = mapFor(file);
