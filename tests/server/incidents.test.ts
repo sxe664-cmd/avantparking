@@ -1,4 +1,6 @@
 import Stripe from "stripe";
+import { quote } from "../../lib/pricing";
+import type { Settings } from "../../lib/types";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
@@ -167,6 +169,7 @@ test("Slack reference matches its log record and layout", async () => {
   expect(record.ref).toMatch(/^[a-f0-9]{8}$/);
   expect(slack.messages[0].text.split("\n")).toEqual([
     "Fault Hotel \u00b7 Stripe does not know checkout (warning)",
+    "*Guest:* could not be read",
     `*Means:* ${definitions.checkout_missing.meaning}`,
     `*Do:* ${definitions.checkout_missing.action}`,
     `*Ref:* ${record.ref}`,
@@ -176,6 +179,27 @@ test("Slack reference matches its log record and layout", async () => {
     "*Environment:* test \u00b7 *Release:* test-release",
   ]);
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+});
+test("Slack reports the source of a real pricing error and shares its console reference", async () => {
+  let error: unknown;
+  try {
+    quote({ hourlyEnabled: false } as Settings, "hourly", 60, new Date());
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeInstanceOf(RangeError);
+  reportIncident({ kind: "unexpected_request_error", error });
+  await flushIncidents();
+  const record = JSON.parse(String(log.mock.calls[0][0]));
+  expect(record.ref).toMatch(/^[a-f0-9]{8}$/);
+  expect(slack.messages[0].text.split("\n")).toContain(`*Where:* lib/pricing.ts:14 \u00b7 *Ref:* ${record.ref}`);
+});
+
+test("a failed guest outcome query still posts with a fixed message", async () => {
+  reportIncident({ kind: "checkout_missing", orderId: permitId });
+  await flushIncidents();
+  received("checkout_missing");
+  expect(slack.messages[0].text.split("\n")[1]).toBe("*Guest:* could not be read");
 });
 test("email contains plain URLs", async () => {
   const { sendAccountEmail } = await import("../../lib/server/mail-account");
