@@ -76,6 +76,7 @@ Guest return and countdown: `tests/unit/guest-return.test.ts` covers day/second 
 
 - `tests/db/incidents.test.ts`: all incident payload kinds, guest data exclusion, concurrent shared repeat limiting, reopening after thirty minutes, Slack rejection and timeout.
 - `tests/server/incidents.test.ts`: injected cron, webhook, notification scheduling and Next request-hook failures preserve caller outcomes and exclude private request data.
+- `scripts/check-image-source-maps.mjs` (CI container job): inside the built image, the webhook's "does not recognize the paid checkout" throw must map to `app/api/stripe/webhook/handler.ts`. It failed on image `bbd48a7`, which shipped without most server source maps, so alerts left out *Where:*.
 
 Monitoring correction coverage: `tests/server/incidents.test.ts` verifies outage fallback and readable Slack headlines; `tests/db/incidents.test.ts` verifies cross-order deduplication, SQLSTATE redaction, staff/settings database refusals, and idle pool termination. `tests/server/checkout.test.ts` drives Stripe expiry and missing-session incidents; `tests/server/notifications.test.ts` drives SMTP delivery failure, exhausted retries, and rejected SMTP credentials. All use fake Slack without replacing reportIncident.
 
