@@ -327,7 +327,10 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
     await row('E2EEARLY').getByRole('button', { name: 'Actions for E2EEARLY' }).click(); await page.getByRole('menuitem', { name: item }).click();
     await expect(page.getByRole('dialog').locator('legend', { hasText: new RegExp(`^${form}$`) })).toBeFocused(); await closePanel();
   }
-  await page.getByLabel('Search by plate, email or code').fill('E2EHOUR'); await page.getByRole('button',{name:'Apply filters'}).click(); await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
+  await page.getByLabel('Search by plate, email or code').fill('E2EHOUR');
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'E2EHOUR');
+  await expect(row('E2EEARLY')).toHaveCount(0);
+  await page.getByRole('link',{name:/Open permit .*E2EHOUR/}).click(); await capture(page,'detail-drawer',true);
   const detail = page.getByRole('dialog');
   await expect(detail.getByText('Paid', { exact:true })).toHaveCount(2);
   await expect(detail.getByText('Sent', { exact:true })).toHaveCount(2);
@@ -344,9 +347,9 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await page.goto('/staff'); await expect(page.getByLabel('Parking metrics')).toContainText(`$${(expected/100).toFixed(2)}`);
   await expect(page.getByRole('columnheader', { name: 'Vehicle', exact: true })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Room', exact: true })).toHaveCount(0);
+  await waitForHydration(page);
   const statusFilter = page.getByLabel('Permit status');
   await statusFilter.selectOption({ label:'Not paid' });
-  await page.getByRole('button', { name:'Apply filters' }).click();
   await expect(page).toHaveURL(/status=void/);
   const unpaidRow = page.getByRole('row').filter({ hasText:'E2EUNPAY' });
   await expect(unpaidRow.getByText('Not paid', { exact:true })).toBeVisible();
@@ -503,7 +506,8 @@ test('the open dashboard shows new cars and time left by itself and keeps what s
   await login(page);
   await waitForHydration(page);
   const search = page.getByLabel('Search by plate, email or code');
-  await search.fill('half typed');
+  await search.fill('E2EL');
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'E2EL');
   const guest = await (await browser.newContext({ baseURL: urls.app })).newPage();
   await purchase(guest, 'E2ELIVE');
   await pay(guest);
@@ -515,7 +519,10 @@ test('the open dashboard shows new cars and time left by itself and keeps what s
   await expect(row).toHaveCount(0);
   await page.clock.fastForward(31_000);
   await expect(row).toContainText(/(1h 0m|59m) left/);
-  await expect(search).toHaveValue('half typed');
+  await expect(search).toHaveValue('E2EL');
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await expect(page).toHaveURL(url => url.search === '');
+  await expect(search).toHaveValue('');
   // Unpaid holds stay out of the default list.
   await expect(page.locator('tr', { hasText: 'E2EHOLD' })).toHaveCount(0);
 
@@ -541,8 +548,74 @@ test('the open dashboard shows new cars and time left by itself and keeps what s
   await page.goto('/staff');
   await capture(page, 'dashboard-live');
   await search.fill('E2EHOLD');
-  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'E2EHOLD');
   await expect(page.locator('tr', { hasText: 'E2EHOLD' })).toContainText('Pending');
+});
+
+test('dashboard search keeps every slowly typed character and focus across URL updates', async ({ page }) => {
+  await login(page);
+  await waitForHydration(page);
+  const search = page.getByLabel('Search by plate, email or code');
+  const historyLength = await page.evaluate(() => history.length);
+  await search.focus();
+  for (const query of ['A', 'AB', 'ABC']) {
+    await page.keyboard.type(query.at(-1)!);
+    await expect(page).toHaveURL(url => url.searchParams.get('q') === query && !url.searchParams.has('status'));
+    await expect(search).toHaveValue(query);
+    await expect(search).toBeFocused();
+  }
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+});
+
+test('dashboard search keeps the latest query when an older request finishes late', async ({ page }) => {
+  await login(page);
+  await waitForHydration(page);
+  const search = page.getByLabel('Search by plate, email or code');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === '/staff' && url.searchParams.get('q') === 'AB', async route => {
+    const response = await route.fetch();
+    started.resolve();
+    await release.promise;
+    try { await route.fulfill({ response }); }
+    finally { sent.resolve(); }
+  });
+  try {
+    await search.fill('AB');
+    await started.promise;
+    await page.keyboard.type('C');
+    await expect(page).toHaveURL(url => url.searchParams.get('q') === 'ABC');
+  } finally {
+    release.resolve();
+  }
+  await sent.promise;
+  await page.waitForLoadState('networkidle');
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'ABC');
+  await expect(search).toHaveValue('ABC');
+  await expect(search).toBeFocused();
+});
+
+test('dashboard status applies on pick, Enter searches at once, and filtering adds no history', async ({ page }) => {
+  await login(page);
+  await waitForHydration(page);
+  const status = page.getByLabel('Permit status');
+  const search = page.getByLabel('Search by plate, email or code');
+  const historyLength = await page.evaluate(() => history.length);
+  await expect(page.getByRole('button', { name: 'Apply filters' })).toHaveCount(0);
+  await status.selectOption('expired');
+  await expect(page).toHaveURL(url => url.search === '?status=expired');
+  await search.fill('ZZZ');
+  await search.press('Enter');
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'ZZZ' && url.searchParams.get('status') === 'expired');
+  await status.selectOption('now');
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === 'ZZZ' && !url.searchParams.has('status'));
+  await expect(status).toHaveValue('all');
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await expect(page).toHaveURL(url => url.search === '');
+  await expect(status).toHaveValue('now');
+  await expect(search).toHaveValue('');
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
 });
 
 // Plain test: the outage logs the server error this journey is about.

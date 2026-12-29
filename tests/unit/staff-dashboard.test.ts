@@ -1,7 +1,10 @@
 import { createElement } from "react";
 import { renderToReadableStream } from "react-dom/server";
 import { DashboardFilters } from "../../components/staff/dashboard-filters";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { dashboardView } from "../../app/staff/dashboard-data";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 import { permitTimeLeft } from "../../components/staff/permit-time";
 import { countdownStage } from "../../lib/countdown";
 
@@ -18,15 +21,15 @@ test("time left uses minutes, overstay wording and no countdown for unpaid or ca
 });
 
 test.each([
-  { status: "now" as const, q: "", explicit: false, named: false, clear: false },
-  { status: "all" as const, q: "UNPAID", explicit: false, named: false, clear: true },
-  { status: "now" as const, q: "UNPAID", explicit: true, named: false, clear: true },
-  { status: "all" as const, q: "", explicit: true, named: true, clear: true },
-])("search status $status, explicit $explicit preserves the default-search contract", async ({ named, clear, ...props }) => {
-  const html = await new Response(await renderToReadableStream(createElement(DashboardFilters, props))).text();
-  expect(html.includes('name="status"')).toBe(named);
-  expect(html.includes('>Clear<')).toBe(clear);
-  expect(html).toContain(`<option value="${props.status}" selected="">`);
+  { url: {}, selected: "now", clear: false },
+  { url: { q: "UNPAID" }, selected: "all", clear: true },
+  { url: { q: "UNPAID", status: "now" }, selected: "all", clear: true },
+  { url: { status: "expired" }, selected: "expired", clear: true },
+])("filters for $url show $selected with no apply button", async ({ url, selected, clear }) => {
+  const html = await new Response(await renderToReadableStream(createElement(DashboardFilters, { view: dashboardView(url) }))).text();
+  expect(html).not.toContain("Apply filters");
+  expect(html.includes(">Clear<")).toBe(clear);
+  expect(html).toContain(`<option value="${selected}" selected="">`);
   expect(html).toContain("Parked now");
   expect(html).toContain("All statuses");
 });
