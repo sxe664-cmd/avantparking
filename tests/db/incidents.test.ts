@@ -11,7 +11,7 @@ import { query, useTestProperty } from "../../lib/db";
 import { beforeAll, afterAll, beforeEach, expect, test, vi } from "vitest";
 import { startDatabase } from "./harness";
 import { startFakeSlack } from "../e2e/local-stack";
-import { reportIncident, type Kind } from "../../lib/server/incidents";
+import { definitions, reportIncident, type Kind } from "../../lib/server/incidents";
 let database: Awaited<ReturnType<typeof startDatabase>>;
 let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -46,12 +46,92 @@ test.each(kinds)("serializes only allowed context for %s", async kind => {
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Incident Test Hotel");
-  expect(slack.messages[0].text).toContain(kind);
-  expect(slack.messages[0].text).toContain(id);
+  const { title, severity, meaning, action, money } = definitions[kind];
+  const lines = slack.messages[0].text.split("\n");
+  expect(lines.slice(0, money ? 4 : 3)).toEqual([
+    `Incident Test Hotel \u00b7 ${title} (${severity})`,
+    ...(money ? ["*Guest:* could not be read"] : []),
+    `*Means:* ${meaning}`,
+    `*Do:* ${action}`,
+  ]);
+  expect(slack.messages[0].text).toContain(`*Related IDs:* propertyId=1, orderId=${id}`);
   expect(log).toHaveBeenCalledTimes(1);
   const all = JSON.stringify([slack.messages, log.mock.calls]);
   expect(all).not.toContain("distinctive-guest"); expect(all).not.toContain("PRIVATEPLATE");
   expect(all).not.toContain("4242424242424242");
+});
+async function addGuestOrder(orderStatus: string, permitStatus: string) {
+  const { rows: [order] } = await database.pool.query<{ id: string; permit_id: string }>(`
+    WITH permit AS (
+      INSERT INTO permits(plate,make,email,mode,status,source,starts_at,ends_at)
+      VALUES('PRIVATEPLATE','Private Make','guest@example.test','hourly',$1,'online',now(),now()+interval '1 hour')
+      RETURNING id,ends_at
+    )
+    INSERT INTO orders(permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,terms_version,terms_accepted_at)
+    SELECT id,'initial','stripe',60,'hourly',1200,1200,ends_at,$2,'test',now() FROM permit RETURNING id,permit_id
+  `, [permitStatus, orderStatus]);
+  return order;
+}
+
+test.each([
+  ["paid", "active", "charged $12.00 \u00b7 permit active"],
+  ["refund_due", "void", "charged $12.00 \u00b7 permit void"],
+  ["void", "void", "order voided \u00b7 permit void"],
+  ["pending", "pending", "payment not confirmed \u00b7 permit pending"],
+])("guest outcome for a %s order", async (orderStatus, permitStatus, outcome) => {
+  const order = await addGuestOrder(orderStatus, permitStatus);
+  reportIncident({ kind: "payment_settlement_failed", orderId: order.id, permitId: order.permit_id });
+  await flushIncidents();
+  expect(slack.messages[0].text.split("\n").slice(0, 2)).toEqual([
+    "Incident Test Hotel \u00b7 Payment return settlement failed (error)",
+    `*Guest:* ${outcome}`,
+  ]);
+  expect(slack.messages[0].text).not.toMatch(/PRIVATEPLATE|Private Make|guest@example.test/);
+});
+
+test("guest outcome reports a failed refund", async () => {
+  const order = await addGuestOrder("paid", "active");
+  const { rows: [{ id: refundId }] } = await database.pool.query(`
+    INSERT INTO refunds(order_id,amount_cents,status,reason) VALUES($1,1200,'failed','Private refund reason') RETURNING id
+  `, [order.id]);
+  reportIncident({ kind: "refund_failed", refundId });
+  await flushIncidents();
+  expect(slack.messages[0].text.split("\n")[1]).toBe("*Guest:* refund of $12.00 failed");
+  expect(slack.messages[0].text).not.toContain("Private refund reason");
+});
+
+test("guest outcome cannot read a paid order from another property", async () => {
+  const { rows: [{ id: orderId }] } = await database.ownerPool.query("SELECT id FROM orders WHERE property_id=101 LIMIT 1");
+  reportIncident({ kind: "payment_settlement_failed", orderId });
+  await flushIncidents();
+  expect(slack.messages[0].text.split("\n")[1]).toBe("*Guest:* could not be read");
+});
+
+test.each([false, true])("two concurrent skips are counted and the next alert resets the count (local cache=%s)", async useCache => {
+  const incident = { kind: "scheduled_job_failed" } as const;
+  reportIncident(incident);
+  await flushIncidents();
+  if (!useCache) resetIncidentLimits();
+  await Promise.all([reportIncident(incident), reportIncident(incident)]);
+  await flushIncidents();
+  expect(slack.messages).toHaveLength(1);
+  expect((await database.ownerPool.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
+    .toEqual([{ suppressed_count: 2 }]);
+
+  async function advanceWindow() {
+    await database.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+  }
+  await advanceWindow();
+  reportIncident(incident);
+  await flushIncidents();
+  expect(slack.messages[1].text).toContain("*Seen:* 2 more times since the last alert");
+  expect((await database.ownerPool.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
+    .toEqual([{ suppressed_count: 0 }]);
+  await advanceWindow();
+  reportIncident(incident);
+  await flushIncidents();
+  expect(slack.messages[2].text).not.toContain("*Seen:*");
 });
 test("shared database limit admits only one concurrent alert and opens after thirty minutes", async () => {
   const incident = {kind: "scheduled_job_failed", orderId: id} as const;
@@ -96,7 +176,7 @@ test("staff_mutation_failed from a real database refusal", async () => {
     await correctVehicle(permit.id,{plate:"ABC123",make:"Toyota"});
     await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text).toContain("staff_mutation_failed");
+    expect(slack.messages[0].text).toContain(definitions.staff_mutation_failed.title);
     expect(slack.messages[0].text).toContain(permit.id);
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
@@ -113,7 +193,7 @@ test("settings_save_failed from a real database refusal", async () => {
     expect(await saveSettings(form)).toMatchObject({ok:false, error:"Settings could not be saved. Try again."});
     await flushIncidents();
     expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text).toContain("settings_save_failed");
+    expect(slack.messages[0].text).toContain(definitions.settings_save_failed.title);
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
   } finally { await database.ownerPool.query("DROP TRIGGER incident_refuse ON settings; DROP FUNCTION incident_refuse()"); }
@@ -123,7 +203,7 @@ test("database_connection_failed from a terminated real idle pool client", async
   await database.ownerPool.query("SELECT pg_terminate_backend($1)",[client.pid]);
   await vi.waitFor(() => expect(slack.messages).toHaveLength(1));
   await flushIncidents();
-  expect(slack.messages[0].text).toContain("database_connection_failed");
+  expect(slack.messages[0].text).toContain(definitions.database_connection_failed.title);
   expect(slack.messages[0].text).toContain("Incident Test Hotel");
   expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
 });

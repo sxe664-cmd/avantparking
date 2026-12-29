@@ -3,7 +3,7 @@ import { GET } from "../../app/api/health/route";
 import { startFakeSlack } from "../e2e/local-stack";
 import { POST } from "../../app/api/cron/route";
 import * as db from "../../lib/db";
-import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { definitions, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { startDatabase } from "../db/harness";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
@@ -75,7 +75,7 @@ describe("minute job monitoring", () => {
     await slack.stop();
   });
 
-  const missed = () => slack.messages.filter(message => message.text.includes("scheduled_job_missed"));
+  const missed = () => slack.messages.filter(message => message.text.includes(definitions.scheduled_job_missed.title));
   const probe = async () => {
     expect(GET().status).toBe(200);
     await flushIncidents();

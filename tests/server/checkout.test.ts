@@ -1,5 +1,5 @@
 import { TERMS_VERSION } from "../../components/guest/quote-confirmation";
-import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
+import { definitions, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { getStripe } from "../../lib/server/stripe";
 import { startFakeSlack } from "../e2e/local-stack";
@@ -726,7 +726,7 @@ it("alerts once for each Stripe refund creation refused with HTTP 400", async ()
   }
   const { rows: refunds } = await db.pool.query("SELECT id, status, stripe_refund_id FROM refunds WHERE order_id=$1", [orderId]);
   expect(refunds).toHaveLength(2);
-  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  const alerts = slack.messages.filter(message => message.text.includes(definitions.refund_failed.title));
   expect(alerts).toHaveLength(2);
   for (const refund of refunds) {
     expect(refund).toMatchObject({ status: "failed", stripe_refund_id: null });
@@ -754,7 +754,7 @@ it("alerts on a refused refund even if a subsequent order lookup fails", async (
   } finally { fault.mockRestore(); }
   const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
   expect(refund.status).toBe("failed");
-  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes(definitions.refund_failed.title));
   expect(alerts()).toHaveLength(1);
   await runScheduledJob();
   await flushIncidents();
@@ -770,7 +770,7 @@ it.each(["pending", "succeeded", "failed"])("alerts once when an app refund crea
   expect((await deliver(remote, { type: "refund.failed" })).status).toBe(200);
   await flushIncidents();
   expect((await db.pool.query("SELECT status FROM refunds WHERE id=$1", [local.id])).rows).toEqual([{ status: "failed" }]);
-  const alerts = () => slack.messages.filter(message => message.text.includes(local.id) && message.text.includes("refund_failed"));
+  const alerts = () => slack.messages.filter(message => message.text.includes(local.id) && message.text.includes(definitions.refund_failed.title));
   expect(alerts()).toHaveLength(1);
   refundStatus = "succeeded";
   await refundOrder(session.metadata.order_id, 100, "Replacement refund", staffId);
@@ -798,7 +798,7 @@ it("retries a refund alert after its first database claim fails", async () => {
   } finally { fault.mockRestore(); }
   const { rows: [refund] } = await db.pool.query("SELECT id,status FROM refunds");
   expect(refund.status).toBe("failed");
-  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes(definitions.refund_failed.title));
   expect(alerts()).toHaveLength(0);
   await runScheduledJob();
   await flushIncidents();
@@ -821,7 +821,7 @@ it("does not repost a delivered refund alert when saving its receipt is interrup
     await flushIncidents();
   } finally { fault.mockRestore(); }
   const { rows: [refund] } = await db.pool.query("SELECT id FROM refunds");
-  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes("refund_failed"));
+  const alerts = () => slack.messages.filter(message => message.text.includes(refund.id) && message.text.includes(definitions.refund_failed.title));
   expect(alerts()).toHaveLength(1);
   await db.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
   await runScheduledJob();
@@ -840,7 +840,7 @@ it.each(["failed", "canceled"])("alerts when a Stripe Dashboard refund is %s", a
     await flushIncidents();
   }
   const { rows: [local] } = await db.pool.query("SELECT id,order_id FROM refunds WHERE stripe_refund_id=$1", [remoteId]);
-  const alerts = slack.messages.filter(message => message.text.includes("refund_failed"));
+  const alerts = slack.messages.filter(message => message.text.includes(definitions.refund_failed.title));
   expect(alerts).toHaveLength(1);
   expect(alerts[0].text).toContain(property.name);
   expect(alerts[0].text).toContain(local.id);
@@ -947,7 +947,7 @@ it("incident checkout_expiry_failed comes from real Stripe SDK rejection without
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Avant Parking \u00b7 Stripe checkout could not be expired (warning)");
-  expect(slack.messages[0].text).toContain("checkout_expiry_failed");
+  expect(slack.messages[0].text).toContain(definitions.checkout_expiry_failed.title);
   expect(slack.messages[0].text).toContain(session.id);
   const latest = [...sessions.values()].at(-1)!;
   await flushIncidents();
@@ -964,7 +964,7 @@ it("incident checkout_missing comes from real Stripe resource_missing response",
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
   expect(slack.messages[0].text).toContain("Avant Parking");
-  expect(slack.messages[0].text).toContain("checkout_missing");
+  expect(slack.messages[0].text).toContain(definitions.checkout_missing.title);
   expect(slack.messages[0].text).toContain(session.metadata.order_id);
   expect(slack.messages[0].text).toContain("code=resource_missing");
   expect(JSON.stringify(slack.messages)).not.toMatch(/guest@example.com|TEST-1/);
@@ -1004,7 +1004,7 @@ it("Stripe initialization failure on a known checkout still reports a webhook in
     expect(await response.text()).toBe("Stripe webhook processing failed");
     await flushIncidents();
     expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text).toContain("stripe_webhook_failed");
+    expect(slack.messages[0].text).toContain(definitions.stripe_webhook_failed.title);
   } finally { await saveStripeAccount({ secretKey: "sk_test_synthetic_checkout" }, staffId); }
 });
 
