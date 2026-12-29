@@ -21,7 +21,7 @@ let page: Page;
 beforeAll(async () => { browser = await chromium.launch({ headless: true }); page = await browser.newPage({ viewport: { width: 390, height: 844 } }); });
 afterAll(async () => { await browser?.close(); });
 const settings: Settings = {
-  id: 1, propertyName: "Hotel", capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
+  id: 1, propertyName: "Hotel", capacity: 20, timezone: "America/New_York",
   hourlyRateCents: 300, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
   hourlyMaxHours: 4, overnightDurations: [1, 2, 3], reminderMinutes: 30,
   notifyExpiring: true, notifyExpired: true,
@@ -39,13 +39,16 @@ it("saves every field in the grouped settings form through its single save", asy
   expect(await page.getByLabel("Pay within (minutes)").count()).toBe(0);
   expect(await page.getByLabel("Directions to the lot").count()).toBe(0);
   expect(await page.getByLabel("Front desk email for guest replies").count()).toBe(0);
+  expect(await page.getByLabel("Overnight checkout time").count()).toBe(0);
   await page.getByLabel("Hourly rate (USD)").fill("9.00");
   const entries = await save.evaluate(button => Array.from(new FormData((button as HTMLButtonElement).form!).entries()));
   const data = new FormData();
   for (const [key, value] of entries) data.append(key, String(value));
+  expect(data.has("checkoutTime")).toBe(false);
+  data.set("checkoutTime", "12:00");
   expect(await saveSettings(data)).toEqual({ ok: true });
   expect(update).toHaveBeenLastCalledWith({
-    capacity: 20, timezone: "America/New_York", checkoutTime: "11:00",
+    capacity: 20, timezone: "America/New_York",
     hourlyRateCents: 900, nightlyRateCents: 2000, hourlyEnabled: true, overnightEnabled: true,
     hourlyMaxHours: 4, overnightDurations: [1, 2, 3], reminderMinutes: 30,
     notifyExpiring: true, notifyExpired: true,

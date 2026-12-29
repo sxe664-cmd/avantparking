@@ -15,7 +15,6 @@ export interface Settings {
   overnightEnabled: boolean;
   hourlyMaxHours: number;
   overnightDurations: number[];
-  checkoutTime: string;
   timezone: string;
   reminderMinutes: number;
   notifyExpiring: boolean;

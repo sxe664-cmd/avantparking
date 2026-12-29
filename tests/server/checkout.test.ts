@@ -548,7 +548,7 @@ describe("synthetic checkout against embedded Postgres", () => {
     const before = await getPermitByToken(token);
     const settings = await getSettings();
     expect(await updateSettings({ ...settings, hourlyRateCents: 475, overnightEnabled: false, overnightDurations: [] }, "synthetic"))
-      .toMatchObject({ hourlyRateCents: 475, checkoutTime: "11:00", overnightDurations: [] });
+      .toMatchObject({ hourlyRateCents: 475, overnightEnabled: false, overnightDurations: [], timezone: settings.timezone });
     const result = await startExtension(token, 75, "hourly");
     const extension = [...sessions.values()].find((item) => item.url === result.url)!;
     expect(extension.form.get("wallet_options[link][display]")).toBe("never");

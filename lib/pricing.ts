@@ -3,6 +3,7 @@ import type { ParkingMode, Quote, Settings } from "./types";
 
 export const HOURLY_MIN_MINUTES = 60;
 export const HOURLY_STEP_MINUTES = 15;
+export const OVERNIGHT_CHECKOUT_TIME = "11:00";
 
 export function quote(
   settings: Settings,
@@ -31,7 +32,7 @@ export function quote(
     const day = new Date(`${localDate}T00:00:00.000Z`);
     day.setUTCDate(day.getUTCDate() + quantity - (localHour < 6 ? 1 : 0));
     for (;;) {
-      endsAt = fromZonedTime(`${day.toISOString().slice(0, 10)}T${settings.checkoutTime}`, settings.timezone);
+      endsAt = fromZonedTime(`${day.toISOString().slice(0, 10)}T${OVERNIGHT_CHECKOUT_TIME}`, settings.timezone);
       if (endsAt.getTime() - startsAt.getTime() >= 3_600_000 || !Number.isFinite(endsAt.getTime())) break;
       day.setUTCDate(day.getUTCDate() + 1);
     }

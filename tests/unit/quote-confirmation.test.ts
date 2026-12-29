@@ -10,7 +10,7 @@ describe("checkout quote confirmation", () => {
     expect(needsQuoteConfirmation("2027-03-14T15:00:00Z", "2027-03-14T15:02:01Z")).toBe(true);
   });
   it("requires confirmation when an overnight quote crosses 6 a.m.", () => {
-    const settings = { overnightEnabled: true, overnightDurations: [1], nightlyRateCents: 2500, timezone: "America/New_York", checkoutTime: "11:00" } as Settings;
+    const settings = { overnightEnabled: true, overnightDurations: [1], nightlyRateCents: 2500, timezone: "America/New_York" } as Settings;
     const shown = quote(settings, "overnight", 1, "2027-03-14T09:59:00Z");
     const current = quote(settings, "overnight", 1, "2027-03-14T10:00:00Z");
     expect(needsQuoteConfirmation(shown.endsAt, current.endsAt)).toBe(true);
