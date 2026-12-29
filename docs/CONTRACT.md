@@ -19,14 +19,14 @@
     (in hours) times 60, in 15-minute increments. `endsAt = start + quantity minutes`
     (DST safe). `unitRateCents` is the hourly rate and `amountCents = Math.round(unitRateCents * quantity / 60)`.
   - overnight: quantity = nights. Let d = local date of `start` in property timezone; if local
-    time is before 06:00, d = d - 1. `endsAt = (d + quantity days) at checkout_time` local.
+    time is before 06:00, d = d - 1. `endsAt = (d + quantity days) at 11:00` in the property's
+    timezone. The fixed checkout time is defined in `lib/pricing.ts`.
     While the elapsed coverage is less than 60 minutes, advance `endsAt` by one local calendar
     day at the same checkout time. The billed quantity stays the same.
     The amount is `quantity * unitRateCents`; the quantity must be in `overnightDurations`.
   - Disabled modes are rejected.
 - `hourlyMaxHours` is one whole-number maximum from 1 to 24 hours. Staff quick picks are 1, 2, 4 and 8 hours within that maximum, plus the maximum itself. The minimum card charge
   for the 60-minute hourly stay is $0.50, regardless of the configured quick picks.
-- `checkout_time` must be 06:00..23:59.
 - Extension: `quote` with `start` = current `endsAt` of the permit and **current** rates.
   The original purchase keeps the rate it was bought at (stored on its order).
 
@@ -52,8 +52,8 @@
   `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
 - `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_max_hours integer, overnight_durations int[],
-  checkout_time time, timezone text, reminder_minutes int, notify_expiring bool,
-  notify_expired bool. New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, checkout at 11:00, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
+  timezone text, reminder_minutes int, notify_expiring bool, notify_expired bool.
+  New properties begin without settings. A member creates settings under the property scope, with capacity and rates from their form, timezone from the property, and defaults for durations, reminders at 30 minutes and notification toggles. Concurrent setup submissions cannot overwrite an existing row.
 - `mail_account` is a legacy table. Migrations preserve existing rows and credentials. Migration 0041 drops the retired directions and reply-address settings. Email delivery uses the shared environment account.
 - `signup_policy`: one row with boolean primary key `id=true` and nullable `email_domain`. NULL allows any email domain. Supabase Auth reads it through `hook_staff_signup(event jsonb)`, a STABLE function that returns a 403 refusal for email addresses outside the configured domain.
 - `staff` (user_id uuid pk, email, name nullable for legacy members, property_id). A confirmed, signed-in user with an allowed email can join one property. The user_id primary key prevents a second membership. The row survives Auth user deletion to preserve history; `requireStaff` verifies the user with Supabase Auth.

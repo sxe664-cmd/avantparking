@@ -56,7 +56,7 @@ const now = "2026-12-05T18:00:00Z";
 const settings: Settings = {
   id: 1, propertyName: "Hotel", capacity: 20, hourlyRateCents: 500, nightlyRateCents: 2000,
   hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 1, overnightDurations: [1],
-  checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 15,
+  timezone: "America/New_York", reminderMinutes: 15,
   notifyExpiring: false, notifyExpired: false,
 };
 const permit: PermitDetail = {

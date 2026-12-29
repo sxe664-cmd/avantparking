@@ -1,18 +1,22 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { startDatabase } from './harness';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { runMigration } from '../../scripts/setup-supabase';
 import { addProperty } from '../../scripts/add-property';
 
 let db: Awaited<ReturnType<typeof startDatabase>>;
+const signupMigration = '0022_staff_signup.sql';
 beforeAll(async () => {
-  db = await startDatabase('0022_staff_signup.sql');
+  db = await startDatabase(signupMigration);
   await db.ownerPool.query('CREATE ROLE supabase_auth_admin NOLOGIN');
   const client = await db.ownerPool.connect();
   try {
     await client.query('BEGIN');
-    await runMigration(client, await readFile('supabase/migrations/0022_staff_signup.sql', 'utf8'));
-    await runMigration(client, await readFile('supabase/migrations/0023_property_pages.sql', 'utf8'));
+    const directory = 'supabase/migrations';
+    const remaining = (await readdir(directory)).filter(file => file.endsWith('.sql') && file >= signupMigration).sort();
+    for (const file of remaining) {
+      await runMigration(client, await readFile(`${directory}/${file}`, 'utf8'));
+    }
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 });
@@ -68,9 +72,16 @@ test('scoped first-time settings use property timezone and defaults without over
       SELECT id,id,$1,300,2000,timezone FROM properties WHERE id=current_property_id() ON CONFLICT (property_id) DO NOTHING`;
     await client.query(initialize, [12]);
     await client.query(initialize, [99]);
-    expect((await client.query(`SELECT capacity,hourly_rate_cents,nightly_rate_cents,hourly_durations,overnight_durations,checkout_time,timezone,reminder_minutes FROM settings`)).rows)
-      .toEqual([{ capacity: 12, hourly_rate_cents: 300, nightly_rate_cents: 2000, hourly_durations: [1,2,4,8,12], overnight_durations: [1,2,3,4,5,7], checkout_time: '11:00:00', timezone: 'America/Denver', reminder_minutes: 30 }]);
+    expect((await client.query(`SELECT capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes FROM settings`)).rows)
+      .toEqual([{ capacity: 12, hourly_rate_cents: 300, nightly_rate_cents: 2000, hourly_max_hours: 12, overnight_durations: [1,2,3,4,5,7], timezone: 'America/Denver', reminder_minutes: 30 }]);
   } finally { await client.query('ROLLBACK'); client.release(); }
+});
+
+test('the migrated settings table has no checkout time column', async () => {
+  const { rows } = await db.ownerPool.query(`SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'settings'`);
+  expect(rows).toContainEqual({ column_name: 'timezone' });
+  expect(rows).not.toContainEqual({ column_name: 'checkout_time' });
 });
 
 

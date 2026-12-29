@@ -137,9 +137,6 @@ export function SettingsForm({
               </select>
               {fieldError("timezone")}
             </div>
-            {textField("checkoutTime", "Overnight checkout time", {
-              type: "time", defaultValue: settings.checkoutTime.slice(0, 5), min: "06:00", max: "23:59",
-            })}
           </div>
         </section>
 

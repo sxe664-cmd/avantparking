@@ -27,7 +27,6 @@ export function parseSettingsForm(form: FormData) {
   const input = {
     capacity: wholeNumber(read("capacity")),
     timezone: read("timezone"),
-    checkoutTime: read("checkoutTime"),
     hourlyRateCents: dollarCents(read("hourlyRateCents")),
     nightlyRateCents: dollarCents(read("nightlyRateCents")),
     hourlyEnabled: read("hourlyEnabled") === "on",

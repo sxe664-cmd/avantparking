@@ -22,7 +22,7 @@ import type { GuestPermit, Settings } from "../../lib/types";
 const settings: Settings = {
   id: 1, propertyName: "Avant", capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 1, overnightDurations: [1],
-  checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
+  timezone: "America/New_York", reminderMinutes: 30,
   notifyExpiring: true, notifyExpired: true,
 };
 
