@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import Stripe from "stripe";
 import { quote } from "../../lib/pricing";
 import type { Settings } from "../../lib/types";
 import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
+const disabledModeThrow = `lib/pricing.ts:${readFileSync("lib/pricing.ts", "utf8").split("\n").findIndex(line => line.includes('"This parking mode is disabled"')) + 1}`;
 const injected = vi.hoisted(() => ({ fail: false, outage: false, slow: false, live: false, accountFailure: false }));
 vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
   if (injected.slow) await new Promise(resolve => setTimeout(resolve, 1500));
@@ -192,7 +194,7 @@ test("Slack reports the source of a real pricing error and shares its console re
   await flushIncidents();
   const record = JSON.parse(String(log.mock.calls[0][0]));
   expect(record.ref).toMatch(/^[a-f0-9]{8}$/);
-  expect(slack.messages[0].text.split("\n")).toContain(`*Where:* lib/pricing.ts:14 \u00b7 *Ref:* ${record.ref}`);
+  expect(slack.messages[0].text.split("\n")).toContain(`*Where:* ${disabledModeThrow} \u00b7 *Ref:* ${record.ref}`);
 });
 
 test("a failed guest outcome query still posts with a fixed message", async () => {

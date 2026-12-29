@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -7,13 +7,14 @@ import { sourceLocation } from "@/lib/server/source-location";
 import type { Settings } from "@/lib/types";
 
 const root = process.cwd();
+const disabledModeThrow = `lib/pricing.ts:${readFileSync("lib/pricing.ts", "utf8").split("\n").findIndex(line => line.includes('"This parking mode is disabled"')) + 1}`;
 const withStack = (stack: string, message = "x") => Object.assign(new Error(message), { stack });
 afterEach(() => vi.restoreAllMocks());
 
 test("a real error thrown in our code names its file and line", () => {
   let error: unknown;
   try { quote({ hourlyEnabled: false } as Settings, "hourly", 60, new Date()); } catch (caught) { error = caught; }
-  expect(sourceLocation(error)).toBe("lib/pricing.ts:14");
+  expect(sourceLocation(error)).toBe(disabledModeThrow);
 });
 
 test("frames in node_modules and the test file are skipped for the first frame in our code", () => {
