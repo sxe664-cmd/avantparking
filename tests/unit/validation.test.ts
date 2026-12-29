@@ -11,7 +11,7 @@ const registration = { plate: " ab-123 ", make: "Toyota", email: "guest@example.
 const settings = {
   capacity: 20, hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 2, overnightDurations: [1, 2],
-  checkoutTime: "11:00", timezone: "America/New_York", reminderMinutes: 30,
+  timezone: "America/New_York", reminderMinutes: 30,
   notifyExpiring: true, notifyExpired: true,
 };
 
@@ -150,11 +150,8 @@ describe("settings validation", () => {
     expect(settingsSchema.safeParse(settings).success).toBe(true);
     expect(settingsSchema.safeParse({ ...settings, timezone: "UTC" }).success).toBe(true);
   });
-  it.each(["06:00", "23:59", "06:00:00"])("accepts checkout %s", (checkoutTime) => {
-    expect(settingsSchema.safeParse({ ...settings, checkoutTime }).success).toBe(true);
-  });
-  it.each(["05:59", "24:00", "23:60", "6:00", "06:00:01"])("rejects checkout %s", (checkoutTime) => {
-    expect(settingsSchema.safeParse({ ...settings, checkoutTime }).success).toBe(false);
+  it.each(["12:00", "24:00"])("strips an obsolete checkout time of %s", (checkoutTime) => {
+    expect(settingsSchema.parse({ ...settings, checkoutTime })).toEqual(settingsSchema.parse(settings));
   });
   it.each([
     { timezone: "Not/A_Zone" }, { hourlyEnabled: false, overnightEnabled: false },

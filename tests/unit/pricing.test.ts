@@ -8,7 +8,7 @@ export const settings: Settings = {
   hourlyRateCents: 375, nightlyRateCents: 2500,
   hourlyEnabled: true, overnightEnabled: true,
   hourlyMaxHours: 3, overnightDurations: [1, 2, 3],
-  checkoutTime: "11:00", timezone: "America/New_York",
+  timezone: "America/New_York",
   reminderMinutes: 30, notifyExpiring: true, notifyExpired: true,
 };
 
@@ -38,12 +38,12 @@ describe("quote", () => {
   });
 
   it.each([
-    ["2027-03-13T10:00:59Z", "2027-03-13T11:00:00.000Z"],
-    ["2027-03-13T10:01:00Z", "2027-03-14T10:00:00.000Z"],
-    ["2027-03-13T10:59:00Z", "2027-03-14T10:00:00.000Z"],
-    ["2027-03-14T08:59:00Z", "2027-03-14T10:00:00.000Z"],
-  ])("guarantees at least 60 elapsed minutes with 06:00 checkout for %s", (start, endsAt) => {
-    expect(quote({ ...settings, checkoutTime: "06:00" }, "overnight", 1, start))
+    ["2027-03-13T10:00:59Z", "2027-03-13T16:00:00.000Z"],
+    ["2027-03-13T10:01:00Z", "2027-03-13T16:00:00.000Z"],
+    ["2027-03-13T10:59:00Z", "2027-03-13T16:00:00.000Z"],
+    ["2027-03-14T08:59:00Z", "2027-03-14T15:00:00.000Z"],
+  ])("ends a pre-06:00 stay at 11:00 local on the same day for %s at the one-night rate", (start, endsAt) => {
+    expect(quote(settings, "overnight", 1, start))
       .toMatchObject({ endsAt, unitRateCents: 2500, amountCents: 2500 });
   });
 
@@ -52,9 +52,9 @@ describe("quote", () => {
       .toBe("2027-03-14T15:00:00.000Z");
   });
 
-  it("accepts database time values with seconds", () => {
-    expect(quote({ ...settings, checkoutTime: "11:00:00" }, "overnight", 1, "2027-03-14T09:00:00Z").endsAt)
-      .toBe("2027-03-14T15:00:00.000Z");
+  it("uses 11:00 in a property timezone with a fractional UTC offset", () => {
+    expect(quote({ ...settings, timezone: "Asia/Kolkata" }, "overnight", 1, "2027-03-14T09:00:00Z").endsAt)
+      .toBe("2027-03-15T05:30:00.000Z");
   });
 
   it.each(["hourly", "overnight"] as const)("rejects disabled %s", (mode) => {

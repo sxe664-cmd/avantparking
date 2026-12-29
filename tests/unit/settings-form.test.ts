@@ -7,7 +7,6 @@ function parseSettings(overrides: Record<string, string> = {}) {
     propertyName: "Avant",
     capacity: "20",
     timezone: "America/New_York",
-    checkoutTime: "11:00",
     hourlyRateCents: "4.00",
     nightlyRateCents: "25.00",
     hourlyEnabled: "on",
@@ -49,4 +48,10 @@ it("ignores removed settings fields", () => {
     expect(result.data).not.toHaveProperty("lotDirections");
     expect(result.data).not.toHaveProperty("replyTo");
   }
+});
+
+it("ignores a submitted overnight checkout time", () => {
+  const expected = parseSettings();
+  expect(expected.success).toBe(true);
+  expect(parseSettings({ checkoutTime: "12:00" })).toEqual(expected);
 });

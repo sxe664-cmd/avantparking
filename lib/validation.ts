@@ -107,9 +107,6 @@ export const settingsSchema = z.object({
   overnightEnabled: z.boolean({ error: "Choose whether overnight parking is enabled" }),
   hourlyMaxHours: wholeNumber("the longest stay in hours", 1).max(24, "The longest hourly stay must be 24 hours or less"),
   overnightDurations: durations("overnight"),
-  checkoutTime: z.string({ error: "Enter a checkout time" }).pipe(z.string()
-    .min(1, { error: "Enter a checkout time", abort: true })
-    .regex(/^(?:0[6-9]|1\d|2[0-3]):[0-5]\d(?::00)?$/, "Use a checkout time between 06:00 and 23:59")),
   timezone: z.string({ error: "Choose a time zone" }).pipe(z.string()
     .min(1, { error: "Choose a time zone", abort: true }).refine((value) => {
     try { new Intl.DateTimeFormat("en-US", { timeZone: value }); return true; }

@@ -74,7 +74,7 @@ export function LotForm({ draftKey = "lot", draft = {} }: { draftKey?: string; d
           <Input id="nightly-rate" name="nightlyRateCents" inputMode="decimal" placeholder="20.00" required value={nightly} onChange={event => setNightly(event.target.value)} />
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">You can adjust parking durations, checkout time and email reminders in Settings.</p>
+      <p className="text-sm text-muted-foreground">You can adjust parking durations and email reminders in Settings.</p>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <SetupActions back={<Button type="submit" variant="ghost" className="sm:-ml-3" formAction={saveLotDraft} formNoValidate disabled={pending}><ArrowLeft aria-hidden="true" />Back</Button>}>
         <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Continue"}</Button>

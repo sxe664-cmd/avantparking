@@ -708,8 +708,8 @@ test('staff signup confirms a work email, sets up the second property, and skips
 
 test('a second property address shows its own brand and rates and books its own lot', async ({ page }) => {
   await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(2,'signup-property','Signup Property','America/New_York') ON CONFLICT(id) DO NOTHING");
-  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,checkout_time,timezone,reminder_minutes)
-    VALUES(2,2,12,1234,1950,4,ARRAY[1,2,3],'11:00','America/New_York',30)
+  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
+    VALUES(2,2,12,1234,1950,4,ARRAY[1,2,3],'America/New_York',30)
     ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
   await login(page, 'signup-second@avantstay.com', signupPassword);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
@@ -764,8 +764,8 @@ test('a property that took payments keeps its Stripe account, and a restricted l
   await expect(appAlert(page)).toContainText('This property already takes payments through another Stripe account. Contact support to switch.');
   // A lot whose Stripe account cannot charge shows the refusal before the guest types anything.
   await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(3,'restricted-lot','Restricted Lot','America/New_York') ON CONFLICT(id) DO NOTHING");
-  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,checkout_time,timezone,reminder_minutes)
-    VALUES(3,3,5,500,1500,2,ARRAY[1],'11:00','America/New_York',30) ON CONFLICT(id) DO NOTHING`);
+  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
+    VALUES(3,3,5,500,1500,2,ARRAY[1],'America/New_York',30) ON CONFLICT(id) DO NOTHING`);
   await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,charges_enabled,details_reason) VALUES(3,$1,false,false,'requirements.past_due')
     ON CONFLICT(property_id) DO NOTHING`, [encryptAccountSecret(fakeStripe.restrictedKey, 'stripe:3:secret-key', accountEncryptionKey(fakeStripe.accountSecret))]);
   await page.goto('/restricted-lot');
