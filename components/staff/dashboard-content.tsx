@@ -21,7 +21,7 @@ export interface DashboardProps {
 }
 
 export function StaffDashboardContent({ initial, settings, view, paymentsReady = true, initialHasPermits }: DashboardProps & { initialHasPermits: boolean }) {
-  const { q, status, explicitStatus, paymentsTab } = view;
+  const { paymentsTab } = view;
   const href = (tab = paymentsTab, permitId?: string) => dashboardHref(view, tab, permitId);
   const url = href().replace(/^\/staff/, "/staff/dashboard-data");
   const { data, stale, redirect, status: responseStatus } = useJsonPolling(url, 30_000, parseDashboardData);
@@ -130,7 +130,7 @@ export function StaffDashboardContent({ initial, settings, view, paymentsReady =
           </Table>
         ) : (
           <>
-            <DashboardFilters key={`${q}:${status}:${Boolean(explicitStatus)}`} q={q} status={status} explicit={Boolean(explicitStatus)} />
+            <DashboardFilters view={view} />
             <PermitsTable hasPermits={hasPermits} permits={permits} serverNow={now} reminderMinutes={settings.reminderMinutes} timezone={settings.timezone} baseHref={href(false)} />
           </>
         )}
