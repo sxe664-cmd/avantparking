@@ -46,6 +46,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run local-stack -- --build-image
+      - run: docker run --rm --entrypoint node -v "$PWD/scripts:/check:ro" "$APP_IMAGE" /check/check-image-source-maps.mjs
       - run: npm run e2e
       - if: failure()
         uses: actions/upload-artifact@v4
