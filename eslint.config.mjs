@@ -121,7 +121,7 @@ export default defineConfig([
   {
     // Same rule as above plus the property scope: this later block replaces it for these files.
     files: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}", "proxy.ts"],
-    ignores: ["lib/supabase/client.ts", "lib/db.ts", "lib/server/property-scope.ts", "lib/server/auth.ts", "lib/server/incidents.ts", "**/*.test.*"],
+    ignores: ["lib/supabase/client.ts", "lib/db.ts", "lib/server/property-scope.ts", "lib/server/auth.ts", "lib/server/incidents.ts", "lib/sqlite.ts", "**/*.test.*"],
     rules: { "no-restricted-imports": ["error", { paths: [oneRunner], patterns: [{
       group: ["@supabase/*"],
       message: "Use createSupabaseServerClient from lib/supabase/client.ts. A second client signs staff out when sign-in has a bad moment.",
@@ -129,6 +129,13 @@ export default defineConfig([
       group: ["@/lib/db", "**/db"],
       importNames: ["unscopedQuery", "useTestProperty"],
       message: "Queries run under the request's property. Find a property with lib/server/property-scope.ts and use query() inside withProperty.",
+    }, {
+      group: ["@/lib/sqlite", "**/sqlite"],
+      importNames: ["transactionAcrossProperties", "openDatabase"],
+      message: "Use transaction() inside withProperty; initialize the database only in the server startup path.",
+    }, {
+      group: ["better-sqlite3", "drizzle-orm", "drizzle-orm/*"],
+      message: "Use transaction() from lib/sqlite.ts. Another connection would skip the property guards and the write lock.",
     }] }] },
   },
   { files: ["tests/**/*.{ts,tsx}", "scripts/**/*.ts"], rules: { "no-restricted-imports": ["error", { paths: [oneRunner] }] } },
