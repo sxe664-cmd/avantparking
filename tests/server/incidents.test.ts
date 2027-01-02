@@ -6,21 +6,13 @@ import { flushIncidents, resetIncidentLimits } from "../../lib/server/incidents"
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { startFakeSlack } from "../e2e/local-stack";
 const disabledModeThrow = `lib/pricing.ts:${readFileSync("lib/pricing.ts", "utf8").split("\n").findIndex(line => line.includes('"This parking mode is disabled"')) + 1}`;
-const injected = vi.hoisted(() => ({ fail: false, outage: false, slow: false, live: false, accountFailure: false }));
-vi.mock("../../lib/db", () => { const query = vi.fn(async (sql: string) => {
-  if (injected.slow) await new Promise(resolve => setTimeout(resolve, 1500));
-  if (sql.includes("FROM stripe_accounts")) { if (injected.accountFailure) throw new Error("lookup failed"); return [{stripeAccountId:"acct_Synthetic123",livemode:injected.live}]; }
-  if (injected.outage) throw new Error("database unavailable");
-  if (sql.includes("SELECT id FROM properties")) return [{id:1}];
-  if (sql.includes("SELECT name FROM properties")) return [{name:"Fault Hotel"}];
-  if (sql.includes("FROM refunds r")) return [];
-  if (sql.includes("incident_alert_limits")) return [{kind:"claimed"}];
-  if (injected.fail) throw new Error("unique-guest@example.test SECRETPLATE");
-  return [];
-});
-return { DB_QUERY_BUDGET_MS: 6000, query, unscopedQuery: query, currentPropertyId: () => 1,
-  withProperty: (_id: number, fn: () => Promise<unknown>) => fn() };
-});
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
+import { useTestProperty } from "../../lib/db";
+import * as sqlite from "../../lib/sqlite";
+import * as alerts from "../../lib/server/alert-records";
+let database: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 vi.mock("next/server", () => ({ after: () => { throw new Error("No request context"); } }));
 vi.mock("../../lib/server/stripe", () => ({ STRIPE_REQUEST_TIMEOUT_MS: 1000, getStripe: () => { throw new Error("unique-guest@example.test SECRETPLATE"); } }));
 import { definitions, reportIncident } from "../../lib/server/incidents";
@@ -39,13 +31,15 @@ beforeEach(async () => {
   resetIncidentLimits();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(testTime += 120_000);
-  injected.fail = true;
-  injected.live = false;
-  injected.accountFailure = false;
+  database = startDatabase(); sql = openSql(database.file); useTestProperty(1);
+  sql.query("UPDATE main.properties SET name='Fault Hotel' WHERE id=1");
+  sql.query("INSERT INTO main.stripe_accounts(property_id,stripe_account_id,secret_key_ciphertext,livemode,updated_at) VALUES (1,'acct_Synthetic123','synthetic-ciphertext',0,at(0))");
+  vi.spyOn(sqlite, "transaction").mockImplementation(() => { throw new Error("unique-guest@example.test SECRETPLATE"); });
+  vi.spyOn(alerts, "permitOrderAlertStatus").mockImplementation(() => { throw new Error("unique-guest@example.test SECRETPLATE"); });
   slack.messages.length = 0;
   log.mockClear();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(async () => { await flushIncidents(); vi.mocked(sqlite.transaction).mockRestore?.(); vi.mocked(sqlite.transactionAcrossProperties).mockRestore?.(); vi.mocked(alerts.permitOrderAlertStatus).mockRestore?.(); vi.mocked(alerts.stripeAlertAccount).mockRestore?.(); vi.mocked(alerts.claimAlertSlot).mockRestore?.(); sql.close(); database.stop(); vi.useRealTimers(); });
 afterAll(async () => { await slack.stop(); vi.unstubAllEnvs(); log.mockRestore(); });
 function received(kind: string) {
   expect(slack.messages.length).toBeGreaterThanOrEqual(1);
@@ -73,16 +67,18 @@ test("Next request hook reports unexpected_request_error without URL or headers"
 });
 
 test("database outage still posts once for two identical incidents", async () => {
-  injected.outage = true;
+  reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
+  slack.messages.length = 0; log.mockClear();
+  vi.spyOn(sqlite, "transactionAcrossProperties").mockImplementation(() => { throw new Error("database unavailable"); });
   try {
     const error = Object.assign(new Error("unique-guest@example.test SECRETPLATE"), { code: "ECONNREFUSED" });
-    const incident = { kind: "database_connection_failed", error } as const;
+    const incident = { kind: "unexpected_request_error", error } as const;
     reportIncident(incident); reportIncident(incident);
     await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-    expect(slack.messages[0].text.split("\n")[0]).toBe("Fault Hotel \u00b7 Idle database connection failed (error)");
+    expect(slack.messages[0].text.split("\n")[0]).toBe("Fault Hotel \u00b7 Unexpected server request error (error)");
     expect(JSON.stringify([slack.messages, log.mock.calls])).not.toContain("SECRETPLATE");
-  } finally { injected.outage = false; }
+  } finally { vi.mocked(sqlite.transactionAcrossProperties).mockRestore(); }
 });
 
 test("missing webhook configuration is reported without changing 500 wording", async () => {
@@ -102,7 +98,11 @@ test("every failed cron job is logged individually", async () => {
 });
 
 test("webhook 500 returns before slow DB claims and hanging Slack", async () => {
-  injected.slow = true; slack.state.hang = true;
+  vi.spyOn(alerts, "claimAlertSlot").mockImplementation(() => {
+    const end = performance.now() + 1500;
+    while (performance.now() < end) { /* Synchronous SQLite wait. */ }
+    throw new Error("slow database");
+  }); slack.state.hang = true;
   const start = performance.now();
   try {
     const request = failedWebhookRequest();
@@ -111,7 +111,7 @@ test("webhook 500 returns before slow DB claims and hanging Slack", async () => 
     expect(response.status).toBe(500);
     expect(await response.text()).toBe("Stripe webhook processing failed");
     expect(performance.now()-start).toBeLessThan(800);
-  } finally { injected.slow = false; slack.state.hang = false; }
+  } finally { slack.state.hang = false; }
 }, 15000);
 
 function failedWebhookRequest() {
@@ -142,13 +142,13 @@ test.each([
   { live: true, path: "search", ids: { paymentIntentId: "pi_12345678901234567890" }, id: "pi_12345678901234567890" },
   { live: true, path: "search", ids: { stripeRefundId: "re_12345678901234567890" }, id: "re_12345678901234567890" },
 ])("Stripe link uses the property account and $path for $id", async ({ live, path, ids, id }) => {
-  injected.live = live;
+  sql.query("UPDATE main.stripe_accounts SET livemode=$1 WHERE property_id=1", [live]);
   reportIncident({ kind: "checkout_missing", ...ids });
   await flushIncidents();
   expect(slack.messages[0].text).toContain(`<https://dashboard.stripe.com/acct_Synthetic123/${path}?query=${id}|Stripe>`);
 });
 test("failed account lookup still posts without a Stripe link", async () => {
-  injected.accountFailure = true;
+  vi.spyOn(alerts, "stripeAlertAccount").mockImplementation(() => { throw new Error("lookup failed"); });
   reportIncident({ kind: "checkout_missing", stripeSessionId });
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);

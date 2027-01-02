@@ -15,3 +15,6 @@ test-results
 coverage
 *.log
 *.tsbuildinfo
+
+# Local SQLite database: guest data never goes into an image
+*.sqlite*

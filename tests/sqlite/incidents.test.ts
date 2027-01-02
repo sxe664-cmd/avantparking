@@ -7,40 +7,48 @@ vi.mock("../../lib/server/auth", async () => {
 });
 import { correctVehicle } from "../../app/staff/actions";
 import { saveSettings } from "../../app/staff/(app)/settings/actions";
-import { query, useTestProperty } from "../../lib/db";
-import { beforeAll, afterAll, beforeEach, expect, test, vi } from "vitest";
-import { startDatabase } from "./harness";
+import { useTestProperty } from "../../lib/db";
+import { beforeAll, afterAll, beforeEach, afterEach, expect, test, vi } from "vitest";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
+import Database from "better-sqlite3";
 import { startFakeSlack } from "../e2e/local-stack";
 import { definitions, reportIncident, type Kind } from "../../lib/server/incidents";
-let database: Awaited<ReturnType<typeof startDatabase>>;
+let database: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 let slack: Awaited<ReturnType<typeof startFakeSlack>>;
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
 const id = "00000000-0000-4000-8000-000000000001";
 beforeAll(async () => {
-  database = await startDatabase();
   slack = await startFakeSlack();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`); useTestProperty(1);
   vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
-  await database.pool.query("UPDATE properties SET name='Incident Test Hotel'");
 });
 beforeEach(async () => {
   await flushIncidents();
   resetIncidentLimits();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 31 * 60_000);
-  await database.pool.query("TRUNCATE incident_alert_limits");
+  database = startDatabase();
+  sql = openSql(database.file);
+  useTestProperty(1);
+  sql.query("UPDATE main.properties SET name='Incident Test Hotel' WHERE id=1");
   slack.messages.length = 0;
   slack.state.status = 200;
   slack.state.hang = false;
   log.mockClear();
 });
+afterEach(async () => {
+  await flushIncidents();
+  sql.close();
+  database.stop();
+});
 afterAll(async () => {
-  await slack?.stop(); await database?.stop();
+  await slack?.stop();
   log.mockRestore(); vi.unstubAllEnvs(); vi.useRealTimers();
 });
 const kinds: Kind[] = ["guest_checkout_failed", "payment_settlement_failed", "stripe_webhook_failed", "scheduled_job_failed", "staff_mutation_failed", "settings_save_failed",
   "checkout_expiry_failed", "checkout_missing", "mail_delivery_failed", "notification_job_failed",
-  "notification_gave_up", "unexpected_request_error", "database_connection_failed"];
+  "notification_gave_up", "unexpected_request_error", "unexpected_request_error"];
 test.each(kinds)("serializes only allowed context for %s", async kind => {
   reportIncident({kind, orderId: id, error: new Error("distinctive-guest@example.test PRIVATEPLATE card=4242424242424242")});
   await flushIncidents();
@@ -61,15 +69,14 @@ test.each(kinds)("serializes only allowed context for %s", async kind => {
   expect(all).not.toContain("4242424242424242");
 });
 async function addGuestOrder(orderStatus: string, permitStatus: string) {
-  const { rows: [order] } = await database.pool.query<{ id: string; permit_id: string }>(`
-    WITH permit AS (
-      INSERT INTO permits(plate,make,email,mode,status,source,starts_at,ends_at)
-      VALUES('PRIVATEPLATE','Private Make','guest@example.test','hourly',$1,'online',now(),now()+interval '1 hour')
-      RETURNING id,ends_at
-    )
-    INSERT INTO orders(permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,terms_version,terms_accepted_at)
-    SELECT id,'initial','stripe',60,'hourly',1200,1200,ends_at,$2,'test',now() FROM permit RETURNING id,permit_id
-  `, [permitStatus, orderStatus]);
+  const { rows: [permit] } = sql.query<{ id: string }>(`
+    INSERT INTO main.permits(id,code,plate,make,email,mode,status,source,starts_at,ends_at,created_at,property_id)
+    VALUES(uuid(),uuid(),'PRIVATEPLATE','Private Make','guest@example.test','hourly',$1,'online',at(0),at(3600),at(0),1)
+    RETURNING id`, [permitStatus]);
+  const { rows: [order] } = sql.query<{ id: string; permit_id: string }>(`
+    INSERT INTO main.orders(id,permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,terms_version,terms_accepted_at,created_at,property_id)
+    VALUES(uuid(),$1,'initial','stripe',60,'hourly',1200,1200,at(3600),$2,'test',at(0),at(0),1)
+    RETURNING id,permit_id`, [permit.id, orderStatus]);
   return order;
 }
 
@@ -91,8 +98,8 @@ test.each([
 
 test("guest outcome reports a failed refund", async () => {
   const order = await addGuestOrder("paid", "active");
-  const { rows: [{ id: refundId }] } = await database.pool.query(`
-    INSERT INTO refunds(order_id,amount_cents,status,reason) VALUES($1,1200,'failed','Private refund reason') RETURNING id
+  const { rows: [{ id: refundId }] } = await sql.query(`
+    INSERT INTO main.refunds(id,order_id,amount_cents,status,reason,created_at,property_id) VALUES(uuid(),$1,1200,'failed','Private refund reason',at(0),1) RETURNING id
   `, [order.id]);
   reportIncident({ kind: "refund_failed", refundId });
   await flushIncidents();
@@ -101,7 +108,10 @@ test("guest outcome reports a failed refund", async () => {
 });
 
 test("guest outcome cannot read a paid order from another property", async () => {
-  const { rows: [{ id: orderId }] } = await database.ownerPool.query("SELECT id FROM orders WHERE property_id=101 LIMIT 1");
+  const { rows: [{ id: orderId }] } = sql.query(`
+    INSERT INTO main.orders(id,permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,paid_at,created_at,property_id)
+    SELECT uuid(),permit_id,kind,method,quantity,mode,unit_rate_cents,amount_cents,new_ends_at,status,paid_at,created_at,property_id
+    FROM main.orders WHERE property_id=101 LIMIT 1 RETURNING id`);
   reportIncident({ kind: "payment_settlement_failed", orderId });
   await flushIncidents();
   expect(slack.messages[0].text.split("\n")[1]).toBe("*Guest:* could not be read");
@@ -115,18 +125,18 @@ test.each([false, true])("two concurrent skips are counted and the next alert re
   await Promise.all([reportIncident(incident), reportIncident(incident)]);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1);
-  expect((await database.ownerPool.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
+  expect((await sql.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
     .toEqual([{ suppressed_count: 2 }]);
 
   async function advanceWindow() {
-    await database.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+    await sql.query("UPDATE main.incident_alert_limits SET last_posted_at=at(-1860) WHERE property_id=1");
     vi.setSystemTime(Date.now() + 31 * 60_000);
   }
   await advanceWindow();
   reportIncident(incident);
   await flushIncidents();
   expect(slack.messages[1].text).toContain("*Seen:* 2 more times since the last alert");
-  expect((await database.ownerPool.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
+  expect((await sql.query("SELECT suppressed_count FROM incident_alert_limits")).rows)
     .toEqual([{ suppressed_count: 0 }]);
   await advanceWindow();
   reportIncident(incident);
@@ -138,7 +148,7 @@ test("shared database limit admits only one concurrent alert and opens after thi
   await Promise.all([reportIncident(incident), reportIncident(incident)]);
   await flushIncidents();
   expect(slack.messages).toHaveLength(1); expect(log).toHaveBeenCalledTimes(2);
-  await database.ownerPool.query("UPDATE incident_alert_limits SET last_posted_at=now()-interval '31 minutes'");
+  await sql.query("UPDATE main.incident_alert_limits SET last_posted_at=at(-1860) WHERE property_id=1");
   vi.setSystemTime(Date.now() + 31 * 60_000);
   reportIncident(incident); await flushIncidents(); expect(slack.messages).toHaveLength(2);
 });
@@ -161,18 +171,22 @@ test("systemic failure ignores order IDs but separates provider codes", async ()
   expect(slack.messages).toHaveLength(2);
 });
 test("real pg SQLSTATE class is safe structured context", async () => {
-  const error = await database.pool.query("select 'distinctive-guest@example.test PRIVATEPLATE'::integer").catch(error => error);
+  const error = new Database.SqliteError("distinctive-guest@example.test PRIVATEPLATE", "SQLITE_CONSTRAINT_TRIGGER");
   reportIncident({kind:"scheduled_job_failed",error});
   await flushIncidents();
-  expect(slack.messages[0].text).toContain("sqlstateClass=22");
+  expect(slack.messages[0].text).toContain("sqliteCode=SQLITE_CONSTRAINT_TRIGGER");
   expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
+  reportIncident({kind:"scheduled_job_failed",error: new Database.SqliteError("distinctive-guest@example.test PRIVATEPLATE", "SQLITE_PRIVATEPLATE")});
+  await flushIncidents();
+  const all = JSON.stringify([slack.messages,log.mock.calls]);
+  expect(all).not.toMatch(/distinctive-guest|PRIVATEPLATE|SQLITE_PRIVATEPLATE/);
+
 });
 
 test("staff_mutation_failed from a real database refusal", async () => {
-  await database.ownerPool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
-  await database.ownerPool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON permits FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
+  sql.query("CREATE TRIGGER main.incident_refuse BEFORE UPDATE ON permits BEGIN SELECT RAISE(ABORT, 'distinctive-guest@example.test PRIVATEPLATE'); END");
   try {
-    const {rows:[permit]} = await database.pool.query("INSERT INTO permits(make,plate,email,mode,status,source,starts_at,ends_at) VALUES('Toyota','PRIVATEPLATE','distinctive-guest@example.test','hourly','active','online',now(),now()+interval '1 hour') RETURNING id");
+    const {rows:[permit]} = sql.query("INSERT INTO main.permits(id,code,make,plate,email,mode,status,source,starts_at,ends_at,created_at,property_id) VALUES(uuid(),uuid(),'Toyota','PRIVATEPLATE','distinctive-guest@example.test','hourly','active','online',at(0),at(3600),at(0),1) RETURNING id");
     await correctVehicle(permit.id,{plate:"ABC123",make:"Toyota"});
     await flushIncidents();
   expect(slack.messages).toHaveLength(1);
@@ -181,12 +195,11 @@ test("staff_mutation_failed from a real database refusal", async () => {
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
   } finally {
-    await database.ownerPool.query("DROP TRIGGER incident_refuse ON permits; DROP FUNCTION incident_refuse()");
+    await sql.query("DROP TRIGGER main.incident_refuse");
   }
 });
 test("settings_save_failed from a real database refusal", async () => {
-  await database.ownerPool.query(`CREATE FUNCTION incident_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'distinctive-guest@example.test PRIVATEPLATE' USING ERRCODE='XX000'; END $$`);
-  await database.ownerPool.query("CREATE TRIGGER incident_refuse BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION incident_refuse()");
+  sql.query("CREATE TRIGGER main.incident_refuse BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'distinctive-guest@example.test PRIVATEPLATE'); END");
   try {
     const form = new FormData();
     for (const [key,value] of Object.entries({capacity:"20",timezone:"America/New_York",hourlyRateCents:"3",nightlyRateCents:"20",hourlyEnabled:"on",overnightEnabled:"on",hourlyMaxHours:"2",overnightDurations:"1,2",reminderMinutes:"15"})) form.set(key,value);
@@ -196,14 +209,5 @@ test("settings_save_failed from a real database refusal", async () => {
     expect(slack.messages[0].text).toContain(definitions.settings_save_failed.title);
     expect(slack.messages[0].text).toContain("Incident Test Hotel");
     expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
-  } finally { await database.ownerPool.query("DROP TRIGGER incident_refuse ON settings; DROP FUNCTION incident_refuse()"); }
-});
-test("database_connection_failed from a terminated real idle pool client", async () => {
-  const [client] = await query<{pid:number}>("SELECT pg_backend_pid() AS pid");
-  await database.ownerPool.query("SELECT pg_terminate_backend($1)",[client.pid]);
-  await vi.waitFor(() => expect(slack.messages).toHaveLength(1));
-  await flushIncidents();
-  expect(slack.messages[0].text).toContain(definitions.database_connection_failed.title);
-  expect(slack.messages[0].text).toContain("Incident Test Hotel");
-  expect(JSON.stringify([slack.messages,log.mock.calls])).not.toMatch(/distinctive-guest|PRIVATEPLATE/);
+  } finally { await sql.query("DROP TRIGGER main.incident_refuse"); }
 });

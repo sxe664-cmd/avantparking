@@ -2,17 +2,16 @@ import "server-only";
 import { setupDestination } from "@/app/staff/setup/state";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { query, unscopedQuery, withProperty } from "@/lib/db";
+import { withProperty } from "@/lib/db";
+import { transaction, transactionAcrossProperties } from "@/lib/sqlite";
 import { createAuthClient } from "@/lib/supabase/server";
 import type { Staff } from "../types";
 import { staffEmailAllow, staffEmailDomain } from "./staff-email-domain";
 
 // The staff row says which property a signed-in person works for; nothing from the browser does.
 export async function findStaff(userId: string): Promise<Staff | undefined> {
-  const [staff] = await unscopedQuery<Staff>(
-    'select user_id as "userId", email, property_id as "propertyId" from staff where user_id = $1',
-    [userId],
-  );
+  const [staff] = transactionAcrossProperties(tx => tx.query<Staff>(
+    "SELECT user_id, email, property_id FROM main.staff WHERE user_id=$1", [userId]));
   return staff;
 }
 
@@ -54,19 +53,22 @@ export interface SetupProperty {
   hasLogo: boolean;
 }
 
+function setupProperties(): SetupProperty[] {
+  return transactionAcrossProperties(tx => tx.query<Omit<SetupProperty, "hasLogo"> & { hasLogo: number }>(
+    "SELECT id, name, slug, timezone, logo IS NOT NULL AS has_logo FROM main.properties ORDER BY name COLLATE NOCASE, id",
+  )).map(property => ({ ...property, hasLogo: Boolean(property.hasLogo) }));
+}
+
 export async function listSetupProperties(): Promise<SetupProperty[]> {
-  return unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone, logo IS NOT NULL AS has_logo FROM properties ORDER BY name, id");
+  return setupProperties();
 }
 
 export async function setupProperty(id: number): Promise<SetupProperty | undefined> {
-  const [property] = await unscopedQuery<SetupProperty>("SELECT id, name, slug, timezone, logo IS NOT NULL AS has_logo FROM properties WHERE id=$1", [id]);
-  return property;
+  return setupProperties().find(property => property.id === id);
 }
 
 export async function hasParkingSettings(propertyId: number): Promise<boolean> {
-  return withProperty(propertyId, async () =>
-    (await query<{ id: number }>("SELECT id FROM settings WHERE property_id=current_property_id()")).length > 0,
-  );
+  return withProperty(propertyId, async () => transaction(tx => tx.query("SELECT id FROM settings")).length > 0);
 }
 
 export const requireStaff = cache(async (allowSetup = false): Promise<Staff> => {

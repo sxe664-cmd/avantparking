@@ -83,7 +83,7 @@ export function recordExternalRefund(tx: Tx, { paymentIntentId, stripeRefundId, 
 }
 
 export function findStripeRefund(tx: Tx, { stripeRefundId, localRefundId, amountCents, paymentIntentId }: {
-  stripeRefundId: string; localRefundId: string | null; amountCents: number; paymentIntentId?: string | null;
+  stripeRefundId: string; localRefundId: string | null; amountCents: number | null; paymentIntentId?: string | null;
 }): string | undefined {
   return tx.query<{ id: string }>(`SELECT r.id FROM refunds r JOIN orders o ON o.id=r.order_id
     WHERE r.stripe_refund_id=$1 OR (

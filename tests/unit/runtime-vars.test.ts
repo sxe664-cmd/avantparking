@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { overrides, runtimeVars } from '../../scripts/hosting';
 
-// Deploy sets these itself; the rest of what the app reads must be in runtimeVars or it never reaches the container.
-const setByDeploy = ['NODE_ENV', 'APP_RELEASE'];
+// Deploy or the Dockerfile sets these itself; the rest of what the app reads must be in runtimeVars or it never reaches the container.
+const setByDeploy = ['NODE_ENV', 'APP_RELEASE', 'DATABASE_FILE'];
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {

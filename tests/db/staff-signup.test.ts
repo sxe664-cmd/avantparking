@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 import { startDatabase } from './harness';
 import { readdir, readFile } from 'node:fs/promises';
 import { runMigration } from '../../scripts/setup-supabase';
-import { addProperty } from '../../scripts/add-property';
 
 let db: Awaited<ReturnType<typeof startDatabase>>;
 const signupMigration = '0022_staff_signup.sql';
@@ -51,32 +50,6 @@ test('the signup hook is read-only and the Auth hook role can read the policy bu
   }
 });
 
-test('adding a property leaves its settings uninitialized and rerunning preserves it', async () => {
-  const input = { slug: 'new-hotel', name: 'New Hotel', timezone: 'America/Chicago' };
-  expect(await addProperty(db.ownerPool, input)).toBe('created');
-  expect(await addProperty(db.ownerPool, input)).toBe('unchanged');
-  await expect(addProperty(db.ownerPool, { ...input, name: 'Different Hotel' })).rejects.toThrow('already exists');
-  expect((await db.ownerPool.query(`SELECT p.slug,p.name,p.timezone,s.id AS settings_id FROM properties p LEFT JOIN settings s ON s.property_id=p.id WHERE p.slug=$1`, [input.slug])).rows)
-    .toEqual([{ ...input, settings_id: null }]);
-});
-
-test('scoped first-time settings use property timezone and defaults without overwriting a saved lot', async () => {
-  const property = { slug: 'first-lot', name: 'First Lot', timezone: 'America/Denver' };
-  await addProperty(db.ownerPool, property);
-  const { rows: [{ id }] } = await db.ownerPool.query('SELECT id FROM properties WHERE slug=$1', [property.slug]);
-  const client = await db.ownerPool.connect();
-  try {
-    await client.query('BEGIN; SET LOCAL ROLE parking_app');
-    await client.query("SELECT set_config('app.property_id',$1,true)", [String(id)]);
-    const initialize = `INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,timezone)
-      SELECT id,id,$1,300,2000,timezone FROM properties WHERE id=current_property_id() ON CONFLICT (property_id) DO NOTHING`;
-    await client.query(initialize, [12]);
-    await client.query(initialize, [99]);
-    expect((await client.query(`SELECT capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes FROM settings`)).rows)
-      .toEqual([{ capacity: 12, hourly_rate_cents: 300, nightly_rate_cents: 2000, hourly_max_hours: 12, overnight_durations: [1,2,3,4,5,7], timezone: 'America/Denver', reminder_minutes: 30 }]);
-  } finally { await client.query('ROLLBACK'); client.release(); }
-});
-
 test('the migrated settings table has no checkout time column', async () => {
   const { rows } = await db.ownerPool.query(`SELECT column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'settings'`);
@@ -85,16 +58,3 @@ test('the migrated settings table has no checkout time column', async () => {
 });
 
 
-test('adding and replacing a logo is idempotent and preserves existing property details', async () => {
-  const logo = { bytes: Buffer.from([137,80,78,71,13,10,26,10]), type: 'image/png' };
-  const input = { slug: 'branded-hotel', name: 'Branded Hotel', timezone: 'UTC', logo };
-  expect(await addProperty(db.ownerPool, input)).toBe('created');
-  expect(await addProperty(db.ownerPool, input)).toBe('unchanged');
-  const replacement = { bytes: Buffer.from([255,216,255,224]), type: 'image/jpeg' };
-  expect(await addProperty(db.ownerPool, { ...input, name: 'Ignored', timezone: 'America/Chicago', logo: replacement })).toBe('unchanged');
-  expect(await addProperty(db.ownerPool, { ...input, logo: replacement })).toBe('unchanged');
-  expect((await db.ownerPool.query('SELECT name,timezone,logo,logo_type FROM properties WHERE slug=$1', [input.slug])).rows)
-    .toEqual([{ name: input.name, timezone: input.timezone, logo: replacement.bytes, logo_type: replacement.type }]);
-  expect(await addProperty(db.ownerPool, { slug: input.slug, name: input.name, timezone: input.timezone })).toBe('unchanged');
-  expect((await db.ownerPool.query('SELECT logo FROM properties WHERE slug=$1', [input.slug])).rows[0].logo).toEqual(replacement.bytes);
-});

@@ -1,13 +1,11 @@
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { startDatabase } from "./harness";
+import { openSql } from "./sql";
 import { withProperty } from "../../lib/db";
 import { getSettings, updateSettings } from "../../lib/server/settings";
-let database: Awaited<ReturnType<typeof startDatabase>>;
-beforeAll(async () => {
-  database = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
-});
-afterAll(async () => { await database?.stop(); vi.unstubAllEnvs(); });
+let database: ReturnType<typeof startDatabase>;
+beforeEach(() => { database = startDatabase(); });
+afterEach(() => database.stop());
 test("settings save ignores retired fields and records its audit event", async () => {
   await withProperty(1, async () => {
     const settings = await getSettings();
@@ -15,5 +13,8 @@ test("settings save ignores retired fields and records its audit event", async (
     await updateSettings(input, "staff-window");
     expect(await getSettings()).toEqual(settings);
   });
-  expect((await database.pool.query("SELECT * FROM audit_events WHERE actor='staff-window' AND action='settings_saved'")).rows).toHaveLength(1);
+  const sql = openSql(database.file);
+  const saved = sql.query("SELECT * FROM audit_events WHERE actor='staff-window' AND action='settings_saved'").rows;
+  sql.close();
+  expect(saved).toHaveLength(1);
 });

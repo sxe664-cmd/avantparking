@@ -2,7 +2,10 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { sourceLocation } from "./source-location";
 import { mailConfigured } from "./mail-account";
-import { currentPropertyId, unscopedQuery, withProperty } from "../db";
+import { currentPropertyId, withProperty } from "../db";
+import { transactionAcrossProperties } from "../sqlite";
+import { failedRefundAlerts, finishHeartbeat, heartbeatStale, refundAlertStatus, permitOrderAlertStatus,
+  claimAlertSlot, countSuppressedAlert, markAlertDelivered, releaseAlertSlot, propertyAlertName, stripeAlertAccount } from "./alert-records";
 import { formatMoney } from "../format";
 import { AppError } from "./errors";
 
@@ -34,9 +37,6 @@ export const definitions = {
   settings_save_failed: { severity: "error", title: "Settings could not be saved",
     meaning: "A property settings change or a follow up step for the Stripe connection failed.",
     action: "Check the saved values on the Settings screen before trying again.", money: false },
-  database_connection_failed: { severity: "error", title: "Idle database connection failed",
-    meaning: "An idle database connection failed and parking requests may be affected if the outage continues.",
-    action: "Check database availability and the server logs before retrying failed requests.", money: false },
   checkout_expiry_failed: { severity: "warning", title: "Stripe checkout could not be expired",
     meaning: "The app could not close a checkout so a guest may still be able to pay through an old page.",
     action: "Check the checkout status in the Stripe dashboard before asking the guest to pay again.", money: false },
@@ -66,12 +66,14 @@ export type Incident = { [K in Kind]: Context & { kind: K } }[Kind];
 // Alerts carry only values from these fixed lists or bounded numbers. A shape check is not enough:
 // any string that passes one can still hold a plate or an email.
 const ERROR_CLASSES = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "AbortError", "TimeoutError", "AppError",
-  "DatabaseError", "StripeError", "StripeCardError", "StripeInvalidRequestError", "StripeAPIError", "StripeAuthenticationError",
+  "SqliteError", "StripeError", "StripeCardError", "StripeInvalidRequestError", "StripeAPIError", "StripeAuthenticationError",
   "StripePermissionError", "StripeRateLimitError", "StripeConnectionError", "StripeIdempotencyError",
   "StripeSignatureVerificationError"]);
 const STRIPE_CODES = new Set(["resource_missing", "api_key_expired", "secret_key_required", "rate_limit",
   "idempotency_key_in_use", "charge_already_refunded", "parameter_invalid_empty", "parameter_missing", "url_invalid"]);
-const SQLSTATE_CLASSES = new Set(["08", "22", "23", "25", "28", "40", "42", "53", "54", "55", "57", "58", "P0", "XX"]);
+const SQLITE_CODES = new Set(["SQLITE_BUSY", "SQLITE_FULL", "SQLITE_READONLY", "SQLITE_CANTOPEN", "SQLITE_IOERR",
+  "SQLITE_CORRUPT", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY", "SQLITE_CONSTRAINT_CHECK",
+  "SQLITE_CONSTRAINT_FOREIGNKEY", "SQLITE_CONSTRAINT_TRIGGER", "SQLITE_CONSTRAINT_NOTNULL", "SQLITE_CONSTRAINT_DATATYPE"]);
 // Every literal AppError code in app/ and lib/; tests/server/incident-regressions.test.ts keeps this list complete.
 export const APP_ERROR_CODES = new Set(["checkout_pending", "checkout_replaced", "checkout_unavailable", "configuration_error",
   "conflict", "invalid_extension", "invalid_input", "invalid_quote", "invalid_registration", "invalid_settings",
@@ -96,7 +98,9 @@ function errorContext(error: unknown) {
   const errorClass = typeof name === "string" && ERROR_CLASSES.has(name) ? name : "Error";
   const code = read(error, "code");
   if (typeof code === "string" && STRIPE_CODES.has(code)) codes.code = code;
-  if (typeof code === "string" && name === "DatabaseError" && SQLSTATE_CLASSES.has(code.slice(0, 2))) codes.sqlstateClass = code.slice(0, 2);
+  // SQLite adds detail, as in SQLITE_IOERR_WRITE; the list holds the part before it.
+  const sqliteCode = typeof code === "string" && name === "SqliteError" && /^SQLITE_(CONSTRAINT_)?[A-Z]+/.exec(code)?.[0];
+  if (sqliteCode && SQLITE_CODES.has(sqliteCode)) codes.sqliteCode = sqliteCode;
   if (error instanceof AppError && typeof code === "string" && APP_ERROR_CODES.has(code)) codes.appCode = code;
   const statusCode = bounded(read(error, "statusCode"), 100, 599);
   if (statusCode) codes.statusCode = statusCode;
@@ -145,9 +149,11 @@ export function reportIncident(incident: Incident): void {
     const fingerprint = JSON.stringify(kind === "refund_failed" && ids.refundId
       ? [propertyId ?? null, kind, ids.refundId]
       : [propertyId ?? null, kind, job, detail.errorClass, detail.codes]);
-    trackDelivery(deliver(propertyId, fingerprint, kind, record, ids, detail, "slack"));
+    // Database calls block, so a delivery starts only once the request that failed has moved on.
+    const later = new Promise<void>(resolve => setImmediate(resolve));
+    trackDelivery(later.then(() => deliver(propertyId, fingerprint, kind, record, ids, detail, "slack")));
     if (propertyId !== undefined && definitions[kind].money && process.env.ALERT_EMAIL) {
-      trackDelivery(deliver(propertyId, fingerprint + ":email", kind, record, ids, detail, "email"));
+      trackDelivery(later.then(() => deliver(propertyId, fingerprint + ":email", kind, record, ids, detail, "email")));
     }
   } catch { /* Reporting never escapes into application control flow. */ }
 }
@@ -164,19 +170,7 @@ export async function retryRefundAlerts(): Promise<void> {
   const slack = Boolean(process.env.SLACK_ALERT_WEBHOOK_URL);
   const email = Boolean(process.env.ALERT_EMAIL) && mailConfigured();
   if (propertyId === undefined || (!slack && !email)) return;
-  const refunds = await unscopedQuery<{ id: string; orderId: string; stripeRefundId: string | null }>(`
-    SELECT r.id,r.order_id,r.stripe_refund_id FROM refunds r
-    JOIN LATERAL (
-      SELECT min(coalesce(l.last_posted_at,to_timestamp(0))) AS last_attempt
-      FROM (VALUES ('', $2::boolean), (':email', $3::boolean)) channel(suffix,enabled)
-      LEFT JOIN incident_alert_limits l ON l.property_id=r.property_id AND l.kind='refund_failed'
-        AND l.fingerprint=format('[%s,"refund_failed","%s"]%s',r.property_id,r.id,channel.suffix)
-      WHERE channel.enabled
-        AND l.delivered_at IS NULL
-    ) due ON due.last_attempt IS NOT NULL
-    WHERE r.property_id=$1 AND r.status='failed'
-    ORDER BY due.last_attempt,r.created_at,r.id LIMIT 10
-  `, [propertyId, slack, email]);
+  const refunds = transactionAcrossProperties((tx) => failedRefundAlerts(tx, propertyId, slack, email));
   for (const refund of refunds) {
     reportIncident({ kind: "refund_failed", refundId: refund.id, orderId: refund.orderId,
       stripeRefundId: refund.stripeRefundId ?? undefined });
@@ -185,7 +179,7 @@ export async function retryRefundAlerts(): Promise<void> {
 
 export async function recordCronFinish(): Promise<void> {
   try {
-    await unscopedQuery("UPDATE properties SET cron_finished_at=now()");
+    transactionAcrossProperties(finishHeartbeat);
   } catch (error) {
     reportIncident({ kind: "scheduled_job_failed", error });
   }
@@ -200,11 +194,8 @@ export function checkCronHeartbeat(): void {
   checkingCron = true;
   trackDelivery((async () => {
     try {
-      const [heartbeat] = await unscopedQuery<{ stale: boolean }>(
-        "SELECT coalesce(max(cron_finished_at) < now()-interval '3 minutes', $1::boolean) AS stale FROM properties",
-        [process.uptime() >= 300],
-      );
-      if (heartbeat.stale) reportIncident({ kind: "scheduled_job_missed" });
+      const stale = transactionAcrossProperties((tx) => heartbeatStale(tx, process.uptime() >= 300));
+      if (stale) reportIncident({ kind: "scheduled_job_missed" });
     } catch (error) {
       reportIncident({ kind: "scheduled_job_failed", error });
     } finally {
@@ -220,8 +211,7 @@ async function guestOutcome(propertyId: number, ids: Record<string, string>): Pr
   if (!orderId && !permitId && !refundId) return;
   try {
     if (refundId) {
-      const [refund] = await unscopedQuery<{ status: string; amountCents: number }>(
-        "SELECT status,amount_cents FROM refunds WHERE property_id=$1 AND id=$2", [propertyId, refundId]);
+      const refund = transactionAcrossProperties((tx) => refundAlertStatus(tx, propertyId, refundId));
       const cents = bounded(refund?.amountCents, 1, 2_147_483_647);
       if (cents !== undefined) {
         const amount = formatMoney(cents);
@@ -231,13 +221,7 @@ async function guestOutcome(propertyId: number, ids: Record<string, string>): Pr
       }
       return "could not be read";
     }
-    const permitStatus = "CASE WHEN p.status='active' AND p.ends_at<=now() THEN 'expired' ELSE p.status END AS permit_status";
-    const [row] = await unscopedQuery<{ permitStatus: string; orderStatus?: string; amountCents?: number }>(orderId ? `
-      SELECT ${permitStatus},o.status AS order_status,o.amount_cents FROM orders o
-      JOIN permits p ON p.property_id=o.property_id AND p.id=o.permit_id
-      WHERE o.property_id=$1 AND o.id=$2 AND ($3::uuid IS NULL OR p.id=$3)` : `
-      SELECT ${permitStatus} FROM permits p WHERE p.property_id=$1 AND p.id=$2`,
-    orderId ? [propertyId, orderId, permitId] : [propertyId, permitId]);
+    const row = transactionAcrossProperties((tx) => permitOrderAlertStatus(tx, propertyId, orderId, permitId));
     if (!row) return "could not be read";
     const permit = ["pending", "active", "expired", "cancelled", "void"].includes(row.permitStatus)
       ? `permit ${row.permitStatus}` : undefined;
@@ -254,31 +238,6 @@ async function guestOutcome(propertyId: number, ids: Record<string, string>): Pr
   return "could not be read";
 }
 
-// Lock an existing row before reading its old count. If two processes see no row,
-// the loser of the insert race counts its occurrence through ON CONFLICT.
-const claimRepeatLimit = `WITH locked AS (
-  SELECT last_posted_at,suppressed_count FROM incident_alert_limits
-  WHERE property_id=$1 AND kind=$2 AND fingerprint=$3 FOR UPDATE
-), changed AS (
-  UPDATE incident_alert_limits AS limits SET
-    last_posted_at=CASE WHEN locked.last_posted_at <= now()-interval '30 minutes' THEN now() ELSE locked.last_posted_at END,
-    suppressed_count=CASE WHEN locked.last_posted_at <= now()-interval '30 minutes' THEN 0 ELSE locked.suppressed_count+1 END
-  FROM locked WHERE limits.property_id=$1 AND limits.kind=$2 AND limits.fingerprint=$3
-  RETURNING locked.last_posted_at,locked.suppressed_count
-), inserted AS (
-  INSERT INTO incident_alert_limits(property_id,kind,fingerprint,last_posted_at)
-  SELECT $1,$2,$3,now() WHERE NOT EXISTS (SELECT 1 FROM locked)
-  ON CONFLICT(property_id,kind,fingerprint) DO UPDATE SET suppressed_count=incident_alert_limits.suppressed_count+1
-  RETURNING last_posted_at,suppressed_count
-)
-SELECT suppressed_count, greatest(0, ceil(extract(epoch FROM
-  (last_posted_at + interval '30 minutes' - now())) * 1000))::int AS retry_after_ms
-FROM changed
-UNION ALL
-SELECT suppressed_count, CASE WHEN suppressed_count=0 THEN 0 ELSE greatest(0, ceil(extract(epoch FROM
-  (last_posted_at + interval '30 minutes' - now())) * 1000))::int END
-FROM inserted`;
-
 async function deliver(propertyId: number | undefined, fingerprint: string, kind: Kind, record: Record<string, unknown>,
   ids: Record<string, string>, detail: ReturnType<typeof errorContext>, channel: "slack" | "email"): Promise<void> {
   const webhook = process.env.SLACK_ALERT_WEBHOOK_URL;
@@ -291,10 +250,10 @@ async function deliver(propertyId: number | undefined, fingerprint: string, kind
     await active;
   }
   if (!durable && (fallbackLimits.get(fingerprint) ?? 0) > Date.now()) {
-    if (propertyId !== undefined && kind !== "database_connection_failed") {
-      await unscopedQuery(
-        "UPDATE incident_alert_limits SET suppressed_count=suppressed_count+1 WHERE property_id=$1 AND kind=$2 AND fingerprint=$3",
-        [propertyId, kind, fingerprint]).catch(() => {});
+    if (propertyId !== undefined) {
+      try {
+        transactionAcrossProperties((tx) => countSuppressedAlert(tx, propertyId, kind, fingerprint));
+      } catch { /* The process limit still applies when the database is down. */ }
     }
     return;
   }
@@ -309,8 +268,7 @@ async function postAlert(propertyId: number | undefined, fingerprint: string, ki
   let claimed = false;
   let repeats = 0;
   const confirm = async () => {
-    await unscopedQuery("UPDATE incident_alert_limits SET delivered_at=now() WHERE property_id=$1 AND kind=$2 AND fingerprint=$3",
-      [propertyId, kind, fingerprint]);
+    transactionAcrossProperties((tx) => markAlertDelivered(tx, propertyId!, kind, fingerprint));
     unconfirmedRefundAlerts.delete(fingerprint);
   };
   try {
@@ -319,21 +277,17 @@ async function postAlert(propertyId: number | undefined, fingerprint: string, ki
       return;
     }
     let property = String(record.property);
-    if (propertyId !== undefined && kind !== "database_connection_failed") {
+    if (propertyId !== undefined) {
       const cached = propertyNames.get(propertyId);
       if (cached && cached.expires >= Date.now()) property = cached.name;
       else {
         try {
-          const [row] = await unscopedQuery<{ name: string }>("SELECT name FROM properties WHERE id=$1", [propertyId]);
+          const row = transactionAcrossProperties((tx) => propertyAlertName(tx, propertyId));
           if (row) propertyNames.set(propertyId, { name: property = row.name, expires: Date.now() + 60_000 });
         } catch { /* During an outage the alert names the property by its ID. */ }
       }
       try {
-        const [claim] = await unscopedQuery<{ suppressedCount?: number; retryAfterMs?: number }>(durable ? `INSERT INTO incident_alert_limits(property_id,kind,fingerprint,last_posted_at) VALUES($1,$2,$3,now())
-          ON CONFLICT(property_id,kind,fingerprint) DO UPDATE SET last_posted_at=now()
-          WHERE incident_alert_limits.delivered_at IS NULL
-            AND incident_alert_limits.last_posted_at <= now()-interval '1 minute' RETURNING kind` : claimRepeatLimit,
-          [propertyId, kind, fingerprint]);
+        const claim = transactionAcrossProperties((tx) => claimAlertSlot(tx, propertyId, kind, fingerprint, durable));
         if (!claim || claim.retryAfterMs) {
           // Another process posted recently: remember it, so a later outage can't post a duplicate.
           if (!durable) fallbackLimits.set(fingerprint, Date.now() + (claim?.retryAfterMs ?? WINDOW_MS));
@@ -352,10 +306,9 @@ async function postAlert(propertyId: number | undefined, fingerprint: string, ki
       try {
         let account = stripeAccounts.get(propertyId);
         if (!account || account.expires < Date.now()) {
-          const [row] = await unscopedQuery<{ stripeAccountId: string; livemode: boolean }>(
-            "SELECT stripe_account_id,livemode FROM stripe_accounts WHERE property_id=$1", [propertyId]);
-          account = row && /^acct_[A-Za-z0-9]+$/.test(row.stripeAccountId) && typeof row.livemode === "boolean"
-            ? { ...row, expires: Date.now() + 60_000 } : undefined;
+          const row = transactionAcrossProperties((tx) => stripeAlertAccount(tx, propertyId));
+          account = row && typeof row.stripeAccountId === "string" && /^acct_[A-Za-z0-9]+$/.test(row.stripeAccountId) && typeof row.livemode === "boolean"
+            ? { stripeAccountId: row.stripeAccountId, livemode: row.livemode, expires: Date.now() + 60_000 } : undefined;
           if (account) stripeAccounts.set(propertyId, account);
         }
         if (account) links.push({ label: "Stripe", url: `https://dashboard.stripe.com/${account.stripeAccountId}/${account.livemode ? "" : "test/"}search?query=${encodeURIComponent(stripeId)}` });
@@ -413,8 +366,7 @@ async function postAlert(propertyId: number | undefined, fingerprint: string, ki
     fallbackLimits.delete(fingerprint);
     if (claimed && !durable) {
       try {
-        await unscopedQuery("UPDATE incident_alert_limits SET last_posted_at=to_timestamp(0),suppressed_count=suppressed_count+$4 WHERE property_id=$1 AND kind=$2 AND fingerprint=$3",
-          [propertyId, kind, fingerprint, repeats]);
+        transactionAcrossProperties((tx) => releaseAlertSlot(tx, propertyId!, kind, fingerprint, repeats));
       } catch { /* Slack and database both down: the next occurrence after the window posts. */ }
     }
     if (channel === "email" && error instanceof AppError && error.code === "mail_not_configured") return;

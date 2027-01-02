@@ -6,7 +6,7 @@ import {
   claimNotification, claimStripeCheckouts, closeMissingStripeCheckout, closeStripeCheckout,
   enqueueDueNotifications, finishNotification, noticeKey, saveStripeSession,
 } from '../../lib/server/job-records';
-import { transaction } from '../../lib/sqlite';
+import { transaction, type SqlValue } from '../../lib/sqlite';
 import type { Notification, Order, Permit } from '../../lib/types';
 import { startDatabase } from './harness';
 
@@ -15,7 +15,7 @@ const minute = 60_000;
 const day = 24 * 60 * minute;
 const shift = (ms: number) => new Date(Date.parse(now) + ms).toISOString();
 const clock = (ms: number) => vi.setSystemTime(shift(ms));
-const sql = <T>(statement: string, params?: unknown[]) => transaction(tx => tx.query<T>(statement, params));
+const sql = <T>(statement: string, params?: SqlValue[]) => transaction(tx => tx.query<T>(statement, params));
 const orders = () => sql<Order & { lastStripeCheckAt: string | null }>('SELECT * FROM orders ORDER BY id');
 const permits = () => sql<Permit>('SELECT * FROM permits ORDER BY id');
 const notices = () => sql<Notification>('SELECT * FROM notifications ORDER BY id');

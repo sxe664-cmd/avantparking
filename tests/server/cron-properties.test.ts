@@ -2,17 +2,19 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { GET } from "../../app/api/health/route";
 import { startFakeSlack } from "../e2e/local-stack";
 import { POST } from "../../app/api/cron/route";
-import * as db from "../../lib/db";
+import { currentPropertyId } from "../../lib/db";
+import * as notifications from "../../lib/server/notifications";
+import * as alertRecords from "../../lib/server/alert-records";
 import { definitions, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
-import { startDatabase } from "../db/harness";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
 
-let database: Awaited<ReturnType<typeof startDatabase>>;
+let database: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 
 beforeAll(async () => {
-  database = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`);
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
   vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
   vi.stubEnv("CRON_SECRET", "secret");
@@ -20,30 +22,46 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await flushIncidents();
-  await database?.stop();
   vi.unstubAllEnvs();
+});
+
+beforeEach(() => {
+  database = startDatabase();
+  sql = openSql(database.file);
+});
+
+afterEach(async () => {
+  await flushIncidents();
+  sql.close();
+  database.stop();
 });
 
 const run = () => POST(new Request("https://parking.example/api/cron", { method: "POST", headers: { authorization: "Bearer secret" } }));
 
 test("a property whose jobs are stuck does not hold up the scheduled jobs of the others", async () => {
   // The harness seeds properties 101 to 103, each with a due notification that has never been tried.
-  const pending = async () => (await database.ownerPool.query<{ n: number }>(
-    "SELECT count(*)::int AS n FROM notifications WHERE property_id = 101 AND attempts = 0")).rows[0].n;
-  expect(await pending()).toBe(1);
+  const pending = () => sql.query<{ n: number }>(
+    "SELECT count(*) AS n FROM main.notifications WHERE property_id = 101 AND attempts = 0").rows[0].n;
+  expect(pending()).toBe(1);
 
-  // Hold property 1's settings row, which its notification job locks, so property 1 cannot finish.
-  const blocker = await database.ownerPool.connect();
-  await blocker.query("BEGIN");
-  await blocker.query("SELECT 1 FROM settings WHERE property_id = 1 FOR UPDATE");
-  const cron = run();
+  // Property 1's job waits on a call that does not answer, so property 1 cannot finish.
+  let release!: () => void;
+  const stuck = new Promise<void>(resolve => { release = resolve; });
+  const job = notifications.runNotificationJob;
+  const spy = vi.spyOn(notifications, "runNotificationJob").mockImplementation(async (...args) => {
+    if (currentPropertyId() === 1) await stuck;
+    return job(...args);
+  });
+  let finished = false;
+  const cron = run().finally(() => { finished = true; });
   try {
-    // One at a time, property 101 would wait until property 1's queries time out.
+    // One at a time, property 101 would wait for property 1.
     await expect.poll(pending, { timeout: 3_000 }).toBe(0);
+    expect(finished).toBe(false);
   } finally {
-    await blocker.query("ROLLBACK");
-    blocker.release();
+    release();
     await cron;
+    spy.mockRestore();
   }
 });
 
@@ -83,14 +101,14 @@ describe("minute job monitoring", () => {
 
   test("a property added since the last minute job does not trigger a missed alert", async () => {
     await run();
-    expect((await database.ownerPool.query("SELECT count(*)::int AS n FROM properties WHERE cron_finished_at IS NULL")).rows[0].n).toBe(0);
-    await database.ownerPool.query("INSERT INTO properties(id,slug,name,timezone) VALUES (104,'new-hotel','New Hotel','America/Chicago')");
+    expect(sql.query("SELECT count(*) AS n FROM main.properties WHERE cron_finished_at IS NULL").rows[0].n).toBe(0);
+    sql.query("INSERT INTO main.properties(id,slug,name,timezone,created_at) VALUES (104,'new-hotel','New Hotel','America/Chicago',at(0))");
     await probe();
     expect(missed()).toHaveLength(0);
   });
 
   test("a minute job stopped for over three minutes triggers one alert for all properties", async () => {
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=now()-interval '4 minutes'");
+    sql.query("UPDATE main.properties SET cron_finished_at=at(-240)");
     await probe();
     clock += 60_000;
     await probe();
@@ -99,8 +117,8 @@ describe("minute job monitoring", () => {
   });
 
   test("health queries the database only once within sixty seconds", async () => {
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=now()");
-    const queries = vi.spyOn(db, "unscopedQuery");
+    sql.query("UPDATE main.properties SET cron_finished_at=at(0)");
+    const queries = vi.spyOn(alertRecords, "heartbeatStale");
     await probe();
     clock += 59_999;
     await probe();
@@ -113,7 +131,7 @@ describe("minute job monitoring", () => {
   test("a job that has never finished gets five minutes after process start", async () => {
     const uptime = vi.mocked(process.uptime);
     uptime.mockReturnValue(240);
-    await database.ownerPool.query("UPDATE properties SET cron_finished_at=NULL");
+    sql.query("UPDATE main.properties SET cron_finished_at=NULL");
     await probe();
     expect(missed()).toHaveLength(0);
     uptime.mockReturnValue(301);

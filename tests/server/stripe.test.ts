@@ -9,30 +9,29 @@ vi.mock("../../lib/server/auth", () => ({ withStaff: (fn: (staff: {userId: strin
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { startDatabase } from "../db/harness";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
 import { withProperty, useTestProperty } from "../../lib/db";
 import { getStripe, stripeIdempotencyKey } from "../../lib/server/stripe";
 import { getStripeAccount, saveStripeAccount, ensureStripeWebhookEndpoint, readStripeWebhookSecret } from "../../lib/server/stripe-account";
-import { seedStripeAccount } from "../../scripts/setup-supabase";
-import { separationProblems } from "../../scripts/property-separation";
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 
-let db: Awaited<ReturnType<typeof startDatabase>>;
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 const staffId = "00000000-0000-0000-0000-000000000001";
 beforeAll(async () => {
-  db = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
   vi.stubEnv("MAIL_SECRET_KEY", "stripe encryption secret for isolated tests");
   useTestProperty(1);
 });
-afterAll(async () => { await db?.stop(); vi.unstubAllEnvs(); });
+afterAll(() => { vi.unstubAllEnvs(); });
 beforeEach(async () => {
+  db = startDatabase();
+  sql = openSql(db.file);
   vi.stubEnv("STRIPE_API_BASE", "http://127.0.0.1:4321/v1");
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation(async (_url, init) => Response.json({ id: new Headers(init?.headers).get("authorization")?.includes("target") || new Headers(init?.headers).get("authorization")?.match(/second|property_two/) ? "acct_second" : "we_test", charges_enabled: true, secret: "whsec_registered_test", deleted: true })));
-  await db.ownerPool.query("DELETE FROM stripe_accounts; DELETE FROM audit_events WHERE action='stripe_account_saved'");
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); sql.close(); db.stop(); });
 
 test("properties send their own key, rotate cached clients and keep status free of keys", async () => {
   vi.unstubAllGlobals();
@@ -67,7 +66,7 @@ test("properties send their own key, rotate cached clients and keep status free 
 test("a credential copied to another property cannot decrypt", async () => {
   await withProperty(1, () => saveStripeAccount({ secretKey: "sk_test_copy_source" }, staffId));
   await withProperty(101, () => saveStripeAccount({ secretKey: "sk_test_copy_target" }, staffId));
-  await db.ownerPool.query("UPDATE stripe_accounts SET secret_key_ciphertext=(SELECT secret_key_ciphertext FROM stripe_accounts WHERE property_id=1) WHERE property_id=101");
+  await sql.query("UPDATE main.stripe_accounts SET secret_key_ciphertext=(SELECT secret_key_ciphertext FROM main.stripe_accounts WHERE property_id=1) WHERE property_id=101");
   await expect(withProperty(101, () => getStripe())).rejects.toMatchObject({ code: "configuration_error" });
 });
 
@@ -76,25 +75,6 @@ test("idempotency keys for the same order differ by property and keep legacy ret
   const second = await withProperty(101, async () => stripeIdempotencyKey("checkout:same-order"));
   expect(first).toBe("checkout:same-order");
   expect(second).toBe("property:101:checkout:same-order");
-});
-
-test("setup copies the environment key once without overwriting it", async () => {
-  await db.ownerPool.query("DELETE FROM stripe_accounts WHERE property_id=1");
-  const env = { STRIPE_SECRET_KEY: "sk_test_seeded", MAIL_SECRET_KEY: process.env.MAIL_SECRET_KEY, STRIPE_API_BASE: process.env.STRIPE_API_BASE };
-  const client = await db.ownerPool.connect();
-  try { await seedStripeAccount(client, env); } finally { client.release(); }
-  const first = (await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows;
-  expect(first).toHaveLength(1);
-  expect(first[0]).toMatchObject({charges_enabled:true, details_reason:null, stripe_account_id:"we_test"});
-  const retry = await db.ownerPool.connect();
-  try { await seedStripeAccount(retry, env); const log = vi.fn(); await seedStripeAccount(retry, { ...env, STRIPE_SECRET_KEY: "sk_test_replacement" }, log); expect(log).toHaveBeenCalledWith("Property 1 keeps the Stripe key saved in its Settings. To change it, paste the new key there."); } finally { retry.release(); }
-  expect((await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows).toEqual(first);
-  const fetchStripe = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ id: "cs_example", charges_enabled: true, secret: "whsec_registered_test" }));
-  vi.stubGlobal("fetch", fetchStripe);
-  await (await getStripe()).checkout.sessions.retrieve("cs_example");
-  expect(new Headers(fetchStripe.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer sk_test_seeded");
-  expect((await db.ownerPool.query("SELECT property_id,permit_id,actor,action FROM audit_events WHERE action='stripe_account_saved'")).rows)
-    .toEqual([{ property_id: 1, permit_id: null, actor: "system", action: "stripe_account_saved" }]);
 });
 
 test.each(["sk_test_synthetic", "rk_test_synthetic", "sk_live_synthetic", "rk_live_synthetic"])("key %s uses the real Stripe API by default", async secretKey => {
@@ -118,19 +98,10 @@ test.each(["pk_test_invalid", "", "sk_test_"])("invalid key %s is refused withou
   await expect(saveStripeAccount({ secretKey }, staffId)).rejects.toMatchObject({ code: "invalid_input" });
 });
 
-test("new credentials obey property separation and public exposure rules", async () => {
-  const client = await db.ownerPool.connect();
-  try { expect(await separationProblems(client)).toEqual([]); } finally { client.release(); }
-  for (const role of ["anon", "authenticated"]) {
-    expect((await db.ownerPool.query("SELECT has_table_privilege($1,'stripe_accounts','SELECT,INSERT,UPDATE,DELETE') AS allowed", [role])).rows[0].allowed).toBe(false);
-  }
-  await expect(db.pool.query("INSERT INTO audit_events(actor,action) VALUES ('system','cancel')")).rejects.toMatchObject({ code: "23514" });
-});
-
 test("saving a key atomically writes a property audit event", async () => {
-  await db.pool.query("DELETE FROM audit_events WHERE action='stripe_account_saved'");
+  await sql.query("DELETE FROM main.audit_events WHERE property_id=1 AND action='stripe_account_saved'");
   await saveStripeAccount({secretKey:"sk_test_audit"}, staffId);
-  expect((await db.pool.query("SELECT permit_id,actor,action,details FROM audit_events WHERE action='stripe_account_saved'")).rows)
+  expect((await sql.query("SELECT permit_id,actor,action,json(details) AS details FROM audit_events WHERE action='stripe_account_saved'")).rows.map(row => ({...row, details:JSON.parse(row.details)})))
     .toEqual([{permit_id:null,actor:staffId,action:"stripe_account_saved",details:{}}]);
 });
 
@@ -154,7 +125,7 @@ test("endpoint registration binds its encrypted secret and replaces the old acco
     expect(requests.filter(request => request.method !== "GET")).toHaveLength(1);
     expect(new URLSearchParams(requests[0].body).get("url")).toBe("https://parking.example/api/stripe/webhook/other-101");
     expect(await readStripeWebhookSecret()).toBe("whsec_bound_property");
-    const { rows: [saved] } = await db.ownerPool.query("SELECT webhook_endpoint_id,webhook_secret_ciphertext FROM stripe_accounts WHERE property_id=101");
+    const { rows: [saved] } = await sql.query("SELECT webhook_endpoint_id,webhook_secret_ciphertext FROM main.stripe_accounts WHERE property_id=101");
     expect(saved.webhook_endpoint_id).toBe("we_1");
     expect(saved.webhook_secret_ciphertext).not.toContain("whsec_bound_property");
     expect(() => decryptAccountSecret(saved.webhook_secret_ciphertext, "stripe:1:webhook-secret", accountEncryptionKey(process.env.MAIL_SECRET_KEY!))).toThrow();
@@ -186,7 +157,7 @@ test("rejected key saves nothing, gives plain wording and reports no incident", 
   const form = new FormData(); form.set("secretKey", "sk_test_rejected");
   expect(await savePaymentAccount(form)).toEqual({ok:false,error:"Stripe did not accept that key. Copy the secret key from your Stripe dashboard and try again."});
   expect(await getStripeAccount()).toBeNull();
-  expect((await db.pool.query("SELECT * FROM audit_events WHERE action='stripe_account_saved'")).rows).toEqual([]);
+  expect((await sql.query("SELECT * FROM audit_events WHERE action='stripe_account_saved'")).rows).toEqual([]);
   expect(reportIncident).not.toHaveBeenCalled();
 });
 
@@ -213,9 +184,9 @@ test.each([
 
 test("saving property two leaves property one's entire account row unchanged", async () => {
   await withProperty(1, () => saveStripeAccount({secretKey:"sk_test_property_one"},staffId));
-  const before = (await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows;
+  const before = (await sql.query("SELECT * FROM main.stripe_accounts WHERE property_id=1")).rows;
   await withProperty(101, () => saveStripeAccount({secretKey:"rk_test_property_two"},staffId));
-  expect((await db.ownerPool.query("SELECT * FROM stripe_accounts WHERE property_id=1")).rows).toEqual(before);
+  expect((await sql.query("SELECT * FROM main.stripe_accounts WHERE property_id=1")).rows).toEqual(before);
   expect(await withProperty(101, getStripeAccount)).toMatchObject({propertyId:101});
 });
 
@@ -225,22 +196,6 @@ test("live readiness renders Live without rendering a saved key", () => {
   expect(html).not.toContain("Test mode");
 });
 
-
-test("seed refuses a rejected key with plain wording and stores nothing", async () => {
-  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(Response.json({error:{type:"invalid_request_error",message:"bad key"}}, {status:401})));
-  const client = await db.ownerPool.connect();
-  try { await expect(seedStripeAccount(client, {STRIPE_SECRET_KEY:"sk_test_rejected",MAIL_SECRET_KEY:process.env.MAIL_SECRET_KEY,STRIPE_API_BASE:process.env.STRIPE_API_BASE})).rejects.toThrow("Stripe could not verify the payment key"); }
-  finally { client.release(); }
-  expect(await getStripeAccount()).toBeNull();
-});
-
-test("seed stores disabled readiness and reason returned by Stripe", async () => {
-  vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(Response.json({id:"acct_seed",charges_enabled:false,requirements:{disabled_reason:"requirements.past_due"}})));
-  const client = await db.ownerPool.connect();
-  try { await seedStripeAccount(client, {STRIPE_SECRET_KEY:"sk_test_disabled",MAIL_SECRET_KEY:process.env.MAIL_SECRET_KEY,STRIPE_API_BASE:process.env.STRIPE_API_BASE}); }
-  finally { client.release(); }
-  expect(await getStripeAccount()).toMatchObject({chargesEnabled:false,detailsReason:"requirements.past_due",stripeAccountId:"acct_seed"});
-});
 
 test("concurrent key replacement keeps the winning endpoint and deletes the losing endpoint", async () => {
   let release!: () => void;
@@ -260,7 +215,7 @@ test("concurrent key replacement keeps the winning endpoint and deletes the losi
   try { await saveStripeAccount({secretKey:"sk_test_race_b"},staffId); } finally { release(); }
   await a;
   expect(await readStripeWebhookSecret()).toBe("whsec_b");
-  expect((await db.pool.query("SELECT webhook_endpoint_id FROM stripe_accounts")).rows[0].webhook_endpoint_id).toBe("we_b");
+  expect((await sql.query("SELECT webhook_endpoint_id FROM stripe_accounts")).rows[0].webhook_endpoint_id).toBe("we_b");
   expect(deleted).toContain("we_a");
 });
 
@@ -273,9 +228,9 @@ test("retry after endpoint persistence failure reuses the Stripe endpoint", asyn
     if (!endpoints.has(key)) endpoints.set(key, `we_${endpoints.size}`);
     return Response.json({id:endpoints.get(key),secret:"whsec_retry"});
   }));
-  await db.ownerPool.query("CREATE FUNCTION fail_webhook_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.webhook_endpoint_id IS NOT NULL THEN RAISE EXCEPTION 'simulated crash'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_webhook_save BEFORE UPDATE ON stripe_accounts FOR EACH ROW EXECUTE FUNCTION fail_webhook_save()");
+  await sql.query("CREATE TRIGGER main.fail_webhook_save BEFORE UPDATE ON stripe_accounts WHEN NEW.webhook_endpoint_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'simulated crash'); END");
   try { expect(await saveStripeAccount({secretKey:"sk_test_retry"},staffId)).toMatchObject({chargesEnabled:false,detailsReason:"Webhook not registered yet"}); }
-  finally { await db.ownerPool.query("DROP TRIGGER fail_webhook_save ON stripe_accounts; DROP FUNCTION fail_webhook_save()"); }
+  finally { await sql.query("DROP TRIGGER main.fail_webhook_save"); }
   await saveStripeAccount({secretKey:"sk_test_retry"},staffId);
   expect(endpoints.size).toBe(1);
   expect(await readStripeWebhookSecret()).toBe("whsec_retry");
@@ -292,7 +247,7 @@ test("old endpoint deletion failure preserves the new working key and reports on
   await expect(saveStripeAccount({secretKey:"sk_test_cleanup_new"},staffId)).resolves.toMatchObject({stripeAccountId:"acct_new"});
   expect(await readStripeWebhookSecret()).toBe("whsec_new");
   expect(reportIncident).toHaveBeenCalledTimes(1);
-  expect((await db.pool.query("SELECT property_id,details FROM audit_events WHERE details ? 'webhookCleanupFailed'")).rows).toEqual([{property_id:1,details:{webhookCleanupFailed:"we_test"}}]);
+  expect((await sql.query("SELECT property_id,json(details) AS details FROM audit_events WHERE json_type(details,'$.webhookCleanupFailed') IS NOT NULL")).rows.map(row => ({...row,details:JSON.parse(row.details)}))).toEqual([{property_id:1,details:{webhookCleanupFailed:"we_test"}}]);
 });
 
 test("existing webhook follows a changed site domain", async () => {

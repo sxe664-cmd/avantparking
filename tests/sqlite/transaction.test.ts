@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { useTestProperty } from '../../lib/db';
-import { closeDatabase, openDatabase, transaction, transactionAcrossProperties, type Tx } from '../../lib/sqlite';
+import { closeDatabase, openDatabase, transaction, transactionAcrossProperties, type Tx, type SqlValue } from '../../lib/sqlite';
 import { startDatabase } from './harness';
 
-const attempt = (sql: string, params?: unknown[]) => () => transaction(tx => tx.query(sql, params));
+const attempt = (sql: string, params?: unknown[]) => () => transaction(tx => tx.query(sql, params as SqlValue[]));
 let db: ReturnType<typeof startDatabase>;
 beforeEach(() => { db = startDatabase(); useTestProperty(1); });
 afterEach(() => { useTestProperty(undefined); db?.stop(); });
@@ -170,4 +170,11 @@ test('REPLACE cannot delete another property through a conflicting unique key', 
   expect(attempt("INSERT OR REPLACE INTO main.staff(user_id,email,property_id) VALUES ('foreign-staff','replacement@example.com',1)")).toThrow(/Property write refused/);
   expect(attempt("INSERT INTO main.staff(user_id,email,property_id) VALUES ('foreign-staff','replacement@example.com',1) ON CONFLICT(user_id) DO UPDATE SET email=excluded.email")).toThrow(/Property write refused/);
   expect(transactionAcrossProperties(tx => tx.query("SELECT property_id,email FROM main.staff WHERE user_id='foreign-staff'"))).toEqual([{propertyId:101,email:'foreign@example.com'}]);
+});
+
+test('a missing DATABASE_FILE fails with a clear error', () => {
+  closeDatabase();
+  vi.stubEnv('DATABASE_FILE', '');
+  expect(() => transaction(() => 1)).toThrow('DATABASE_FILE is required.');
+  vi.unstubAllEnvs();
 });

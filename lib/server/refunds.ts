@@ -1,8 +1,10 @@
 import "server-only";
 import type Stripe from "stripe";
-import { DB_QUERY_BUDGET_MS, query } from "../db";
+import { DB_QUERY_BUDGET_MS } from "../db";
+import { transaction } from "../sqlite";
 import type { Refund, RefundStatus } from "../types";
 import { reportIncident, retryRefundAlerts } from "./incidents";
+import * as refundRecords from "./refund-records";
 import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./stripe";
 
 type StripeReservation = Pick<Refund, "id" | "amountCents" | "staffId"> & { stripeIdempotencyKey?: string | null };
@@ -57,7 +59,7 @@ async function recoverRefund(stripe: Stripe, refund: ReservedRefund, paymentInte
 
 export async function refundLatePayment(stripe: Stripe, orderId: string, paymentIntent: string, deadline = Infinity): Promise<void> {
   if (deadline - performance.now() < reservationBudgetMs) return;
-  const [refund] = await query<ReservedRefund>("SELECT * FROM ensure_auto_refund($1) WHERE id IS NOT NULL", [orderId]);
+  const refund = transaction(tx => refundRecords.ensureAutoRefund(tx, orderId));
   if (!refund || refund.stripeRefundId) return;
   if (Date.now() - Date.parse(refund.createdAt) >= 120_000) {
     await recoverRefund(stripe, refund, paymentIntent, deadline);
@@ -69,31 +71,11 @@ export async function refundLatePayment(stripe: Stripe, orderId: string, payment
 export async function runRefundJob(deadline: number): Promise<void> {
   if (deadline - performance.now() < reservationBudgetMs) return;
   try { await retryRefundAlerts(); } catch (error) { reportIncident({ kind: "scheduled_job_failed", job: "refund", error }); }
-  const pending = await query<ReservedRefund & { paymentIntent: string }>(`
-    WITH due AS (
-      SELECT r.id, o.stripe_payment_intent_id AS payment_intent
-      FROM refunds r JOIN orders o ON o.id=r.order_id
-      WHERE r.status='pending' AND o.method='stripe' AND o.stripe_payment_intent_id IS NOT NULL
-        AND coalesce(r.last_stripe_check_at,r.created_at)<now()-interval '2 minutes'
-      ORDER BY coalesce(r.last_stripe_check_at,r.created_at),r.id LIMIT 10 FOR UPDATE OF r SKIP LOCKED
-    )
-    UPDATE refunds r SET last_stripe_check_at=now() FROM due WHERE r.id=due.id RETURNING r.*,due.payment_intent
-  `);
+  const pending = transaction(refundRecords.claimPendingRefunds);
   const results = await Promise.allSettled(pending.map(async (refund) => recoverRefund((await getStripe()), refund, refund.paymentIntent, deadline)));
 
   if (deadline - performance.now() >= DB_QUERY_BUDGET_MS + reservationBudgetMs) {
-    const automatic = await query<{ id: string; paymentIntent: string }>(`
-      SELECT o.id,o.stripe_payment_intent_id AS payment_intent FROM orders o
-      CROSS JOIN LATERAL (
-        SELECT count(*) FILTER (WHERE status='pending') AS pending,
-          count(*) FILTER (WHERE status='failed' AND staff_id IS NULL AND reason='Late payment could not be applied') AS failures,
-          coalesce(sum(amount_cents) FILTER (WHERE status='succeeded'),0) AS refunded
-        FROM refunds WHERE order_id=o.id
-      ) r
-      WHERE o.status='refund_due' AND o.method='stripe' AND o.stripe_payment_intent_id IS NOT NULL
-        AND r.pending=0 AND r.failures<3 AND r.refunded<o.amount_cents
-      ORDER BY o.paid_at,o.id LIMIT 10
-    `);
+    const automatic = transaction(refundRecords.dueAutomaticRefunds);
     results.push(...await Promise.allSettled(automatic.map(async (order) =>
       refundLatePayment((await getStripe()), order.id, order.paymentIntent, deadline))));
   }
@@ -117,30 +99,26 @@ function reportFailedRefund(refund: ChangedRefund | undefined, error?: unknown):
 }
 
 async function finishRefund(id: string, status: RefundStatus, stripeRefundId: string | null, error?: unknown): Promise<void> {
-  const [changed] = await query<ChangedRefund>("SELECT * FROM finish_refund($1,$2,$3) WHERE id IS NOT NULL", [id, status, stripeRefundId]);
+  const changed = transaction(tx => refundRecords.finishRefund(tx, { refundId: id, status, stripeRefundId }));
   reportFailedRefund(changed, error);
 }
 
 export async function reconcileStripeRefund(refund: Stripe.Refund): Promise<void> {
   const paymentIntentId = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
-  const [local] = await query<{ id: string }>(`
-    SELECT r.id FROM refunds r JOIN orders o ON o.id=r.order_id
-    WHERE r.stripe_refund_id=$1 OR (
-      r.stripe_refund_id IS NULL AND r.id::text=$2
-      AND r.amount_cents=$3 AND o.stripe_payment_intent_id=$4
-    ) ORDER BY (r.stripe_refund_id IS NOT NULL) DESC LIMIT 1
-  `, [refund.id, refund.metadata?.parking_refund_id ?? null, refund.amount, paymentIntentId]);
-  if (local) {
-    await recordStripeRefund(local.id, refund);
+  const localId = transaction(tx => refundRecords.findStripeRefund(tx, {
+    stripeRefundId: refund.id, localRefundId: refund.metadata?.parking_refund_id ?? null,
+    amountCents: refund.amount ?? null, paymentIntentId,
+  }));
+  if (localId) {
+    await recordStripeRefund(localId, refund);
   } else if (paymentIntentId && !refund.metadata?.parking_refund_id) {
     const status: RefundStatus = refund.status === "succeeded" ? "succeeded"
       : refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending";
     // Legacy submissions have no metadata; recovery must identify them before importing Dashboard refunds.
-    const [changed] = await query<ChangedRefund>(`WITH eligible AS MATERIALIZED (SELECT $1::text AS payment_intent WHERE NOT EXISTS (
-      SELECT 1 FROM refunds r JOIN orders o ON o.id=r.order_id
-      WHERE o.stripe_payment_intent_id=$1 AND r.status='pending'
-        AND r.stripe_refund_id IS NULL AND r.stripe_idempotency_key IS NOT NULL
-    )) SELECT changed.* FROM eligible CROSS JOIN LATERAL record_external_refund(eligible.payment_intent,$2,$3,$4,$5) changed WHERE changed.id IS NOT NULL`, [paymentIntentId, refund.id, refund.amount, status, refund.created ? new Date(refund.created * 1_000) : null]);
+    const changed = transaction(tx => refundRecords.recordExternalRefund(tx, {
+      paymentIntentId, stripeRefundId: refund.id, amountCents: refund.amount, status,
+      createdAt: refund.created ? new Date(refund.created * 1_000).toISOString() : null,
+    }));
     reportFailedRefund(changed);
   }
 }

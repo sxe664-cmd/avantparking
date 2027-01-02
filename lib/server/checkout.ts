@@ -3,7 +3,10 @@ import "server-only";
 import { CHECKOUT_HOLD_MINUTES } from "../parking";
 import { reportIncident } from "@/lib/server/incidents";
 import type Stripe from "stripe";
-import { DB_QUERY_BUDGET_MS, currentPropertyId, query } from "../db";
+import { DB_QUERY_BUDGET_MS, currentPropertyId } from "../db";
+import { transaction, type Tx } from "../sqlite";
+import { type bookingRefusals, reserveExtension, reserveGuestPermit, settleOrder, voidOrder } from "./booking";
+import { claimStripeCheckouts, closeMissingStripeCheckout, closeStripeCheckout, saveStripeSession } from "./job-records";
 import { refundLatePayment } from "./refunds";
 import { PERMIT_COLUMNS } from "./permit-columns";
 import { formatDateTime } from "../format";
@@ -19,7 +22,7 @@ import { getStripe, stripeIdempotencyKey, STRIPE_REQUEST_TIMEOUT_MS } from "./st
 
 type Reservation = { orderId: string; replacedSessionIds: string[] };
 // The only list of failure wording guests see. A code missing here shows a generic message.
-export const expectedReservationErrors: Record<string, string> = {
+export const expectedReservationErrors: Record<string, string> & Record<(typeof bookingRefusals)[number], string> = {
   payments_not_configured: "This lot is not taking payments yet.",
   terms_changed: "The terms changed. Review them and try again.",
   property_not_found: "This parking page doesn’t exist. Scan the parking sign at your lot, or ask the front desk.",
@@ -85,13 +88,12 @@ function deadlines() {
   return { expiresAt, holdUntil: new Date(Date.now() + CHECKOUT_HOLD_MINUTES * 60_000).toISOString() };
 }
 
-async function reserve<T extends Reservation>(sql: string, params: unknown[]): Promise<T> {
+function reserve<T>(fn: (tx: Tx) => T extends PromiseLike<unknown> ? never : T): T {
   try {
-    const [reservation] = await query<T>(sql, params);
-    return reservation;
+    return transaction(fn);
   } catch (error) {
-    if (error instanceof Error && Object.hasOwn(expectedReservationErrors, error.message)) {
-      throw new AppError(error.message, expectedReservationErrors[error.message]);
+    if (error instanceof AppError && Object.hasOwn(expectedReservationErrors, error.code)) {
+      throw new AppError(error.code, expectedReservationErrors[error.code]);
     }
     throw error;
   }
@@ -117,10 +119,10 @@ async function openCheckout(
       }
       if (replaced?.status === "complete" && replaced.payment_status === "paid") {
         // Free the replacement's hold before settling the paid checkout.
-        await query("SELECT void_order($1)", [orderId]);
+        transaction(tx => voidOrder(tx, orderId));
         await settle(stripe, replaced);
-        const [active] = await query<{ id: string }>(`SELECT p.id FROM permits p JOIN orders o ON o.permit_id=p.id
-          WHERE o.stripe_session_id=$1 AND p.status='active' AND p.ends_at>now()`, [id]);
+        const [active] = transaction(tx => tx.query<{ id: string }>(`SELECT p.id FROM permits p JOIN orders o ON o.permit_id=p.id
+          WHERE o.stripe_session_id=$1 AND p.status='active' AND p.ends_at>$2`, [id, tx.now]));
         if (active) {
           const code = initial ? "already_has_parking" : "already_extended";
           throw new AppError(code, expectedReservationErrors[code]);
@@ -154,11 +156,9 @@ async function openCheckout(
     }, { idempotencyKey: stripeIdempotencyKey("checkout:" + orderId) });
     if (!session.url) throw new Error("Stripe did not return a Checkout URL.");
 
-    const saved = await query<{ id: string }>(`
-      UPDATE orders SET stripe_session_id=$2
-      WHERE id=$1 AND status='pending' AND hold_expires_at>now() RETURNING id
-    `, [orderId, session.id]);
-    if (!saved.length) throw new AppError("checkout_replaced", expectedReservationErrors.checkout_replaced);
+    const sessionId = session.id;
+    const saved = transaction(tx => saveStripeSession(tx, { orderId, sessionId }));
+    if (!saved) throw new AppError("checkout_replaced", expectedReservationErrors.checkout_replaced);
     await requireCheckoutCharges();
     return { url: session.url };
   } catch (error) {
@@ -166,7 +166,7 @@ async function openCheckout(
       await stripe.checkout.sessions.expire(session.id)
         .catch((failure) => reportIncident({ kind: "checkout_expiry_failed", error: failure, stripeSessionId: session!.id, orderId }));
     }
-    await query("SELECT void_order($1)", [orderId]);
+    transaction(tx => voidOrder(tx, orderId));
     throw error;
   }
 }
@@ -182,12 +182,7 @@ export async function startCheckout(registrationInput: RegistrationInput, termsV
   await requireCheckoutCharges();
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
-  const reservation = await reserve<Reservation & { permitId: string }>(
-    // The three NULLs are room, color and phone, which guests are not asked for.
-    "SELECT * FROM reserve_guest_permit(NULL,$1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11)",
-    [plate, make, email, mode, quantity, priced.unitRateCents,
-      priced.amountCents, priced.startsAt, priced.endsAt, holdUntil, termsVersion],
-  );
+  const reservation = reserve(tx => reserveGuestPermit(tx, { plate, make, email, mode, quantity, ...priced, holdUntil, termsVersion }));
   const { url } = await openCheckout(origin, reservation, { id: reservation.permitId, email }, settings, priced, expiresAt, true);
   return { url, token: createPermitToken(reservation.permitId) };
 }
@@ -195,26 +190,29 @@ export async function startCheckout(registrationInput: RegistrationInput, termsV
 async function findPermit(token: string): Promise<Permit | null> {
   const id = verifyPermitToken(token);
   if (!id) return null;
-  const [permit] = await query<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits WHERE id=$1`, [id]);
+  const [permit] = transaction(tx => tx.query<Permit>(`SELECT ${PERMIT_COLUMNS} FROM permits WHERE id=$1`, [id]));
   return permit ?? null;
 }
 
 export async function getPermitByToken(token: string): Promise<GuestPermit | null> {
   const permit = await findPermit(token);
   if (!permit) return null;
-  const orders = await query<GuestPermit["orders"][number]>(`
-    SELECT o.*,r.refunded_cents,CASE
+  const orders = transaction(tx => tx.query<GuestPermit["orders"][number]>(`
+    WITH refund_totals AS (
+      SELECT order_id,coalesce(sum(amount_cents) FILTER (WHERE status='succeeded'),0) AS refunded_cents,
+        count(*) FILTER (WHERE status='pending') AS pending,count(*) FILTER (WHERE status='failed') AS failed
+      FROM refunds WHERE order_id IN (SELECT id FROM orders WHERE permit_id=$1)
+      GROUP BY order_id
+    )
+    SELECT o.*,coalesce(r.refunded_cents,0) AS refunded_cents,CASE
       WHEN r.pending THEN 'pending'
       WHEN r.refunded_cents>0 AND r.refunded_cents>=o.amount_cents THEN 'succeeded'
       WHEN r.failed THEN 'failed'
       WHEN o.status<>'refund_due' AND r.refunded_cents>0 THEN 'succeeded'
       ELSE 'none' END AS refund_state
-    FROM orders o CROSS JOIN LATERAL (
-      SELECT coalesce(sum(amount_cents) FILTER (WHERE status='succeeded'),0)::int AS refunded_cents,
-        bool_or(status='pending') AS pending,bool_or(status='failed') AS failed
-      FROM refunds WHERE order_id=o.id
-    ) r WHERE o.permit_id=$1 ORDER BY o.created_at DESC,o.id
-  `, [permit.id]);
+    FROM orders o LEFT JOIN refund_totals r ON r.order_id=o.id
+    WHERE o.permit_id=$1 ORDER BY o.created_at DESC,o.id
+  `, [permit.id]));
   return { ...permit, orders };
 }
 
@@ -231,10 +229,10 @@ export async function startExtension(token: string, quantity: number, mode: Park
   await requireCheckoutCharges();
   const origin = siteOrigin();
   const { expiresAt, holdUntil } = deadlines();
-  const reservation = await reserve<Reservation>(
-    "SELECT * FROM reserve_extension($1,$2,$3,$4,$5,$6,$7,$8)",
-    [permit.id, quantity, mode, priced.unitRateCents, priced.amountCents, permit.endsAt, priced.endsAt, holdUntil],
-  );
+  const reservation = reserve(tx => reserveExtension(tx, {
+    permitId: permit.id, quantity, mode, unitRateCents: priced.unitRateCents, amountCents: priced.amountCents,
+    previousEndsAt: permit.endsAt, newEndsAt: priced.endsAt, holdUntil,
+  }));
   return openCheckout(origin, reservation, permit, settings, priced, expiresAt);
 }
 
@@ -242,14 +240,12 @@ async function settle(stripe: Stripe, session: Stripe.Checkout.Session, deadline
   if (session.payment_status !== "paid") throw new AppError("payment_unpaid", "Payment has not completed.");
   const orderId = session.metadata?.order_id;
   const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
-  if (!orderId || !paymentIntentId || !Number.isSafeInteger(session.amount_total)) {
+  const amountCents = session.amount_total;
+  if (!orderId || !paymentIntentId || amountCents === null || !Number.isSafeInteger(amountCents)) {
     throw new Error("Stripe Checkout is missing payment information.");
   }
 
-  const [{ outcome }] = await query<{ outcome: SettlementOutcome }>(
-    "SELECT settle_order($1,$2,$3,$4) AS outcome",
-    [orderId, session.id, paymentIntentId, session.amount_total],
-  );
+  const outcome = transaction(tx => settleOrder(tx, { orderId, sessionId: session.id, paymentIntentId, amountCents }));
   if (outcome === "refund_due") await refundLatePayment(stripe, orderId, paymentIntentId, deadline);
   if (deadline === Infinity) await scheduleNotifications();
   return outcome;
@@ -263,10 +259,10 @@ export async function settleCheckoutSession(sessionId: string): Promise<Settleme
 async function pendingOrder(token: string): Promise<Order | undefined> {
   const permitId = verifyPermitToken(token);
   if (!permitId) throw new AppError("not_found", expectedReservationErrors.not_found);
-  const [order] = await query<Order>(`
+  const [order] = transaction(tx => tx.query<Order>(`
     SELECT * FROM orders WHERE permit_id=$1 AND status='pending'
     ORDER BY created_at DESC, id LIMIT 1
-  `, [permitId]);
+  `, [permitId]));
   return order;
 }
 
@@ -288,7 +284,7 @@ export async function releaseHold(token: string): Promise<void> {
     return;
   }
   if (session.status !== "expired") throw new Error("Stripe Checkout did not expire.");
-  await query("SELECT void_order($1)", [order.id]);
+  transaction(tx => voidOrder(tx, order.id));
 }
 
 export async function resumeCheckout(token: string): Promise<{ url: string }> {
@@ -307,7 +303,7 @@ export async function resumeCheckout(token: string): Promise<{ url: string }> {
     }
     return { url: session.url };
   }
-  if (session.status === "expired") await query("SELECT void_order($1)", [order.id]);
+  if (session.status === "expired") transaction(tx => voidOrder(tx, order.id));
   throw new AppError("checkout_unavailable", expectedReservationErrors.checkout_unavailable);
 }
 
@@ -315,16 +311,7 @@ export async function resumeCheckout(token: string): Promise<{ url: string }> {
 export async function runCheckoutJob(deadline: number): Promise<void> {
   const operationBudget = 2 * STRIPE_REQUEST_TIMEOUT_MS + 2 * DB_QUERY_BUDGET_MS;
   if (deadline - performance.now() < DB_QUERY_BUDGET_MS + operationBudget) return;
-  const orders = await query<Pick<Order, "id" | "stripeSessionId" | "status" | "holdExpiresAt"> & { stripeSessionId: string }>(`
-    WITH due AS (
-      SELECT id FROM orders
-      WHERE method='stripe' AND stripe_session_id IS NOT NULL
-        AND status IN ('pending','void') AND stripe_session_closed_at IS NULL
-        AND (coalesce(last_stripe_check_at,created_at)<now()-interval '2 minutes'
-          OR (hold_expires_at<=now() AND (last_stripe_check_at IS NULL OR last_stripe_check_at<hold_expires_at)))
-      ORDER BY coalesce(last_stripe_check_at,created_at),id LIMIT 10 FOR UPDATE SKIP LOCKED
-    ) UPDATE orders o SET last_stripe_check_at=now() FROM due WHERE o.id=due.id RETURNING o.*
-  `);
+  const orders = transaction(claimStripeCheckouts);
   const results = await Promise.allSettled(orders.map(async (order) => {
     if (deadline - performance.now() < operationBudget) return;
     const stripe = (await checkoutStripe());
@@ -335,7 +322,7 @@ export async function runCheckoutJob(deadline: number): Promise<void> {
       // This Stripe key cannot see it, as with test checkouts after going live. Ask for a few days, then stop.
       if ((error as { code?: string }).code !== "resource_missing") throw error;
       reportIncident({ kind: "checkout_missing", error, orderId: order.id, stripeSessionId: order.stripeSessionId });
-      await query("UPDATE orders SET stripe_session_closed_at=now() WHERE id=$1 AND created_at<now()-interval '3 days'", [order.id]);
+      transaction(tx => closeMissingStripeCheckout(tx, order.id));
       return;
     }
     if (session.status === "complete" && session.payment_status === "paid") {
@@ -346,8 +333,10 @@ export async function runCheckoutJob(deadline: number): Promise<void> {
       session = await stripe.checkout.sessions.expire(session.id);
     }
     if (session.status === "expired") {
-      await query("SELECT void_order($1)", [order.id]);
-      await query("UPDATE orders SET stripe_session_closed_at=now() WHERE id=$1", [order.id]);
+      transaction(tx => {
+        voidOrder(tx, order.id);
+        closeStripeCheckout(tx, order.id);
+      });
     }
   }));
   const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);

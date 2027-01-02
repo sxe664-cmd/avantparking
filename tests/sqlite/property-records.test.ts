@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { useTestProperty as setProperty } from '../../lib/db';
-import { transaction, transactionAcrossProperties } from '../../lib/sqlite';
+import { transaction, transactionAcrossProperties, type SqlValue } from '../../lib/sqlite';
 import { addProperty, createLot, finishSetup, joinProperty, removeStaff, saveSettings, saveStripeAccount, saveStripeWebhook, recordStripeReadiness, recordStripeReadinessFailure } from '../../lib/server/property-records';
 import { reserveGuestPermit } from '../../lib/server/booking';
 import { startDatabase } from './harness';
 let db: ReturnType<typeof startDatabase>;
 beforeEach(() => { db = startDatabase(); setProperty(1); });
 afterEach(() => { setProperty(undefined); db.stop(); });
-const sql = <T>(s: string, p: unknown[] = []) => transaction(tx => tx.query<T>(s, p));
+const sql = <T>(s: string, p: SqlValue[] = []) => transaction(tx => tx.query<T>(s, p));
 const settings = { capacity: 25, hourlyRateCents: 400, nightlyRateCents: 2500, hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 12, overnightDurations: [1, 2], timezone: 'America/Chicago', reminderMinutes: 30, notifyExpiring: true, notifyExpired: true };
 const key = (overrides: Partial<Parameters<typeof saveStripeAccount>[1]> = {}) => transaction(tx => saveStripeAccount(tx, { ciphertext: 'key', livemode: false, stripeAccountId: 'acct_one', checkedAt: tx.now, chargesEnabled: true, disabledReason: null, staffId: 'user_staff', ...overrides }));
 const webhook = () => transaction(tx => saveStripeWebhook(tx, { ciphertext: 'key', webhookEndpointId: 'we_one', webhookSecretCiphertext: 'secret', webhookUrl: 'https://example.com/hook' }));
@@ -138,9 +138,10 @@ test('direct SQL enforces one Stripe account per property', () => {
  VALUES(current_property(),'other',0,'acct_one',$1)`, ['2099-01-01T00:00:00.000Z'])).toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_UNIQUE', message: 'UNIQUE constraint failed: stripe_accounts.stripe_account_id' }));
 });
 test('scoped first-time settings use property timezone and defaults without overwriting a saved lot', () => {
+  setProperty(101);
   sql('DELETE FROM main.settings WHERE property_id=current_property()');
   transaction(tx => createLot(tx, { capacity: 8, hourlyRateCents: 300, nightlyRateCents: 2000, lotName: 'Public lot' }, 'user_staff'));
-  expect(sql('SELECT timezone,capacity,hourly_max_hours,overnight_durations FROM settings')).toEqual([{ timezone: 'America/New_York', capacity: 8, hourlyMaxHours: 12, overnightDurations: [1, 2, 3, 4, 5, 7] }]);
+  expect(sql('SELECT timezone,capacity,hourly_rate_cents,nightly_rate_cents,reminder_minutes,hourly_max_hours,overnight_durations FROM settings')).toEqual([{ timezone: 'America/Los_Angeles', capacity: 8, hourlyRateCents: 300, nightlyRateCents: 2000, reminderMinutes: 30, hourlyMaxHours: 12, overnightDurations: [1, 2, 3, 4, 5, 7] }]);
   const before = sql('SELECT * FROM settings'); transaction(tx => createLot(tx, { capacity: 50, hourlyRateCents: 500, nightlyRateCents: 3000, lotName: 'Other' }, 'user_staff')); expect(sql('SELECT * FROM settings')).toEqual(before);
 });
 test('removal clears every row for that email, at any property', () => {

@@ -1,8 +1,8 @@
 ﻿import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { Client, type ClientBase, type Pool } from 'pg';
 import { isPropertySlug } from '../lib/property-slug';
-import { connectionOptions } from './setup-supabase';
+import { addProperty } from '../lib/server/property-records';
+import { closeDatabase, openDatabase, transactionAcrossProperties } from '../lib/sqlite';
 
 type PropertyInput = { slug: string; name: string; timezone: string; logo?: { bytes: Buffer; type: string } };
 
@@ -31,30 +31,17 @@ function readLogo(file: string): { bytes: Buffer; type: string } {
   return { bytes, type };
 }
 
-export async function addProperty(client: ClientBase | Pool, input: PropertyInput): Promise<'created' | 'unchanged'> {
-  const { slug, name, timezone } = parseProperty([input.slug, input.name, input.timezone]);
-  const added = await client.query(`INSERT INTO public.properties(slug,name,timezone,logo,logo_type) VALUES ($1,$2,$3,$4,$5)
-    ON CONFLICT (slug) DO NOTHING RETURNING id`, [slug, name, timezone, input.logo?.bytes ?? null, input.logo?.type ?? null]);
-  if (added.rowCount) return 'created';
-  if (input.logo) {
-    await client.query('UPDATE public.properties SET logo=$2,logo_type=$3 WHERE slug=$1', [slug, input.logo.bytes, input.logo.type]);
-    return 'unchanged';
-  }
-  const { rows: [property] } = await client.query('SELECT name,timezone FROM public.properties WHERE slug=$1', [slug]);
-  if (property?.name === name && property.timezone === timezone) return 'unchanged';
-  throw new Error(`A property with slug "${slug}" already exists with different details.`);
-}
-
 async function main() {
   const input = parseProperty(process.argv.slice(2));
   if (existsSync('.env.local')) process.loadEnvFile('.env.local');
-  const client = new Client(connectionOptions(process.env));
+  const file = process.env.DATABASE_FILE;
+  if (!file) throw new Error('DATABASE_FILE is required.');
+  openDatabase(file);
   try {
-    await client.connect();
-    const outcome = await addProperty(client, input);
+    const outcome = transactionAcrossProperties(tx => addProperty(tx, input));
     console.log(outcome === 'created' ? `Added ${input.name}.` : input.logo ? `Saved the logo for ${input.slug}.` : `${input.name} already exists with these details.`);
   } finally {
-    await client.end();
+    closeDatabase();
   }
 }
 

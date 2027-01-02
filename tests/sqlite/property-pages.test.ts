@@ -1,37 +1,30 @@
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { RESERVED_SLUGS } from '../../lib/property-slug';
-import { query } from '../../lib/db';
+import { transaction } from '../../lib/sqlite';
 import { listLiveProperties, propertyBrand, propertyLogo, withPropertySlug } from '../../lib/server/property-scope';
 import { listSetupProperties, setupProperty } from '../../lib/server/auth';
-import { runMigration } from '../../scripts/setup-supabase';
-import { seedOtherProperties, startDatabase } from './harness';
+import { startDatabase } from './harness';
+import { openSql } from './sql';
 
-let db: Awaited<ReturnType<typeof startDatabase>>;
-beforeAll(async () => {
-  db = await startDatabase('0023_property_pages.sql');
-  const client = await db.ownerPool.connect();
-  try {
-    await client.query('BEGIN');
-    await runMigration(client, await readFile('supabase/migrations/0023_property_pages.sql', 'utf8'));
-    await client.query('COMMIT');
-  } catch (error) { await client.query('ROLLBACK'); throw error; }
-  finally { client.release(); }
-  await seedOtherProperties(db.ownerPool);
-  await db.ownerPool.query('UPDATE properties SET logo=$1,logo_type=$2 WHERE id=101', [Buffer.from([137,80,78,71,13,10,26,10]), 'image/png']);
-  vi.stubEnv('DATABASE_URL', `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
+beforeEach(() => {
+  db = startDatabase();
+  sql = openSql(db.file);
+  sql.query('UPDATE main.properties SET logo=$1,logo_type=$2 WHERE id=101', [Buffer.from([137,80,78,71,13,10,26,10]), 'image/png']);
 });
-afterAll(async () => { vi.unstubAllEnvs(); await db?.stop(); });
+afterEach(() => { sql.close(); db.stop(); });
 
 test('the root lists only properties with a saved lot, with their logo flag', async () => {
-  await db.ownerPool.query("INSERT INTO properties(id,slug,name,timezone) VALUES (104,'not-set-up','Not Set Up','UTC')");
-  const { rows } = await db.ownerPool.query('SELECT p.slug FROM properties p JOIN settings s ON s.property_id=p.id');
+  sql.query("INSERT INTO main.properties(id,slug,name,timezone,created_at) VALUES (104,'not-set-up','Not Set Up','UTC',at(0))");
+  const { rows } = sql.query('SELECT p.slug FROM main.properties p JOIN main.settings s ON s.property_id=p.id');
   expect(rows.length).toBeGreaterThan(1);
   const live = await listLiveProperties();
   expect(live.map(property => property.slug).sort()).toEqual(rows.map(row => row.slug).sort());
   expect(live.some(property => property.slug === 'not-set-up')).toBe(false);
   expect(live.filter(property => property.hasLogo).map(property => property.slug)).toEqual(
-    (await db.ownerPool.query('SELECT slug FROM properties WHERE id=101')).rows.map(row => row.slug));
+    sql.query('SELECT slug FROM main.properties WHERE id=101').rows.map(row => row.slug));
 });
 
 test('the property picker and setup header read each property\'s logo flag', async () => {
@@ -42,22 +35,22 @@ test('the property picker and setup header read each property\'s logo flag', asy
 });
 
 test('SQL and TypeScript reserve exactly the same addresses', async () => {
-  const sql = await readFile('supabase/migrations/0023_property_pages.sql', 'utf8');
-  const list = sql.split('slug NOT IN (')[1].split(')')[0];
+  const schema = await readFile('drizzle/0000_init.sql', 'utf8');
+  const list = schema.split('slug NOT IN (')[1].split(')')[0];
   expect([...list.matchAll(/'([^']+)'/g)].map(match => match[1])).toEqual([...RESERVED_SLUGS]);
   for (const slug of RESERVED_SLUGS) {
-    await expect(db.ownerPool.query('INSERT INTO properties(slug,name,timezone) VALUES ($1,$2,$3)', [slug, 'Reserved', 'UTC']))
-      .rejects.toMatchObject({ code: '23514' });
+    expect(() => sql.query('INSERT INTO main.properties(slug,name,timezone,created_at) VALUES ($1,$2,$3,at(0))', [slug, 'Reserved', 'UTC']))
+      .toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_CHECK' }));
   }
 });
 
 test('logos require paired safe types and at most 256 KB', async () => {
   for (const [logo, type] of [[Buffer.alloc(262145), 'image/png'], [Buffer.from('<svg/>'), 'image/svg+xml'],
     [Buffer.from('png'), null], [null, 'image/png']]) {
-    await expect(db.ownerPool.query('UPDATE properties SET logo=$1,logo_type=$2 WHERE id=101', [logo, type]))
-      .rejects.toMatchObject({ code: '23514' });
+    expect(() => sql.query('UPDATE main.properties SET logo=$1,logo_type=$2 WHERE id=101', [logo, type]))
+      .toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_CHECK', message: expect.stringContaining('properties_logo_check') }));
   }
-  await db.ownerPool.query('UPDATE properties SET logo=$1,logo_type=$2 WHERE id=101', [Buffer.alloc(262144), 'image/webp']);
+  sql.query('UPDATE main.properties SET logo=$1,logo_type=$2 WHERE id=101', [Buffer.alloc(262144), 'image/webp']);
   expect(await propertyLogo('other-101')).toEqual({ bytes: Buffer.alloc(262144), type: 'image/webp' });
   expect(await propertyLogo('other-102')).toBeUndefined();
   expect(await propertyLogo('unknown-property')).toBeUndefined();
@@ -67,7 +60,7 @@ test('logos require paired safe types and at most 256 KB', async () => {
 test('slug lookup scopes brand and queries to the selected seeded property', async () => {
   for (const id of [101, 102, 103]) {
     await withPropertySlug(`other-${id}`, async () => {
-      expect(await query('SELECT id FROM properties')).toEqual([{ id }]);
+      expect(transaction(tx => tx.query('SELECT id FROM properties'))).toEqual([{ id }]);
       expect(await propertyBrand()).toEqual({ slug: `other-${id}`, name: `Other ${id}`, hasLogo: id === 101 });
     });
   }

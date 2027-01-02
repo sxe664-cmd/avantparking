@@ -3,14 +3,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { useTestProperty } from '../../lib/db';
 import { settleOrder, voidOrder } from '../../lib/server/booking';
 import { claimPendingRefunds, dueAutomaticRefunds, ensureAutoRefund, findStripeRefund, finishRefund, recordExternalRefund, requestRefund } from '../../lib/server/refund-records';
-import { transaction, transactionAcrossProperties } from '../../lib/sqlite';
+import { transaction, transactionAcrossProperties, type SqlValue } from '../../lib/sqlite';
 import type { OrderStatus, Refund, RefundStatus } from '../../lib/types';
 import { startDatabase } from './harness';
 
 let db: ReturnType<typeof startDatabase>;
 const now = '2026-12-21T19:00:00.000Z';
 const staffId = 'user_desk';
-const sql = <T>(statement: string, params?: unknown[]) => transaction(tx => tx.query<T>(statement, params));
+const sql = <T>(statement: string, params?: SqlValue[]) => transaction(tx => tx.query<T>(statement, params));
 const refunds = () => sql<Refund>('SELECT * FROM refunds ORDER BY stripe_refund_id,id');
 const refunded = () => sql<{ total: number }>("SELECT coalesce(sum(amount_cents),0) AS total FROM refunds WHERE status='succeeded'")[0].total;
 

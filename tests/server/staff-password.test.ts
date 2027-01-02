@@ -2,8 +2,10 @@ import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
 
-const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
+const { cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
   const cookies = new Map<string, string>();
   const cookieWrites: { name: string; value: string }[] = [];
   const cookieStore = {
@@ -14,12 +16,12 @@ const { query, cookieStore, cookieWrites, cookies } = vi.hoisted(() => {
       else cookies.set(name, value);
     },
   };
-  return { query: vi.fn(), cookieStore, cookieWrites, cookies };
+  return { cookieStore, cookieWrites, cookies };
 });
 
 vi.mock("next/headers", () => ({ cookies: async () => cookieStore }));
-vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query, unscopedQuery: query, withProperty: (_id: number, fn: () => Promise<unknown>) => fn() }));
 
+let db: ReturnType<typeof startDatabase>;
 let changePassword: typeof import("@/app/staff/(app)/settings/actions").changePassword;
 let setPassword: typeof import("@/app/staff/set-password/actions").setPassword;
 let SetPasswordPage: typeof import("@/app/staff/set-password/page").default;
@@ -121,10 +123,14 @@ beforeAll(async () => {
 beforeEach(() => {
   cookies.clear();
   cookieWrites.length = 0;
-  query.mockImplementation(async (sql: string, [id]: string[] = []) => sql.includes("settings") ? [{ id: 1, lotSaved: true, completed: true }] : id === staff.userId ? [staff] : []);
+  db = startDatabase();
+  const sql = openSql(db.file);
+  sql.query("UPDATE main.properties SET setup_completed_at=at(0) WHERE id=1");
+  sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,1)", [staff.userId, staff.email]);
+  sql.close();
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); db.stop(); });
 afterAll(() => vi.unstubAllEnvs());
 
 describe("staff password setup", () => {

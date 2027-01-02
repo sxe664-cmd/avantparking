@@ -2,7 +2,7 @@ import "server-only";
 import { reportIncident } from "./incidents";
 import { isIPv4 } from "node:net";
 import nodemailer from "nodemailer";
-import { query } from "../db";
+import { transaction } from "../sqlite";
 import { AppError } from "./errors";
 
 export const SMTP_SEND_TIMEOUT_MS = 10_000;
@@ -21,9 +21,7 @@ export async function sendAccountEmail(message: {
   if (!login || !password || !address) {
     throw new AppError("mail_not_configured", "Email is not configured. Contact your administrator.");
   }
-  const [property] = await query<{ name: string }>(`
-    SELECT p.name FROM properties p WHERE p.id=current_property_id()
-  `);
+  const [property] = transaction(tx => tx.query<{ name: string }>("SELECT name FROM properties"));
   if (!property) throw new AppError("configuration_error", "Parking property is missing.");
   const override = process.env.SMTP_HOST?.trim().toLowerCase() ?? "";
   const loopback = override === "localhost" || override === "::1" || override === "[::1]"

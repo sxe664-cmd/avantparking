@@ -2,7 +2,8 @@ import { test as base, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { readFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import Database from 'better-sqlite3';
+import { openSql } from '../sqlite/sql';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { formatInTimeZone } from 'date-fns-tz';
@@ -33,7 +34,8 @@ const test = base.extend<{ browserErrors: void }>({
 });
 
 const signupPassword = `signup-${randomUUID()}`;
-let pool: Pool;
+let databaseFile: string;
+let sql: ReturnType<typeof openSql>;
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
   const errors: string[] = [];
@@ -44,10 +46,11 @@ test.beforeAll(async ({ browser }) => {
     await waitForHydration(page);
     expect(errors, 'Browser errors and hydration warnings').toEqual([]);
   } finally { await page.close(); }
-  pool = new Pool({ connectionString: JSON.parse(await readFile('artifacts/local-stack.json','utf8')).databaseUrl });
+  databaseFile = JSON.parse(await readFile('artifacts/local-stack.json','utf8')).databaseFile;
+  sql = openSql(databaseFile);
   await mkdir('artifacts/screenshots',{recursive:true});
 });
-test.afterAll(async () => { await pool?.end(); });
+test.afterAll(() => { sql?.close(); });
 async function waitForHydration(page: Page) {
   // Next exposes this flag when the local server runs with __NEXT_TEST_MODE.
   await page.waitForFunction(() => '__NEXT_HYDRATED' in window && window.__NEXT_HYDRATED === true);
@@ -203,13 +206,13 @@ test('purchase hourly, confirmation link, extension, overnight and responsive gu
   await capture(permitPage, 'permit-from-email');
   await guest.close();
   await expect(page.getByRole('checkbox', { name: 'I agree to the terms' })).toHaveCount(0);
-  const before=(await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at;
+  const before=sql.query<{ ends_at: string }>("select ends_at from permits where plate='E2EHOUR'").rows[0].ends_at;
   await dial.press('ArrowRight');
   await expect(dial).toHaveAttribute('aria-valuetext', '1 hour 15 minutes');
   await page.getByRole('button',{name:/Pay for extension/}).click(); await pay(page);
-  expect((await pool.query("select ends_at from permits where plate='E2EHOUR'")).rows[0].ends_at.getTime() - before.getTime()).toBe(4_500_000);
+  expect(Date.parse(sql.query<{ ends_at: string }>("select ends_at from permits where plate='E2EHOUR'").rows[0].ends_at) - Date.parse(before)).toBe(4_500_000);
   await expect.poll(async()=>(await emails()).some(e=>e.subject==='Parking extended'&&e.text.includes('E2EHOUR'))).toBe(true);
-  await purchase(page,'E2ENIGHT',true); await pay(page); expect((await pool.query("select mode,status from permits where plate='E2ENIGHT'")).rows[0]).toEqual({mode:'overnight',status:'active'});
+  await purchase(page,'E2ENIGHT',true); await pay(page); expect(sql.query("select mode,status from permits where plate='E2ENIGHT'").rows[0]).toEqual({mode:'overnight',status:'active'});
 });
 
 test('a guest who taps before the page scripts run still reaches checkout, and the permit address stays private',async({page})=>{
@@ -229,12 +232,12 @@ test('a guest who taps before the page scripts run still reaches checkout, and t
 });
 test('cancel and decline never activate; capacity full; tampered token 404',async({page,request})=>{
   await purchase(page,'E2EUNPAY'); await page.getByRole('button',{name:'Decline',exact:true}).click(); await expect(page.getByRole('heading',{name:/card declined/})).toBeVisible();
-  expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('pending');
+  expect(sql.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1").rows[0].status).toBe('pending');
   await page.getByRole('link',{name:'Try again'}).click(); await page.getByRole('button',{name:'Cancel',exact:true}).click(); await expect(page.getByText('Payment pending',{exact:true})).toBeVisible(); await capture(page,'pending');
   await page.getByRole('button',{name:'Release my space'}).click(); await expect(page.getByText('Payment not completed',{exact:true})).toBeVisible();
-  expect((await pool.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1")).rows[0].status).toBe('void');
-  const original=(await pool.query('select capacity from settings')).rows[0].capacity;
-  try { await pool.query('update settings set capacity=1'); await page.goto('/sense28'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {await pool.query('update settings set capacity=$1',[original]);}
+  expect(sql.query("select status from permits where plate='E2EUNPAY' order by created_at desc limit 1").rows[0].status).toBe('void');
+  const original=sql.query('select capacity from settings').rows[0].capacity;
+  try { sql.query('update main.settings set capacity=1 where property_id=1'); await page.goto('/sense28'); await page.getByLabel('License plate').fill('E2EFULL'); await page.getByLabel('Vehicle make').fill('Toyota'); await page.getByLabel('Email address').fill('full@example.test'); await page.getByRole('checkbox', { name: 'I agree to the terms' }).check(); await page.getByRole('button',{name:/Continue to payment/}).click(); await expect(page.locator('p[role=alert]')).toContainText(/Parking is (currently )?full/); } finally {sql.query('update main.settings set capacity=$1 where property_id=1',[original]);}
   const response=await request.get('/p/11111111-1111-4111-8111-111111111111.tampered', { headers:{ Accept:'text/html' } }); expect(response.status()).toBe(404);
 });
 
@@ -336,13 +339,13 @@ test('staff vehicle correction, manual and complimentary, extension, refund, can
   await expect(detail.getByText('Sent', { exact:true })).toHaveCount(2);
   await expect(detail.getByText(/· 1 attempt$/)).toHaveCount(2);
   await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByLabel(/room|color/i)).toHaveCount(0); await page.getByLabel('License plate',{exact:true}).fill('E2EFIXED'); await page.getByRole('button',{name:'Correct vehicle',exact:true}).click(); await expect(page.getByText('Vehicle updated.',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Extend permit',exact:true}).click(); const settings=(await pool.query('select timezone from settings')).rows[0]; await page.getByLabel(/New end time/).fill(formatInTimeZone(new Date(Date.now()+86400000*3),settings.timezone,"yyyy-MM-dd'T'HH:mm")); await page.getByLabel('Amount collected (USD)').fill('3.00'); await page.getByLabel('Note',{exact:true}).fill('E2E desk extension'); await page.getByRole('button',{name:'Extend permit',exact:true}).click(); await expect(page.getByText('Permit extended.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Extend permit',exact:true}).click(); const settings=sql.query('select timezone from settings').rows[0]; await page.getByLabel(/New end time/).fill(formatInTimeZone(new Date(Date.now()+86400000*3),settings.timezone,"yyyy-MM-dd'T'HH:mm")); await page.getByLabel('Amount collected (USD)').fill('3.00'); await page.getByLabel('Note',{exact:true}).fill('E2E desk extension'); await page.getByRole('button',{name:'Extend permit',exact:true}).click(); await expect(page.getByText('Permit extended.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Refund',exact:true}).first().click(); await page.getByLabel('Refund amount (USD)').fill('1.00'); await page.getByLabel('Reason',{exact:true}).fill('E2E refund'); await page.getByRole('button',{name:'Refund payment',exact:true}).click(); await expect(page.getByText('Refund request recorded.',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await page.getByLabel('Reason',{exact:true}).fill('E2E cancellation'); await page.getByRole('button',{name:'Cancel permit',exact:true}).click(); await expect(page.getByText('Permit cancelled.',{exact:true})).toBeVisible();
   const confirmation=(await emails()).find(e=>e.text.includes('E2EHOUR'))!; const link=confirmation.text.split(/\s+/).find(value => value.startsWith(`${urls.app}/p/`))!; const guest=await page.context().newPage(); await guest.goto(link); await expect(guest.getByText('Cancelled',{exact:true})).toBeVisible(); await capture(guest,'cancelled'); await guest.close();
-  for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await expect(dialog.getByLabel(/room|color/i)).toHaveCount(0); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect((await pool.query('select status,source from permits where plate=$1',[plate])).rows[0]).toEqual({status:'active',source}); }
+  for(const [plate,source,amount] of [['E2EMANUL','manual','7.00'],['E2ECOMP','complimentary','0']] as const) {await page.goto('/staff'); await waitForHydration(page); await page.getByRole('button',{name:'New permit',exact:true}).click(); await expect(page.getByRole('dialog')).toBeVisible(); if(source==='manual') await capture(page,'new-permit',true); const dialog=page.getByRole('dialog'); await dialog.getByLabel('Permit type').selectOption(source); await expect(dialog.getByLabel(/room|color/i)).toHaveCount(0); await dialog.getByLabel('Guest email').fill('desk@example.test'); await dialog.getByLabel('License plate',{exact:true}).fill(plate); if(source==='manual')await dialog.getByLabel('Amount collected (USD)').fill(amount); await dialog.getByRole('button',{name:'Create permit',exact:true}).click(); await expect(dialog).not.toBeVisible(); expect(sql.query('select status,source from permits where plate=$1',[plate]).rows[0]).toEqual({status:'active',source}); }
   // Hand calculation: hourly initial + hourly extension + overnight + the early-tap permit + desk extension $3 + manual $7 - refund $1.
-  const orders=(await pool.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT','E2EEARLY') and o.method='stripe' and o.status='paid'")).rows;
+  const orders=sql.query("select amount_cents from orders o join permits p on p.id=o.permit_id where p.plate in ('E2EFIXED','E2ENIGHT','E2EEARLY') and o.method='stripe' and o.status='paid'").rows;
   const expected=orders.reduce((sum,row)=>sum+row.amount_cents,0)+300+700-100;
   await page.goto('/staff'); await expect(page.getByLabel('Parking metrics')).toContainText(`$${(expected/100).toFixed(2)}`);
   await expect(page.getByRole('columnheader', { name: 'Vehicle', exact: true })).toBeVisible();
@@ -379,9 +382,9 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
   await expect(page.getByLabel('Longest stay (hours)')).toBeVisible();
   const downloadEvent=page.waitForEvent('download'); await page.getByRole('link',{name:'Download PNG'}).click(); const download=await downloadEvent; await download.saveAs('artifacts/guest-parking-qr.png');
   const before=await readFile('artifacts/guest-parking-qr.png'); const png=PNG.sync.read(before); expect(jsQR(new Uint8ClampedArray(png.data),png.width,png.height)?.data).toBe(`${urls.app}/sense28`);
-  const snapshot=(await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows;
+  const snapshot=sql.query('select id,unit_rate_cents,amount_cents from orders order by id').rows;
   await page.getByLabel('Hourly rate (USD)').fill('9.00'); await page.getByRole('button',{name:'Save settings',exact:true}).click(); await expect(page.getByRole('status').filter({ hasText:'Settings saved.' })).toBeVisible();
-  expect((await pool.query('select id,unit_rate_cents,amount_cents from orders order by id')).rows).toEqual(snapshot);
+  expect(sql.query('select id,unit_rate_cents,amount_cents from orders order by id').rows).toEqual(snapshot);
   await page.reload(); const href=await page.getByRole('link',{name:'Download PNG'}).getAttribute('href'); expect(Buffer.from(href!.split(',')[1],'base64')).toEqual(before);
   await page.goto('/sense28'); await expect(page.locator('form')).toContainText('$9.00');
   await page.goto('/staff/signage'); await expect(page.getByText('Enter your plate and email',{exact:true})).toBeVisible(); await capture(page,'signage'); await page.emulateMedia({media:'print'}); await capture(page,'signage-print');
@@ -396,7 +399,16 @@ test('settings new rates preserve existing orders; QR download decodes and bytes
 });
 
 test('cron expiring and expired emails sent exactly once across two runs',async({request})=>{
-  await pool.query("update permits set ends_at=now()+interval '5 minutes' where plate='E2EMANUL'; update permits set starts_at=now()-interval '1 hour', ends_at=now()-interval '5 minutes' where plate='E2ECOMP'; update settings set notify_expiring=true,notify_expired=true");
+  sql.query('BEGIN IMMEDIATE');
+  try {
+    sql.query("update main.permits set ends_at=at(300) where property_id=1 and plate='E2EMANUL'");
+    sql.query("update main.permits set starts_at=at(-3600), ends_at=at(-300) where property_id=1 and plate='E2ECOMP'");
+    sql.query("update main.settings set notify_expiring=1,notify_expired=1 where property_id=1");
+    sql.query('COMMIT');
+  } catch (error) {
+    sql.query('ROLLBACK');
+    throw error;
+  }
   const run=()=>request.post('/api/cron',{headers:{Authorization:'Bearer local-fake-cron-secret'}});
   expect((await run()).ok()).toBe(true); const first=await emails(); expect((await run()).ok()).toBe(true); expect(await emails()).toEqual(first);
   expect(first.filter(e=>e.subject==='Your parking expires soon'&&e.text.includes('E2EMANUL'))).toHaveLength(1);
@@ -427,13 +439,13 @@ test('remembered parking survives reload, stays private to the browser, and expi
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText(/Extension not paid/)).toBeVisible();
   // starts_at moves too: the database requires ends_at > starts_at.
-  await pool.query("update permits set starts_at=now()-interval '1 hour',ends_at=now()-interval '1 second' where plate='E2ERET'");
+  sql.query("update main.permits set starts_at=at(-3600),ends_at=at(-1) where property_id=1 and plate='E2ERET'");
   await page.goto('/sense28');
   await expect(page.getByRole('link', { name: /Finish your payment.*E2ERET/ })).toBeVisible();
-  await pool.query("update orders set hold_expires_at=now()-interval '1 second' where status='pending' and permit_id=(select id from permits where plate='E2ERET')");
+  sql.query("update main.orders set hold_expires_at=at(-1) where property_id=1 and status='pending' and permit_id=(select id from permits where plate='E2ERET')");
   await page.goto('/sense28');
   await expect(remembered).toHaveCount(0);
-  await pool.query("update permits set ends_at=now()+interval '1 hour',status='cancelled' where plate='E2ERET'");
+  sql.query("update main.permits set ends_at=at(3600),status='cancelled' where property_id=1 and plate='E2ERET'");
   await page.reload();
   await expect(remembered).toHaveCount(0);
 });
@@ -461,7 +473,7 @@ test('permit countdown advances and expiry updates the status by itself', async 
   await page.goBack();
   await page.waitForTimeout(1_500);
   expect(before - await secondsLeft()).toBeGreaterThanOrEqual(6);
-  await pool.query("update permits set ends_at=now()+interval '8 seconds' where plate='E2ECLOCK'");
+  sql.query("update main.permits set ends_at=at(8) where property_id=1 and plate='E2ECLOCK'");
   await page.reload();
   await expect(countdown).toBeVisible();
   await expect(page.getByText('Expired', { exact: true })).toBeVisible({ timeout: 20_000 });
@@ -514,8 +526,8 @@ test('the open dashboard shows new cars and time left by itself and keeps what s
   await purchase(guest, 'E2EHOLD');
   await guest.context().close();
   const row = page.locator('tr', { hasText: 'E2ELIVE' });
-  const endIn = (minutes: number) => pool.query(
-    "UPDATE permits SET starts_at=now()-interval '2 hours', ends_at=now()+make_interval(mins=>$1) WHERE plate='E2ELIVE'", [minutes]);
+  const endIn = (minutes: number) => sql.query(
+    "UPDATE main.permits SET starts_at=at(-7200), ends_at=at($1 * 60) WHERE property_id=1 AND plate='E2ELIVE'", [minutes]);
   await expect(row).toHaveCount(0);
   await page.clock.fastForward(31_000);
   await expect(row).toContainText(/(1h 0m|59m) left/);
@@ -625,26 +637,30 @@ base('the open dashboard comes back by itself after a database outage', async ({
   await waitForHydration(page);
   const search = page.getByLabel('Search by plate, email or code');
   const stale = page.getByText(/Not updating/);
-  const down = () => pool.query('ALTER TABLE staff RENAME TO staff_down');
-  const up = () => pool.query('ALTER TABLE staff_down RENAME TO staff');
-  // A screen that is already open keeps its list and says it is old.
-  await down();
+  // SQLite validates schema changes against this connection's temp views, so use a connection without them.
+  const outage = new Database(databaseFile, { fileMustExist: true });
   try {
+    const down = () => outage.exec('ALTER TABLE main.staff RENAME TO staff_down');
+    const up = () => outage.exec('ALTER TABLE main.staff_down RENAME TO staff');
+    // A screen that is already open keeps its list and says it is old.
+    down();
+    try {
+      await page.clock.fastForward(31_000);
+      await expect(stale).toBeVisible();
+      await expect(search).toBeVisible();
+    } finally { up(); }
     await page.clock.fastForward(31_000);
-    await expect(stale).toBeVisible();
+    await expect(stale).toBeHidden();
+    // A screen opened during the outage shows the error page, then recovers.
+    down();
+    try {
+      await page.goto('/staff');
+      await expect(page.getByRole('heading', { name: 'We can’t reach the parking system' })).toBeVisible();
+      await page.waitForLoadState('networkidle');
+    } finally { up(); }
+    await page.clock.fastForward(31_000);
     await expect(search).toBeVisible();
-  } finally { await up(); }
-  await page.clock.fastForward(31_000);
-  await expect(stale).toBeHidden();
-  // A screen opened during the outage shows the error page, then recovers.
-  await down();
-  try {
-    await page.goto('/staff');
-    await expect(page.getByRole('heading', { name: 'We can’t reach the parking system' })).toBeVisible();
-    await page.waitForLoadState('networkidle');
-  } finally { await up(); }
-  await page.clock.fastForward(31_000);
-  await expect(search).toBeVisible();
+  } finally { outage.close(); }
 });
 
 // Plain test: the browser logs the 502 this journey is about.
@@ -676,9 +692,9 @@ base('a gateway error during a refresh keeps the open form and updating resumes'
 
 test('staff signup confirms a work email, sets up the second property, and skips setup for the next staff member', async ({ page, request }) => {
   test.setTimeout(120_000);
-  await pool.query(`INSERT INTO properties(id, slug, name, timezone) VALUES(2, 'signup-property', 'Signup Property', 'America/New_York')`);
-  await pool.query(`INSERT INTO permits(property_id, plate, make, email, mode, status, source, starts_at, ends_at)
-    VALUES(1, 'FIRSTLOT', 'Toyota', 'firstlot@example.test', 'hourly', 'active', 'manual', now(), now() + interval '1 hour')`);
+  sql.query(`INSERT INTO main.properties(id, slug, name, timezone, created_at) VALUES(2, 'signup-property', 'Signup Property', 'America/New_York', at(0))`);
+  sql.query(`INSERT INTO main.permits(id, code, property_id, plate, make, email, mode, status, source, starts_at, ends_at, created_at)
+    VALUES(uuid(), 'FIRSTLOT', 1, 'FIRSTLOT', 'Toyota', 'firstlot@example.test', 'hourly', 'active', 'manual', at(0), at(3600), at(0))`);
   const password = signupPassword;
 
   async function signUp(email: string) {
@@ -780,9 +796,9 @@ test('staff signup confirms a work email, sets up the second property, and skips
 
 
 test('a second property address shows its own brand and rates and books its own lot', async ({ page }) => {
-  await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(2,'signup-property','Signup Property','America/New_York') ON CONFLICT(id) DO NOTHING");
-  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
-    VALUES(2,2,12,1234,1950,4,ARRAY[1,2,3],'America/New_York',30)
+  sql.query("INSERT INTO main.properties(id,slug,name,timezone,created_at) VALUES(2,'signup-property','Signup Property','America/New_York',at(0)) ON CONFLICT(id) DO NOTHING");
+  sql.query(`INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
+    VALUES(2,2,12,1234,1950,4,'[1,2,3]','America/New_York',30)
     ON CONFLICT(id) DO UPDATE SET hourly_rate_cents=1234`);
   await login(page, 'signup-second@avantstay.com', signupPassword);
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
@@ -815,10 +831,10 @@ test('a second property address shows its own brand and rates and books its own 
   expect(await (await page.request.get(`${urls.stripe}/__test/webhook-deliveries`)).json()).toContainEqual({
     url: `${urls.app}/api/stripe/webhook/signup-property`, eventType: 'checkout.session.completed', sessionId, status: 200,
   });
-  expect((await pool.query("SELECT status FROM orders WHERE stripe_session_id=$1", [sessionId])).rows).toEqual([{ status: 'paid' }]);
+  expect(sql.query("SELECT status FROM main.orders WHERE property_id=2 AND stripe_session_id=$1", [sessionId]).rows).toEqual([{ status: 'paid' }]);
   await page.goto(paid.headers().location);
   await expect(page.getByText('Active', { exact: true })).toBeVisible();
-  expect((await pool.query("SELECT property_id FROM permits WHERE plate='SECONDLT'")).rows).toEqual([{ property_id: 2 }]);
+  expect(sql.query("SELECT property_id FROM main.permits WHERE plate='SECONDLT'").rows).toEqual([{ property_id: 2 }]);
   await expect(page.getByText('Signup Property', { exact: true })).toBeVisible();
   await page.goto('/sense28');
   await expect(page.getByRole('navigation', { name: 'Your parking' })).toHaveCount(0);
@@ -836,10 +852,11 @@ test('a property that took payments keeps its Stripe account, and a restricted l
   await page.getByRole('button', { name: 'Save payment settings', exact: true }).click();
   await expect(appAlert(page)).toContainText('This property already takes payments through another Stripe account. Contact support to switch.');
   // A lot whose Stripe account cannot charge shows the refusal before the guest types anything.
-  await pool.query("INSERT INTO properties(id,slug,name,timezone) VALUES(3,'restricted-lot','Restricted Lot','America/New_York') ON CONFLICT(id) DO NOTHING");
-  await pool.query(`INSERT INTO settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
-    VALUES(3,3,5,500,1500,2,ARRAY[1],'America/New_York',30) ON CONFLICT(id) DO NOTHING`);
-  await pool.query(`INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,charges_enabled,details_reason) VALUES(3,$1,false,false,'requirements.past_due')
+  sql.query("INSERT INTO main.properties(id,slug,name,timezone,created_at) VALUES(3,'restricted-lot','Restricted Lot','America/New_York',at(0)) ON CONFLICT(id) DO NOTHING");
+  sql.query(`INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,overnight_durations,timezone,reminder_minutes)
+    VALUES(3,3,5,500,1500,2,'[1]','America/New_York',30) ON CONFLICT(id) DO NOTHING`);
+  sql.query(`INSERT INTO main.stripe_accounts(property_id,secret_key_ciphertext,livemode,charges_enabled,details_reason,updated_at)
+    VALUES(3,$1,0,0,'requirements.past_due',at(0))
     ON CONFLICT(property_id) DO NOTHING`, [encryptAccountSecret(fakeStripe.restrictedKey, 'stripe:3:secret-key', accountEncryptionKey(fakeStripe.accountSecret))]);
   await page.goto('/restricted-lot');
   await expect(page.getByText('This lot is not taking payments yet.', { exact: true })).toBeVisible();

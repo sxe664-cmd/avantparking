@@ -1,5 +1,5 @@
 "use server";
-import { query } from "@/lib/db";
+import { transaction } from "@/lib/sqlite";
 import { requireCheckoutCharges } from "@/lib/server/checkout";
 import { mailConfigured } from "@/lib/server/mail-account";
 import { sendPayLinkEmail } from "@/lib/server/email";
@@ -10,6 +10,7 @@ import { z } from "zod";
 import { withStaff } from "@/lib/server/auth";
 import { AppError } from "@/lib/server/errors";
 import { cancelPermit, createStaffPermit, refundOrder, staffExtend, updateVehicle } from "@/lib/server/staff";
+import * as staffRecords from "@/lib/server/staff-records";
 import type { ActionResult } from "@/lib/types";
 import { cancelSchema, refundSchema, staffCreateSchema, staffExtendSchema, vehicleUpdateSchema } from "@/lib/validation";
 
@@ -34,15 +35,7 @@ export async function sendPayLink(input: unknown): Promise<ActionResult<void>> {
     // Reserve before SMTP so concurrent sends and lost delivery responses cannot bypass the limit.
     const actor = uuid.parse(userId);
     try {
-      await query(`DO $pay_link$ BEGIN
-        PERFORM 1 FROM properties WHERE id=current_property_id() FOR UPDATE;
-        IF (SELECT count(*) FROM audit_events WHERE action='pay_link_sent'
-          AND created_at > clock_timestamp() - interval '1 hour') >= 30 THEN
-          RAISE EXCEPTION 'pay_link_rate_limited';
-        END IF;
-        INSERT INTO audit_events(permit_id,actor,action,details,created_at)
-          VALUES(NULL,'${actor}','pay_link_sent','{}'::jsonb,clock_timestamp());
-      END $pay_link$`);
+      transaction(tx => staffRecords.claimPayLink(tx, actor));
     } catch (error) {
       if (error instanceof Error && error.message === "pay_link_rate_limited") {
         throw new AppError("invalid_input", "This property sent 30 pay links in the last hour. Try again later.");

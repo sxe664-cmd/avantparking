@@ -1,27 +1,22 @@
 ﻿import { beforeEach, afterEach, expect, test, vi } from "vitest";
-const state = vi.hoisted(() => ({ down: false, slow: false, claim: true }));
-vi.mock("../../lib/db", () => {
-  const query = vi.fn(async (sql: string) => {
-    if (state.slow) await new Promise(resolve => setTimeout(resolve, 1500));
-    if (state.down) throw new Error("DB down");
-    if (sql.includes("FROM properties")) return [{ name: "Test Hotel" }];
-    if (sql.startsWith("UPDATE")) return [];
-    return state.claim ? [{}] : [];
-  });
-  // One mock serves both, so call counts cover the alert limit queries wherever they run.
-  return { query, unscopedQuery: query, currentPropertyId: () => 1 };
-});
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
+import { useTestProperty } from "../../lib/db";
+import * as sqlite from "../../lib/sqlite";
+import * as alerts from "../../lib/server/alert-records";
+let database: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 import { reportIncident, flushIncidents, resetIncidentLimits } from "../../lib/server/incidents";
-import { query } from "../../lib/db";
+
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
 let post = vi.fn<typeof fetch>();
 beforeEach(() => {
-  resetIncidentLimits(); state.down = false; state.slow = false; state.claim = true;
-  log.mockClear(); vi.mocked(query).mockClear();
+  resetIncidentLimits(); database = startDatabase(); sql = openSql(database.file); useTestProperty(1);
+  log.mockClear();
   post = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
   vi.stubGlobal("fetch", post); vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", "https://example.test/hook");
 });
-afterEach(async () => { await flushIncidents(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(async () => { await flushIncidents(); vi.mocked(sqlite.transactionAcrossProperties).mockRestore?.(); vi.mocked(alerts.claimAlertSlot).mockRestore?.(); sql.close(); database.stop(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 test("hostile stack and getters never throw, even when console throws", async () => {
   expect(() => reportIncident({ kind: "checkout_expiry_failed", error: Object.assign(new Error(), { stack: 123 }) })).not.toThrow();
   expect(() => reportIncident({ kind: "checkout_expiry_failed", get error() { throw new Error(); } })).not.toThrow();
@@ -41,9 +36,16 @@ test("exact review privacy counterexamples never enter console or Slack", async 
   expect(post).toHaveBeenCalledTimes(1);
 });
 test.each([false, true])("process suppression survives a database availability switch (down=%s)", async down => {
-  state.down = down;
+  const original = sqlite.transactionAcrossProperties;
+  const calls = vi.spyOn(sqlite, "transactionAcrossProperties").mockImplementation(fn => {
+    if (down) throw new Error("DB down");
+    return original(fn);
+  });
   reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
-  state.down = !down;
+  calls.mockImplementation(fn => {
+    if (!down) throw new Error("DB down");
+    return original(fn);
+  });
   reportIncident({ kind: "notification_gave_up", error: Object.assign(new Error(), { code: "rate_limit" }) }); await flushIncidents();
   expect(post).toHaveBeenCalledTimes(1);
 });
@@ -51,17 +53,21 @@ test.each([false, true])("failed Slack delivery releases DB claim and lets the n
   if (timeout) post.mockImplementationOnce(() => new Promise(() => {}));
   else post.mockResolvedValueOnce(new Response(null, { status: 503 }));
   reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
-  expect(query).toHaveBeenCalledWith(expect.stringContaining("to_timestamp(0)"), expect.any(Array));
+  expect(sql.query("SELECT last_posted_at FROM incident_alert_limits").rows).toEqual([{ last_posted_at: "1970-01-01T00:00:00.000Z" }]);
   reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
   expect(post).toHaveBeenCalledTimes(2);
 });
 test("synchronous log and caller complete before slow DB and hanging Slack", async () => {
-  state.slow = true; post.mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(alerts, "claimAlertSlot").mockImplementation(() => {
+    const end = performance.now() + 1500;
+    while (performance.now() < end) { /* Synchronous SQLite wait. */ }
+    throw new Error("slow database");
+  }); post.mockImplementation(() => new Promise(() => {}));
   const start = performance.now();
   reportIncident({ kind: "guest_checkout_failed" });
   expect(log).toHaveBeenCalledTimes(1);
   expect(performance.now() - start).toBeLessThan(100);
-  state.slow = false;
+
   await flushIncidents();
 }, 10000);
 test("third review counterexamples: shaped strings, invented classes and changing getters never leak", async () => {
@@ -87,9 +93,9 @@ test("the same systemic error posts once even when Stripe request IDs differ", a
   expect(post).toHaveBeenCalledTimes(1);
 });
 test("a database 'recently posted' answer survives a later outage", async () => {
-  state.claim = false;
+  sql.query("INSERT INTO main.incident_alert_limits(property_id,kind,fingerprint,last_posted_at) VALUES (1,'guest_checkout_failed',$1,at(0))", [JSON.stringify([1, "guest_checkout_failed", null, "none", {}])]);
   reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
-  state.down = true;
+  vi.spyOn(sqlite, "transactionAcrossProperties").mockImplementation(() => { throw new Error("DB down"); });
   reportIncident({ kind: "guest_checkout_failed" }); await flushIncidents();
   expect(post).not.toHaveBeenCalled();
 });

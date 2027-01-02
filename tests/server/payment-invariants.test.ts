@@ -2,12 +2,14 @@ import { saveStripeAccount } from "../../lib/server/stripe-account";
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import Stripe from 'stripe';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { POST as cron } from '@/app/api/cron/route';
 import { POST as webhook } from '@/app/api/stripe/webhook/route';
 import { startCheckout, startExtension, resumeCheckout, releaseHold, settleCheckoutSession } from '@/lib/server/checkout';
 import { cancelPermit, refundOrder } from '@/lib/server/staff';
-import { seedOtherProperties, startDatabase } from '../db/harness';
+import { startDatabase } from '../sqlite/harness';
+import { openSql } from '../sqlite/sql';
+import { flushIncidents } from '@/lib/server/incidents';
 import { useTestProperty } from '@/lib/db';
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 
@@ -24,7 +26,8 @@ const reachable = new Set<string>();
 const events: { object: object; type: string }[] = [];
 const queue = (object: object, type: string) => events.push({ object: structuredClone(object), type });
 let fault: Fault = 'none';
-let db: Awaited<ReturnType<typeof startDatabase>>;
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 const staff = '00000000-0000-4000-8000-000000000091';
 const secret = 'whsec_invariant_judge';
 const signer = new Stripe('sk_test_invariant_judge');
@@ -88,35 +91,41 @@ const fake = createServer(async (request, response) => {
 
 beforeAll(async () => {
   serverErrors = vi.spyOn(console, 'error').mockImplementation(() => {});
-  db = await startDatabase();
   fake.listen(0, '127.0.0.1');
   await once(fake, 'listening');
   const address = fake.address();
   if (!address || typeof address === 'string') throw new Error('No fake Stripe TCP port');
   for (const [name, value] of Object.entries({
-    DATABASE_URL: `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`,
     NEXT_PUBLIC_SITE_URL: 'https://parking.example', PERMIT_LINK_SECRET: 'invariant-permit-secret',
     STRIPE_SECRET_KEY: 'sk_test_invariant_judge', STRIPE_WEBHOOK_SECRET: secret,
     CRON_SECRET: 'invariant-cron-secret', STRIPE_API_BASE: `http://127.0.0.1:${address.port}`,
   })) vi.stubEnv(name, value);
   useTestProperty(1);
   vi.stubEnv('MAIL_SECRET_KEY', 'invariant encryption secret for payments');
-  await saveStripeAccount({secretKey: 'sk_test_invariant_judge'}, staff);
-  await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staff, 'judge@example.com']);
+});
+
+beforeEach(() => {
+  db = startDatabase();
+  sql = openSql(db.file);
+});
+
+afterEach(async () => {
+  await flushIncidents();
+  sql.close();
+  db.stop();
 });
 
 afterAll(async () => {
   if (fake.listening) await new Promise<void>(resolve => fake.close(() => resolve()));
-  await db?.stop();
   vi.unstubAllEnvs();
   serverErrors.mockRestore();
 });
 
 async function reset(capacity: number) {
   fault = 'none'; sessions.length = 0; refunds.length = 0; keys.clear(); reachable.clear(); events.length = 0;
-  await db.pool.query('TRUNCATE notifications,audit_events,refunds,orders,permits CASCADE');
-  await seedOtherProperties(db.ownerPool);
-  await db.pool.query('UPDATE settings SET capacity=$1,hourly_rate_cents=300,notify_expiring=false,notify_expired=false', [capacity]);
+  await saveStripeAccount({secretKey: 'sk_test_invariant_judge'}, staff);
+  sql.query('INSERT INTO main.staff(user_id,email,property_id) VALUES($1,$2,1)', [staff, 'judge@example.com']);
+  sql.query('UPDATE main.settings SET capacity=$1,hourly_rate_cents=300,notify_expiring=0,notify_expired=0 WHERE property_id=1', [capacity]);
 }
 
 async function deliver(object: object, type: string) {
@@ -135,7 +144,12 @@ async function quiet() {
   let lastError = '';
   // Advance recovery eligibility without moving purchased coverage or replaying lost webhooks.
   for (let round = 0; round < 4; round++) {
-    await db.pool.query("UPDATE orders SET created_at=created_at-interval '10 minutes',last_stripe_check_at=last_stripe_check_at-interval '10 minutes'; UPDATE refunds SET created_at=created_at-interval '10 minutes',last_stripe_check_at=last_stripe_check_at-interval '10 minutes'");
+    for (const table of ['orders', 'refunds']) {
+      sql.query(`UPDATE main.${table} SET
+        created_at=strftime('%Y-%m-%dT%H:%M:%fZ',created_at,'-10 minutes'),
+        last_stripe_check_at=strftime('%Y-%m-%dT%H:%M:%fZ',last_stripe_check_at,'-10 minutes')
+        WHERE property_id=1`);
+    }
     const result = await tick();
     lastError = result.status !== 200 ? `RECOVERY fault-free cron returned ${result.status}: ${await result.text()}` : '';
   }
@@ -171,19 +185,19 @@ async function act(a: Action) {
     } break;
     case 'webhook': if (events.length) { const event = events[a.target % events.length]; await deliver(event.object, event.type); } break;
     case 'refund-event': if (refunds.length) await deliver(refunds[a.target % refunds.length], 'refund.updated'); break;
-    case 'expire': if (s?.status === 'open') { s.status = 'expired'; queue(s, 'checkout.session.expired'); await db.pool.query("UPDATE orders SET hold_expires_at=now()-interval '1 minute' WHERE id=$1", [s.metadata.order_id]); } break;
+    case 'expire': if (s?.status === 'open') { s.status = 'expired'; queue(s, 'checkout.session.expired'); sql.query("UPDATE main.orders SET hold_expires_at=at(-60) WHERE property_id=1 AND id=$1", [s.metadata.order_id]); } break;
     case 'cron': await tick(); break;
     case 'leave': break; // The guest closes the tab; no event is delivered.
     default: throw new Error(`Unknown action ${a.kind}`);
   }
 }
 
-type Order = { id: string; permit_id: string; status: string; amount_cents: number; kind: string; quantity: number; new_ends_at: Date; previous_ends_at: Date | null };
+type Order = { id: string; permit_id: string; status: string; amount_cents: number; kind: string; quantity: number; new_ends_at: string; previous_ends_at: string | null };
 async function violations(): Promise<string[]> {
   const errors: string[] = [];
-  const orders: Order[] = (await db.pool.query('SELECT * FROM orders')).rows;
-  const local: { order_id: string; amount_cents: number; status: string; stripe_refund_id: string | null }[] = (await db.pool.query('SELECT * FROM refunds')).rows;
-  const permits: { id: string; status: string; starts_at: Date; ends_at: Date }[] = (await db.pool.query('SELECT * FROM permits')).rows;
+  const orders: Order[] = sql.query('SELECT * FROM orders').rows;
+  const local: { order_id: string; amount_cents: number; status: string; stripe_refund_id: string | null }[] = sql.query('SELECT * FROM refunds').rows;
+  const permits: { id: string; status: string; starts_at: string; ends_at: string }[] = sql.query('SELECT * FROM permits').rows;
   for (const s of sessions) {
     const order = orders.find(o => o.id === s.metadata.order_id);
     const remote = refunds.filter(r => r.payment_intent === s.payment_intent && r.status === 'succeeded');
@@ -200,13 +214,13 @@ async function violations(): Promise<string[]> {
     const applied = orders.filter(o => o.permit_id === p.id && o.status === 'paid');
     const initial = applied.find(o => o.kind === 'initial');
     if (initial) {
-      const expected = initial.new_ends_at.getTime() + applied.filter(o => o.kind === 'extension').reduce((n, o) => n + o.quantity * 60_000, 0);
-      if (p.ends_at.getTime() !== expected) errors.push(`I1 ${p.id}: time granted ${p.ends_at.toISOString()}, expected ${new Date(expected).toISOString()}`);
+      const expected = Date.parse(initial.new_ends_at) + applied.filter(o => o.kind === 'extension').reduce((n, o) => n + o.quantity * 60_000, 0);
+      if (p.ends_at !== new Date(expected).toISOString()) errors.push(`I1 ${p.id}: time granted ${p.ends_at}, expected ${new Date(expected).toISOString()}`);
     }
   }
-  const duplicates = await db.pool.query("SELECT plate,lower(email),count(*) FROM permits WHERE source='online' AND status='active' AND ends_at>now() GROUP BY plate,lower(email) HAVING count(*)>1");
-  if (duplicates.rowCount) errors.push(`I2 duplicate active car: ${JSON.stringify(duplicates.rows)}`);
-  const occupancy = await db.pool.query("SELECT s.capacity,(SELECT count(*)::int FROM permits p WHERE (p.status='active' AND p.ends_at>now()) OR EXISTS(SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>now() AND (p.status='pending' OR o.kind='extension'))) AS used FROM settings s");
+  const duplicates = sql.query("SELECT plate,lower(email),count(*) FROM permits WHERE source='online' AND status='active' AND ends_at>at(0) GROUP BY plate,lower(email) HAVING count(*)>1");
+  if (duplicates.rows.length) errors.push(`I2 duplicate active car: ${JSON.stringify(duplicates.rows)}`);
+  const occupancy = sql.query("SELECT s.capacity,(SELECT count(*) FROM permits p WHERE (p.status='active' AND p.ends_at>at(0)) OR EXISTS(SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>at(0) AND (p.status='pending' OR o.kind='extension'))) AS used FROM settings s");
   if (occupancy.rows[0].used > occupancy.rows[0].capacity) errors.push(`I4 occupancy ${JSON.stringify(occupancy.rows[0])}`);
   if (local.some(r => r.status === 'pending')) errors.push('I5 pending local refund after recovery');
   return errors;
@@ -214,16 +228,24 @@ async function violations(): Promise<string[]> {
 
 async function replay(actions: Action[], capacity: number) {
   await reset(capacity);
-  const unexpected: string[] = [];
-  for (const a of actions) {
-    try { await act(a); } catch (error) {
-      // User refusals and injected provider failures are legitimate actions, not judge failures.
-      const e = error as { code?: string; type?: string; message?: string };
-      if (!e.code && !e.type) unexpected.push(`Unexpected ${a.kind}: ${e.message}`);
+  try {
+    const unexpected: string[] = [];
+    for (const a of actions) {
+      try { await act(a); } catch (error) {
+        // User refusals and injected provider failures are legitimate actions, not judge failures.
+        const e = error as { code?: string; type?: string; message?: string };
+        if (!e.code && !e.type) unexpected.push(`Unexpected ${a.kind}: ${e.message}`);
+      }
     }
+    const recovery = await quiet();
+    return [...unexpected, ...recovery, ...await violations()];
+  } finally {
+    await flushIncidents();
+    sql.close();
+    db.stop();
+    db = startDatabase();
+    sql = openSql(db.file);
   }
-  const recovery = await quiet();
-  return [...unexpected, ...recovery, ...await violations()];
 }
 
 function random(seed: number) {

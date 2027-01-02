@@ -1,7 +1,6 @@
 "use server";
 
 import { AppError } from "@/lib/server/errors";
-import { joinStaffProperty } from "@/lib/server/staff";
 import { sendAccountEmail } from "@/lib/server/mail-account";
 import { cookies } from "next/headers";
 import { previousSetupStep, setupStep } from "./steps";
@@ -9,7 +8,9 @@ import { withStaff } from "@/lib/server/auth";
 import { getStripeAccount } from "@/lib/server/stripe-account";
 import { savePaymentAccount } from "../(app)/settings/payment-actions";
 import { redirect } from "next/navigation";
-import { query, withProperty } from "@/lib/db";
+import { withProperty } from "@/lib/db";
+import { transaction } from "@/lib/sqlite";
+import { createLot, joinProperty as joinPropertyRecord, finishSetup as finishPropertySetup } from "@/lib/server/property-records";
 import { findStaff, hasParkingSettings, requireVerifiedStaffUser, setupProperty } from "@/lib/server/auth";
 import { reportIncident } from "@/lib/server/incidents";
 import { dollarCents, wholeNumber } from "../(app)/settings/form-data";
@@ -24,11 +25,11 @@ export async function joinProperty(_previous: string, form: FormData): Promise<s
   const metadataName = user.user_metadata?.name;
   const name = typeof metadataName === "string" ? metadataName.trim().slice(0, 160) || null : null;
   try {
-    const joined = await withProperty(property.id, () => joinStaffProperty({ userId: user.id, email: user.email, name }));
+    const joined = await withProperty(property.id, async () => transaction(tx => joinPropertyRecord(tx, { userId: user.id, email: user.email, name })));
     await withProperty(property.id, async () => {
       try {
-        if (!joined.length || !await hasParkingSettings(property.id)) return;
-        const staff = await query<{ email: string }>("SELECT email FROM staff WHERE lower(email) <> lower($1)", [user.email]);
+        if (!joined || !await hasParkingSettings(property.id)) return;
+        const staff = transaction(tx => tx.query<{ email: string }>("SELECT email FROM staff WHERE lower(email) <> lower($1)", [user.email]));
         await Promise.allSettled(staff.map(member => sendAccountEmail({
           to: member.email, subject: `${name || user.email} joined ${property.name}`,
           text: `${name || user.email} (${user.email}) joined ${property.name}.`,
@@ -64,14 +65,9 @@ export async function saveLot(_previous: string, form: FormData): Promise<string
   if (!Number.isInteger(nightly) || nightly < 50 || nightly > 100_000) return "Enter a nightly rate from $0.50 to $1,000.";
 
   try {
-    await withProperty(staff.propertyId, () => query(
-      `WITH lot AS (INSERT INTO settings (id, property_id, capacity, hourly_rate_cents, nightly_rate_cents, timezone, lot_name)
-       SELECT id, id, $1, $2, $3, timezone, $4 FROM properties WHERE id=current_property_id()
-       ON CONFLICT (property_id) DO NOTHING RETURNING property_id)
-       INSERT INTO audit_events(permit_id,actor,action,details)
-       SELECT NULL,$5,'settings_saved','{}'::jsonb FROM lot`,
-      [capacity, hourly, nightly, lotName, user.id],
-    ));
+    await withProperty(staff.propertyId, async () => {
+      transaction(tx => createLot(tx, { capacity, hourlyRateCents: hourly, nightlyRateCents: nightly, lotName }, user.id));
+    });
   } catch (error) {
     reportIncident({ kind: "settings_save_failed", error });
     return "Parking settings could not be saved. Try again.";
@@ -101,7 +97,7 @@ export async function saveSetupPayments(_previous: string, form: FormData): Prom
 
 export async function completeSetup(): Promise<void> {
   await withStaff(async () => {
-    await query("UPDATE properties SET setup_completed_at=now() WHERE id=current_property_id() AND setup_completed_at IS NULL");
+    transaction(tx => finishPropertySetup(tx));
   });
 }
 
@@ -116,7 +112,7 @@ export async function setupPaymentsReady(): Promise<boolean> {
 
 export async function setupHasPermits(): Promise<boolean> {
   return withStaff(async () => {
-    const [row] = await query<{ hasPermits: boolean }>("SELECT EXISTS (SELECT 1 FROM permits) AS has_permits");
-    return row.hasPermits;
+    const [row] = transaction(tx => tx.query<{ hasPermits: number }>("SELECT EXISTS (SELECT 1 FROM permits) AS has_permits"));
+    return Boolean(row.hasPermits);
   });
 }
