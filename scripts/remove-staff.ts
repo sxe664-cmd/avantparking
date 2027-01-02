@@ -14,8 +14,8 @@ export async function removeStaffByEmail(client: ClientBase, email: string): Pro
     const { rows: [login] } = await client.query<{ id: string }>(
       "SELECT id FROM auth.users WHERE lower(email)=$1 FOR UPDATE", [normalized]);
     if (!login) throw new Error("No login exists for that email.");
-    const properties = transactionAcrossProperties(tx => removeStaff(tx, normalized));
     await client.query("DELETE FROM auth.users WHERE id=$1", [login.id]);
+    const properties = transactionAcrossProperties(tx => removeStaff(tx, normalized));
     await client.query("COMMIT");
     return { propertyName: properties.length ? properties.join(", ") : null };
   } catch (error) { await client.query("ROLLBACK"); throw error; }

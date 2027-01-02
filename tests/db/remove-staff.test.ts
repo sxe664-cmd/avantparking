@@ -54,3 +54,14 @@ test("a login that never picked a property is deleted without an audit row", asy
   expect((await db.ownerPool.query("SELECT count(*)::int AS n FROM auth.users WHERE id=$1", [desk])).rows[0].n).toBe(0);
   expect(sql.query("SELECT count(*) AS n FROM audit_events").rows[0].n).toBe(0);
 });
+
+test("a login that cannot be deleted keeps the staff row", async () => {
+  const client = await db.ownerPool.connect();
+  const query = client.query.bind(client) as (sql: string, params?: unknown[]) => Promise<unknown>;
+  const failing = { query: async (sql: string, params?: unknown[]) => {
+    if (sql.startsWith("DELETE FROM auth.users")) throw new Error("Supabase refused");
+    return query(sql, params);
+  } } as unknown as typeof client;
+  try { await expect(removeStaffByEmail(failing, "desk@example.test")).rejects.toThrow("Supabase refused"); } finally { client.release(); }
+  expect(sql.query("SELECT user_id FROM staff WHERE user_id=$1", [desk]).rows).toHaveLength(1);
+});
