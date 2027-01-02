@@ -108,7 +108,7 @@ async function getPool(): Promise<Pool> {
   return pool;
 }
 
-function camelRows<T>(rows: Record<string, unknown>[]): T[] {
+export function camelRows<T>(rows: Record<string, unknown>[]): T[] {
   return rows.map((row) =>
     Object.fromEntries(
       Object.entries(row).map(([key, value]) => [
