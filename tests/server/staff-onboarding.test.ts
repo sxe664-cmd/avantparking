@@ -4,12 +4,12 @@ import { sendAccountEmail } from "@/lib/server/mail-account";
 import { joinProperty, saveLot } from "@/app/staff/setup/actions";
 import SetupPage from "@/app/staff/setup/page";
 
-const { query, unscopedQuery, getUser, withProperty } = vi.hoisted(() => ({
-  query: vi.fn(), unscopedQuery: vi.fn(), getUser: vi.fn(),
-  withProperty: vi.fn((_id: number, fn: () => Promise<unknown>) => fn()),
-}));
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
+const { getUser } = vi.hoisted(() => ({ getUser: vi.fn() }));
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 vi.mock("@/lib/server/mail-account", () => ({ sendAccountEmail: vi.fn() }));
-vi.mock("@/lib/db", async original => ({ ...await original<typeof import("@/lib/db")>(), query, unscopedQuery, withProperty }));
 vi.mock("@/lib/supabase/server", () => ({ createAuthClient: async () => ({ auth: { getUser } }) }));
 vi.mock("@/lib/server/incidents", () => ({ reportIncident: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: (path: string) => { throw new Error(path); } }));
@@ -26,62 +26,60 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("STAFF_EMAIL_DOMAIN", "example.test");
   getUser.mockResolvedValue({ data: { user }, error: null });
-  unscopedQuery.mockImplementation(async (sql: string) => sql.includes("FROM properties") ? [property] : []);
-  query.mockResolvedValue([]);
+  db = startDatabase();
+  sql = openSql(db.file);
+  sql.query("INSERT INTO main.properties(id,name,slug,timezone,created_at) VALUES (2,'Property','property','America/Chicago',at(0))");
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { sql.close(); db.stop(); vi.unstubAllEnvs(); });
 
 describe("staff property setup", () => {
   it("returns the selection error without inserting a membership", async () => {
     await expect(joinProperty("", form({}))).resolves.toBe("Pick a property to continue.");
-    expect(query).not.toHaveBeenCalled();
+    expect(sql.query("SELECT * FROM main.staff").rows).toEqual([]);
   });
   it("uses the verified user identity and selected catalog property when joining", async () => {
     await expect(joinProperty("", form({ propertyId: "2", userId: "forged", email: "forged@example.test", name: "forged" })))
       .rejects.toThrow("/staff/setup");
-    expect(withProperty).toHaveBeenCalledWith(2, expect.any(Function));
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO staff"),
-      [user.id, user.email, user.user_metadata.name]);
+    expect(sql.query("SELECT property_id FROM main.staff WHERE user_id=$1", [user.id]).rows).toEqual([{ property_id: 2 }]);
+    expect(sql.query("SELECT user_id,email,name FROM main.staff").rows).toEqual([{ user_id: user.id, email: user.email, name: user.user_metadata.name }]);
   });
 
   it("does not move an existing member to another property", async () => {
-    unscopedQuery.mockResolvedValue([member]);
+    sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
     await expect(joinProperty("", form({ propertyId: "3" }))).rejects.toThrow("/staff/setup");
-    expect(query).not.toHaveBeenCalled();
+    expect(sql.query("SELECT user_id,email,property_id FROM main.staff").rows).toEqual([{ user_id: member.userId, email: member.email, property_id: 2 }]);
   });
 
   it("initializes settings only under the member's property using its timezone", async () => {
-    unscopedQuery.mockResolvedValue([member]);
+    sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
     await expect(saveLot("", form({ propertyId: "3", timezone: "UTC", capacity: "42", hourlyRateCents: "3.50", nightlyRateCents: "20" })))
       .rejects.toThrow("/staff/setup/payments");
-    expect(withProperty).toHaveBeenCalledWith(property.id, expect.any(Function));
-    expect(query).toHaveBeenCalledWith(expect.stringMatching(/SELECT id, id, \$1, \$2, \$3, timezone, \$4 FROM properties/), [42, 350, 2000, "Public lot", user.id]);
+    expect(sql.query("SELECT property_id FROM main.settings WHERE id=2").rows).toEqual([{ property_id: property.id }]);
+    expect(sql.query("SELECT capacity,hourly_rate_cents,nightly_rate_cents,timezone,lot_name FROM main.settings WHERE id=2").rows).toEqual([{ capacity: 42, hourly_rate_cents: 350, nightly_rate_cents: 2000, timezone: property.timezone, lot_name: "Public lot" }]);
+    expect(sql.query("SELECT actor FROM main.audit_events WHERE property_id=2 AND action='settings_saved'").rows).toEqual([{ actor: user.id }]);
   });
 
   it("sends an existing member with configured settings straight to the dashboard", async () => {
-    unscopedQuery.mockResolvedValue([member]);
-    query.mockResolvedValue([{ id: property.id, lotSaved: true, completed: true }]);
+    sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
+    sql.query("INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,timezone) VALUES (2,2,9,100,900,'America/Chicago')");
+    sql.query("UPDATE main.properties SET setup_completed_at=at(0) WHERE id=2");
     await expect(SetupPage()).rejects.toThrow(/^\/staff$/);
   });
 
   it("does not overwrite an existing lot on a repeated or late submission", async () => {
-    unscopedQuery.mockResolvedValue([member]);
-    query.mockResolvedValue([{ id: property.id }]);
+    sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
+    sql.query("INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,timezone) VALUES (2,2,9,100,900,'America/Chicago')");
     await expect(saveLot("", form({ capacity: "42", hourlyRateCents: "3.50", nightlyRateCents: "20" })))
       .rejects.toThrow("/staff/setup/payments");
-    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^SELECT id FROM settings/));
+    expect(sql.query("SELECT capacity,hourly_rate_cents,nightly_rate_cents FROM main.settings WHERE id=2").rows).toEqual([{ capacity: 9, hourly_rate_cents: 100, nightly_rate_cents: 900 }]);
   });
 });
 
 
 it("emails current property staff who joined and keeps the join successful if sending fails", async () => {
-  query.mockImplementation(async (sql: string) => {
-    if (sql.includes("INSERT INTO staff")) return [{ userId: user.id }];
-    if (sql.startsWith("SELECT id FROM settings")) return [{ id: 2 }];
-    if (sql.startsWith("SELECT email FROM staff")) return [{ email: "existing@example.test" }];
-    return [];
-  });
+  sql.query("INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,timezone) VALUES (2,2,9,100,900,'America/Chicago')");
+  sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ('existing','existing@example.test',2)");
   vi.mocked(sendAccountEmail).mockRejectedValue(new Error("SMTP unavailable"));
   await expect(joinProperty("", form({ propertyId: "2" }))).rejects.toThrow("/staff/setup");
   expect(sendAccountEmail).toHaveBeenCalledExactlyOnceWith({
@@ -91,12 +89,13 @@ it("emails current property staff who joined and keeps the join successful if se
 });
 
 it("refuses zero spaces in plain words", async () => {
-  unscopedQuery.mockResolvedValue([member]);
+  sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
   expect(await saveLot("", form({ capacity: "0", hourlyRateCents: "3", nightlyRateCents: "20" }))).toBe("Enter the number of spaces, 1 or more.");
-  expect(query).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO settings"), expect.anything());
+  expect(sql.query("SELECT * FROM main.settings WHERE property_id=2").rows).toEqual([]);
 });
 it("saves the lot name with its settings", async () => {
-  unscopedQuery.mockResolvedValue([member]);
+  sql.query("INSERT INTO main.staff(user_id,email,property_id) VALUES ($1,$2,$3)", [member.userId, member.email, member.propertyId]);
   await expect(saveLot("", form({ lotName: "West lot", capacity: "7", hourlyRateCents: "3", nightlyRateCents: "20" }))).rejects.toThrow("/staff/setup/payments");
-  expect(query).toHaveBeenCalledWith(expect.stringContaining("lot_name"), [7, 300, 2000, "West lot", user.id]);
+  expect(sql.query("SELECT capacity,hourly_rate_cents,nightly_rate_cents,lot_name FROM main.settings WHERE property_id=2").rows).toEqual([{ capacity: 7, hourly_rate_cents: 300, nightly_rate_cents: 2000, lot_name: "West lot" }]);
+  expect(sql.query("SELECT actor FROM main.audit_events WHERE property_id=2 AND action='settings_saved'").rows).toEqual([{ actor: user.id }]);
 });

@@ -2,7 +2,7 @@ import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import { useTestProperty } from '../../lib/db';
-import { transaction } from '../../lib/sqlite';
+import { transaction, type SqlValue } from '../../lib/sqlite';
 import { reserveGuestPermit, reserveExtension } from '../../lib/server/booking';
 import { createStaffPermit, extendStaffPermit, cancelPermit, updateVehicle, dashboard, listPermits, claimPayLink } from '../../lib/server/staff-records';
 import { startDatabase } from './harness';
@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); useTestProperty(undefined); db.stop(); });
 const shift = (t: string, ms: number) => new Date(Date.parse(t) + ms).toISOString();
-const sql = <T>(s: string, p?: unknown[]) => transaction(tx => tx.query<T>(s, p));
+const sql = <T>(s: string, p?: SqlValue[]) => transaction(tx => tx.query<T>(s, p));
 const staffId = 'user_desk';
 function create(plate = 'ABC123', amountCents = 1000, source: 'manual' | 'complimentary' = 'manual') {
   return transaction(tx => createStaffPermit(tx, { plate, make: 'Ford', email: 'guest@example.com', mode: 'hourly', source, quantity: 60, unitRateCents: 300, startsAt: tx.now, endsAt: shift(tx.now, 3600000), amountCents, staffId }));

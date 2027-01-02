@@ -2,17 +2,15 @@
 
 ## Stack decisions
 - Next.js App Router, TypeScript strict, Tailwind, shadcn/ui, Lucide, Geist.
-- Database access: `pg` (node-postgres) with `DATABASE_URL`, calling SQL functions and plain
-  parameterized SQL. No ORM. No supabase-js data access. Queries must work through Supabase's
-  transaction pooler (no named prepared statements, no session state).
-- Supabase: Postgres, Auth (staff only, `@supabase/ssr`), pg_cron + pg_net.
+- Database: one SQLite file, named by `DATABASE_FILE`, through `better-sqlite3` and plain parameterized SQL in
+  `lib/sqlite.ts`. `drizzle/` holds the SQL migrations, applied when the file is opened. No ORM.
+- Supabase: Auth (staff only, `@supabase/ssr`) and the scheduler that calls the every-minute job.
 - Stripe hosted Checkout (cards only), Brevo SMTP through `nodemailer`, `qrcode`, `zod`, `date-fns-tz`.
-- RLS enabled on every table. The property policy applies to `parking_app`, and the signup policy is readable by Supabase Auth. `anon`/`authenticated` get nothing; all data goes
-  through the server. Function EXECUTE revoked from `public`.
+- All data goes through the server. The browser never reaches the database.
 
 ## Money and time
 - Integer cents. Currency USD. Server computes every price; client preview is display only.
-- `lib/pricing.ts` is the one pure implementation used by both. Timestamps are `timestamptz`.
+- `lib/pricing.ts` is the one pure implementation used by both. Times are stored as UTC text, `2027-01-02T03:04:05.678Z`, and the database refuses any other form. Booleans are 0 and 1; lists and details are JSON text.
 - `quote(settings, mode, quantity, start) -> { startsAt, endsAt, unitRateCents, amountCents }`.
   - `start` is floored to the minute.
   - Hourly quantity is elapsed minutes, from 60 through the largest configured quick pick
@@ -33,22 +31,17 @@
 ## Tables
 - `properties`: id integer identity primary key, slug text unique (lowercase letters and digits,
   with optional separating hyphens, 1 to 63 characters, never one of `RESERVED_SLUGS` in `lib/property-slug.ts`;
-  `0023_property_pages.sql` refuses the same list), name text, timezone text, logo bytea and logo_type text
+  `0000_init.sql` refuses the same list), name text, timezone text, logo bytea and logo_type text
   (both null, or PNG, JPEG or WebP up to 256 KB; `npm run property:add -- … --logo <file>` sets it), created_at timestamptz.
   Migration `0016_properties.sql` seeds id=1 (slug `sense28`, name `Sense28`) with the existing settings timezone.
   `properties.name` is the only property name (`0019_property_name.sql`); the settings form saves it there.
 - Every row in `settings`, `mail_account`, `staff`, `permits`, `orders`, `refunds`, `audit_events`,
-  and `notifications` has a non-null integer `property_id` referencing `properties(id)`, defaulting to
-  `current_property_id()`. The settings and mail account property IDs are unique, and their `id` equals `property_id`.
-- Property scope (`0018_property_scoping.sql`): `current_property_id()` reads `app.property_id` and raises when it
-  is unset. `query()` in `lib/db.ts` runs each statement in a transaction as role `parking_app` with that setting,
-  so the `property_scope` row level security policy limits every table, and every function, to one property.
-  Links between property rows include `property_id` (`0020_property_links.sql`). Supabase's `postgres` role bypasses
-  row level security, so every SQL function that changes data starts with `require_property_scope()`, which refuses a
-  superuser or a role that bypasses row level security (`0021_function_property_guard.sql`). Run them through the app.
+  and `notifications` has a non-null integer `property_id` referencing `properties(id)`. The settings and mail account property IDs are unique, and their `id` equals `property_id`.
+- Property scope: `transaction()` in `lib/sqlite.ts` reads the property set by `withProperty`. Plain table names are
+  views of that property's rows, and triggers refuse a write to any other's. Links between property rows include `property_id`.
   Requests get the property only from trusted records, in `lib/server/auth.ts` (`withStaff`: the staff row) and
-  `lib/server/property-scope.ts` (permit token, Stripe session/payment/refund, `withPropertySlug` for the address `/<slug>`, the cron
-  property list). `unscopedQuery()` runs as the owner across properties; lint limits it to those files and alerts.
+  `lib/server/property-scope.ts` (permit token, `withPropertySlug` for the address `/<slug>`, the cron
+  property list). `transactionAcrossProperties()` sees every property; lint limits it to those files and alerts.
   `incident_alert_limits` is keyed by `property_id` and written only by the alert code.
 - `settings` (one row per property): capacity, hourly_rate_cents, nightly_rate_cents,
   hourly_enabled, overnight_enabled, hourly_max_hours integer, overnight_durations int[],
@@ -181,7 +174,7 @@ Unexpected settings save failures alert as `settings_save_failed`.
 Exhausted guest notification retries alert as `notification_gave_up`.
 
 ## Environment (`.env.example`)
-NEXT_PUBLIC_SITE_URL, DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
+NEXT_PUBLIC_SITE_URL, DATABASE_FILE, DATABASE_URL (Supabase scripts only), NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, MAIL_SECRET_KEY, PERMIT_LINK_SECRET,
 CRON_SECRET, STAFF_EMAIL_DOMAIN (bare domain, production `avantstay.com`; NULL for unrestricted local setup), STAFF_EMAIL_ALLOW (optional exact addresses allowed besides the domain, test sites only; setup copies it to `signup_policy.allowed_emails`). `MAIL_SECRET_KEY` must have at least 32 characters. The shared SMTP account requires `SMTP_LOGIN`, `SMTP_KEY` and `MAIL_FROM`.
 `STRIPE_SECRET_KEY` accepts `sk_test_`, `rk_test_`, `sk_live_` and `rk_live_` keys. For a restricted key, grant

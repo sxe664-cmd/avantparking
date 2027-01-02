@@ -1,7 +1,7 @@
 import { withProperty } from "../../lib/db";
 import { definitions, flushIncidents, resetIncidentLimits, reportIncident } from "../../lib/server/incidents";
 import { startFakeSlack } from "../e2e/local-stack";
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { after } from "next/server";
 import { joinProperty } from "@/app/staff/setup/actions";
 import nodemailer from "nodemailer";
@@ -11,7 +11,8 @@ import * as email from "../../lib/server/email";
 import { sendAccountEmail, SMTP_SEND_TIMEOUT_MS } from "../../lib/server/mail-account";
 import { runNotificationJob, scheduleNotifications } from "../../lib/server/notifications";
 import type { Permit, Settings } from "../../lib/types";
-import { seedOtherProperties, startDatabase } from "../db/harness";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
 import { smtpAccount, startFakeSmtp } from "./fake-smtp";
 
 vi.mock("next/server", () => ({ after: vi.fn() }));
@@ -23,15 +24,14 @@ vi.mock("next/navigation", () => ({ redirect: (path: string) => { throw new Erro
 const staffId = "00000000-0000-4000-8000-000000000001";
 const { login, address, smtpKey } = smtpAccount;
 let slack: Awaited<ReturnType<typeof startFakeSlack>>;
-let database: Awaited<ReturnType<typeof startDatabase>>;
+let database: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
 let smtp: Awaited<ReturnType<typeof startFakeSmtp>>;
 const cronDeadline = () => performance.now() + maxDuration * 1_000 - 2_000;
 
 beforeAll(async () => {
   slack = await startFakeSlack();
   vi.stubEnv("SLACK_ALERT_WEBHOOK_URL", slack.url);
-  database = await startDatabase();
-  vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${database.pool.options.port}/postgres`); useTestProperty(1);
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
   vi.stubEnv("PERMIT_LINK_SECRET", "synthetic-permit-signing-key");
   smtp = await startFakeSmtp();
@@ -40,7 +40,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await slack?.stop();
   await smtp?.stop();
-  await database?.stop();
   vi.unstubAllEnvs();
 });
 
@@ -48,7 +47,6 @@ beforeEach(async () => {
   await flushIncidents();
   resetIncidentLimits();
   slack.messages.length = 0;
-  await database.pool.query("TRUNCATE incident_alert_limits");
   smtp.messages.length = 0;
   smtp.authAttempts.length = 0;
   smtp.state.deliveryError = "";
@@ -57,29 +55,36 @@ beforeEach(async () => {
   vi.stubEnv("SMTP_KEY", smtpKey);
   vi.stubEnv("MAIL_FROM", address);
   vi.stubEnv("STAFF_EMAIL_DOMAIN", undefined);
-  await database.pool.query("TRUNCATE notifications,audit_events,refunds,orders,permits,staff CASCADE");
-  await seedOtherProperties(database.ownerPool);
-  await database.pool.query("UPDATE settings SET notify_expiring=false,notify_expired=false");
+  database = startDatabase();
+  sql = openSql(database.file);
+  useTestProperty(1);
+  sql.query("UPDATE main.settings SET notify_expiring=0,notify_expired=0 WHERE property_id=1");
+});
+
+afterEach(async () => {
+  await flushIncidents();
+  sql.close();
+  database.stop();
 });
 
 async function notification(kind = "confirmation") {
-  const { rows: [permit] } = await database.pool.query(`
-    INSERT INTO permits(room,plate,make,color,email,mode,status,source,starts_at,ends_at)
-    VALUES('<b>101</b>','ABC123','','','guest@example.com','hourly','active','online',now(),now()+interval '1 hour')
+  const { rows: [permit] } = await sql.query(`
+    INSERT INTO main.permits(id,code,plate,make,email,mode,status,source,starts_at,ends_at,created_at,property_id)
+    VALUES(uuid(),uuid(),'ABC123','','guest@example.com','hourly','active','online',at(0),at(3600),at(0),1)
     RETURNING id
   `);
-  await database.pool.query("INSERT INTO notifications(permit_id,kind,dedupe_key) VALUES($1,$2,$3)",
+  await sql.query("INSERT INTO main.notifications(id,permit_id,kind,dedupe_key,next_attempt_at,created_at,property_id) VALUES(uuid(),$1,$2,$3,at(0),at(0),1)",
     [permit.id, kind, `${kind}:${permit.id}:old`]);
 }
 
 async function currentNotification() {
-  const { rows: [row] } = await database.pool.query("SELECT * FROM notifications");
+  const { rows: [row] } = await sql.query("SELECT * FROM notifications");
   return row;
 }
 
 test.each(["confirmation", "extension"])("skips a queued %s after cancellation", async (kind) => {
   await notification(kind);
-  await database.pool.query("UPDATE permits SET status='cancelled',cancelled_at=now()");
+  await sql.query("UPDATE main.permits SET status='cancelled',cancelled_at=at(0) WHERE property_id=1");
   await runNotificationJob(cronDeadline());
   expect(smtp.messages).toEqual([]);
   expect(smtp.authAttempts).toEqual([]);
@@ -111,7 +116,7 @@ test("claims a notification only when its full delivery and finish fit the deadl
     clock.mockReturnValue(deadline - deliveryBudgetMs + 1);
     await runNotificationJob(deadline);
     expect(smtp.messages).toEqual([]);
-    expect((await database.pool.query("SELECT attempts FROM notifications")).rows).toEqual([{ attempts: 0 }, { attempts: 0 }]);
+    expect((await sql.query("SELECT attempts FROM notifications")).rows).toEqual([{ attempts: 0 }, { attempts: 0 }]);
 
     clock.mockReturnValue(deadline - DB_QUERY_BUDGET_MS - deliveryBudgetMs);
     await runNotificationJob(deadline);
@@ -121,7 +126,7 @@ test("claims a notification only when its full delivery and finish fit the deadl
   }
 
   expect(smtp.messages).toHaveLength(1);
-  const { rows } = await database.pool.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
+  const { rows } = await sql.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
   expect(rows).toEqual([{ status: "sent", attempts: 1 }, { status: "pending", attempts: 0 }]);
 });
 
@@ -136,7 +141,7 @@ test("settlement's best-effort job delivers at most one row", async () => {
   await task();
 
   expect(smtp.messages).toHaveLength(1);
-  const { rows } = await database.pool.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
+  const { rows } = await sql.query("SELECT status, attempts FROM notifications ORDER BY attempts DESC");
   expect(rows).toEqual([{ status: "sent", attempts: 1 }, { status: "pending", attempts: 0 }]);
 });
 
@@ -156,7 +161,7 @@ test("SMTP failures retry at most five times and store a safe error", async () =
   smtp.state.deliveryError = "Synthetic SMTP delivery rejection";
   for (let attempt = 0; attempt < 7; attempt++) {
     await runNotificationJob(cronDeadline());
-    await database.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 minute'");
+    await sql.query("UPDATE main.notifications SET next_attempt_at=at(-60) WHERE property_id=1");
   }
   expect(await currentNotification()).toMatchObject({
     status: "failed", attempts: 5, sent_at: null,
@@ -188,13 +193,13 @@ test("retries a failed notification and reuses its Message-ID after a stale clai
   smtp.state.deliveryError = "";
   smtp.state.rejectSender = false;
   vi.stubEnv("STAFF_EMAIL_DOMAIN", undefined);
-  await database.pool.query("UPDATE notifications SET next_attempt_at=now()");
+  await sql.query("UPDATE main.notifications SET next_attempt_at=at(0) WHERE property_id=1");
   await runNotificationJob(cronDeadline());
   await runNotificationJob(cronDeadline());
   expect(smtp.messages).toHaveLength(1);
   expect(smtp.messages[0].messageId).toMatch(/^<[a-f0-9]{64}@avantparking>$/);
 
-  await database.pool.query("UPDATE notifications SET status='sending',locked_at=now()-interval '11 minutes'");
+  await sql.query("UPDATE main.notifications SET status='sending',locked_at=at(-660) WHERE property_id=1");
   await runNotificationJob(cronDeadline());
   expect(smtp.messages).toHaveLength(2);
   expect(smtp.messages[1].messageId).toBe(smtp.messages[0].messageId);
@@ -220,7 +225,7 @@ test("all notification kinds deliver plain text, escaped HTML and signed links o
     expect(message.to).toMatchObject({ value: [{ address: permit.email }] });
     expect(message.html).toContain("&lt;script&gt;");
     expect(message.html).not.toContain("<script>");
-    const { rows: [property] } = await database.pool.query("SELECT name FROM properties");
+    const { rows: [property] } = await sql.query("SELECT name FROM properties");
     expect(message.text).toContain(property.name);
     expect(message.attachments[0].filename).toBe("avantstay.png");
     expect(message.html).toContain("View your permit");
@@ -274,8 +279,8 @@ test("both stale reminder types are marked skipped without sending", async () =>
   await notification("expired");
   await runNotificationJob(cronDeadline());
   expect(smtp.messages).toEqual([]);
-  expect((await database.pool.query(
-    "SELECT count(*)::int n FROM notifications WHERE status='sent' AND last_error='skipped: stale'",
+  expect((await sql.query(
+    "SELECT count(*) n FROM notifications WHERE status='sent' AND last_error='skipped: stale'",
   )).rows[0].n).toBe(2);
 });
 
@@ -291,14 +296,15 @@ test("cron rejects absent secret, missing bearer, and wrong bearer", async () =>
 
 test("cron leaves a property that is not set up alone", async () => {
   vi.stubEnv("CRON_SECRET", "secret");
-  await database.ownerPool.query("INSERT INTO properties(id, slug, name, timezone) VALUES (200, 'not-set-up', 'Not Set Up', 'America/Chicago')");
+  await sql.query("INSERT INTO main.properties(id, slug, name, timezone, created_at) VALUES (200, 'not-set-up', 'Not Set Up', 'America/Chicago',at(0))");
   try {
     const response = await POST(new Request("http://local/api/cron", { method: "POST", headers: { authorization: "Bearer secret" } }));
     await flushIncidents();
     expect(slack.messages.filter(message => message.text.includes(definitions.scheduled_job_failed.title))).toEqual([]);
     expect(response.status).toBe(200);
   } finally {
-    await database.ownerPool.query("DELETE FROM incident_alert_limits WHERE property_id=200; DELETE FROM properties WHERE id=200");
+    await sql.query("DELETE FROM main.incident_alert_limits WHERE property_id=200");
+    await sql.query("DELETE FROM main.properties WHERE id=200");
   }
 });
 
@@ -326,8 +332,9 @@ test("incident notification_gave_up follows five real SMTP attempts", async () =
   smtp.state.deliveryError = "distinctive-guest@example.test PRIVATEPLATE";
   for (let i=0;i<5;i++) {
     await runNotificationJob(cronDeadline());
-    await database.pool.query("UPDATE notifications SET next_attempt_at=now()-interval '1 minute'");
+    await sql.query("UPDATE main.notifications SET next_attempt_at=at(-60) WHERE property_id=1");
   }
+  await flushIncidents();
   const job = await currentNotification();
   expect(job.attempts).toBe(5);
   const text = incidentMessage("notification_gave_up");
@@ -340,10 +347,10 @@ test("incident notification_gave_up follows five real SMTP attempts", async () =
 });
 
 test("property logo bytes arrive as the inline email attachment", async () => {
-  const { rows: [original] } = await database.pool.query("SELECT name, logo, logo_type FROM properties");
+  const { rows: [original] } = await sql.query("SELECT name, logo, logo_type FROM properties");
   const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   try {
-    await database.pool.query("UPDATE properties SET name=$1,logo=$2,logo_type='image/jpeg'", ["Hotel & Spa", bytes]);
+    await sql.query("UPDATE main.properties SET name=$1,logo=$2,logo_type='image/jpeg' WHERE id=1", ["Hotel & Spa", bytes]);
     await email.sendPermitEmail("confirmation", {
       id: staffId, plate: "ABC", email: "guest@example.com", endsAt: "2026-12-04T18:00:00Z",
     } as Permit, { timezone: "UTC" } as Settings, 0, "confirmation:property-logo");
@@ -354,7 +361,7 @@ test("property logo bytes arrive as the inline email attachment", async () => {
     expect(message.attachments[0]).toMatchObject({ contentType: "image/jpeg", contentId: "<logo>", content: bytes });
     expect(message.attachments[0].filename).toMatch(/\.jpg$/);
   } finally {
-    await database.pool.query("UPDATE properties SET name=$1,logo=$2,logo_type=$3", [original.name, original.logo, original.logo_type]);
+    await sql.query("UPDATE main.properties SET name=$1,logo=$2,logo_type=$3 WHERE id=1", [original.name, original.logo, original.logo_type]);
   }
 });
 
@@ -364,7 +371,7 @@ function verifiedUser(id: string, address: string, name = "New Staff") {
 }
 
 test("joining a property excludes the joiner?s retained email case-insensitively and survives SMTP failure", async () => {
-  await database.ownerPool.query(`INSERT INTO staff(user_id,email,property_id) VALUES
+  await sql.query(`INSERT INTO main.staff(user_id,email,property_id) VALUES
     ('00000000-0000-4000-8000-000000000011','first@example.test',101),
     ('00000000-0000-4000-8000-000000000012','second@example.test',101),
     ('00000000-0000-4000-8000-000000000013','outside@example.test',1),
@@ -382,14 +389,14 @@ test("joining a property excludes the joiner?s retained email case-insensitively
   smtp.state.deliveryError = "Mail unavailable";
   verifiedUser("00000000-0000-4000-8000-000000000015", "another@example.test");
   await expect(joinProperty("", form)).rejects.toThrow("/staff/setup");
-  expect((await database.ownerPool.query("SELECT property_id FROM staff WHERE email='another@example.test'")).rows).toEqual([{ property_id: 101 }]);
+  expect((await sql.query("SELECT property_id FROM main.staff WHERE email='another@example.test'")).rows).toEqual([{ property_id: 101 }]);
   expect(smtp.messages).toHaveLength(2);
 });
 
 test("payment alerts reach the property's Slack and Brevo once per cause", async () => {
   vi.stubEnv("ALERT_EMAIL", "developer@example.test");
   try {
-    const { rows: [property] } = await database.pool.query("SELECT name FROM properties");
+    const { rows: [property] } = await sql.query("SELECT name FROM properties");
     const kinds = ["payment_settlement_failed", "stripe_webhook_failed", "refund_failed", "stripe_account_restricted", "checkout_missing"] as const;
     for (const kind of kinds) {
       const incident = { kind, error: new Error("private-guest@example.test PRIVATEPLATE 4242424242424242") };
@@ -448,7 +455,7 @@ test("guest credential and sender refusals alert Slack", async () => {
   incidentMessage("mail_delivery_failed");
   resetIncidentLimits();
   slack.messages.length = 0;
-  await database.pool.query("TRUNCATE incident_alert_limits");
+  sql.query("DELETE FROM main.incident_alert_limits WHERE property_id=1");
   vi.stubEnv("SMTP_KEY", smtpKey);
   smtp.state.rejectSender = true;
   await expect(sendAccountEmail(message)).rejects.toMatchObject({ code: "mail_send_failed" });

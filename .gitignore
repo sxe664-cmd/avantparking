@@ -19,3 +19,6 @@ artifacts/
 
 # Supabase CLI cache
 supabase/.temp/
+
+# Local SQLite database
+/data/

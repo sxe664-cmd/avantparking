@@ -27,7 +27,7 @@ flowchart LR
   App -->|hosted Checkout| Stripe
   Stripe -->|webhook| App
   Cron["Supabase pg_cron<br/>every minute"] -->|/api/cron| App
-  App <-->|plain SQL| DB[("Supabase Postgres<br/>permits, orders, refunds")]
+  App <-->|plain SQL| DB[("SQLite file<br/>permits, orders, refunds")]
   App -->|SMTP| Brevo -->|confirmation and reminder emails| Guest
   Staff["Staff browser<br/>/staff"] -->|Supabase Auth sign-in| App
 ```
@@ -45,7 +45,7 @@ flowchart LR
 
 - **Small and simple on purpose.** This is one hotel with a tiny lot, so easy setup and use come first. There is no 2FA for staff and no protection against guests holding spaces without paying. This is a choice, not an oversight. See [Known limitations](#known-limitations).
 - **The server prices everything.** `lib/pricing.ts` computes every guest price in integer US cents. The browser uses it only for a preview. Orders keep the rate they were bought at.
-- **Plain SQL, no ORM.** The app uses `pg` with parameterized SQL and Postgres functions. This works through Supabase's transaction pooler.
+- **Plain SQL, no ORM.** The app uses `better-sqlite3` with parameterized SQL in `lib/sqlite.ts`. Every write runs in one transaction that locks the file first.
 - **One capacity rule.** The SQL functions `permit_occupies` and `occupied_count` decide what uses a space, and requests lock the settings row so two guests cannot overbook the lot.
 - **Data only through the server.** Tables use row level security and browser roles have no grants. Staff sign in with Supabase Auth (email and password), join one property with a verified work email.
 - **The permit page uses referrer policy `same-origin`.** A form tapped before the page scripts load still works, and other sites do not see the permit address.
@@ -118,7 +118,8 @@ cp .env.example .env.local
 
 | Variable | Where to find it |
 | --- | --- |
-| `DATABASE_URL` | Supabase **Connect** > transaction pooler. Put your database password in it. |
+| `DATABASE_FILE` | The SQLite file, created on first use. The Docker image sets `/data/app.sqlite`; mount a volume at `/data` or the data is lost with the container. |
+| `DATABASE_URL` | Used only by the Supabase setup scripts. Supabase **Connect** > transaction pooler. Put your database password in it. |
 | `DATABASE_URL_DIRECT` | Optional setup connection. Use Supabase **Connect** > session pooler. The direct address uses IPv6 by default. |
 | `DATABASE_CA_CERT` | Optional custom CA in PEM format. Leave blank to use the bundled Supabase CA for Supabase database hosts. |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL. |
@@ -243,7 +244,7 @@ npm run check
 
 This runs the type check, the lint rules and the tests. GitHub runs the same command on each push.
 
-Database tests start a disposable embedded PostgreSQL. See [test inventory and gaps](docs/testing/TESTS.md).
+App tests use a disposable SQLite file. `tests/db/` starts an embedded PostgreSQL for the old Supabase schema. See [test inventory and gaps](docs/testing/TESTS.md).
 
 Vitest runs unit and server tests alongside a separate database project; a test file joins it by importing `tests/db/harness`. `npm run check:all` runs `npm run check` and the browser tests, as CI does. `npm run e2e` runs the browser tests with Playwright. Playwright starts its own local stack and requires its ports to be free. Run `npm run e2e:standalone` to build and test the standalone app. GitHub also builds the Docker image and runs the browser tests against the container.
 

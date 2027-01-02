@@ -1,14 +1,19 @@
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import Stripe from "stripe";
-import { startDatabase } from "../db/harness";
-import { query, useTestProperty } from "../../lib/db";
-import * as database from "../../lib/db";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
+import { transaction } from "../../lib/sqlite";
+import { reserveGuestPermit } from "../../lib/server/booking";
+import { useTestProperty } from "../../lib/db";
+import * as stripeAccounts from "../../lib/server/stripe-account";
 import { startCheckout } from "../../lib/server/checkout";
 import { saveStripeAccount, runStripeAccountJob, getStripeAccount, ensureStripeWebhookEndpoint } from "../../lib/server/stripe-account";
 import { receiveWebhook } from "../../app/api/stripe/webhook/handler";
 import { reportIncident } from "../../lib/server/incidents";
 vi.mock("../../lib/server/incidents", () => ({ reportIncident: vi.fn() }));
-let db: Awaited<ReturnType<typeof startDatabase>>;
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
+const query = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => sql.query<T>(text, params).rows;
 let calls: {url: string; method: string; body: URLSearchParams; key: string | null; authorization: string | null}[];
 let enabled = true;
 let accountId = "acct_convergence";
@@ -21,16 +26,16 @@ vi.mock(import("../../lib/server/mail-account"), async (importOriginal) => ({ ..
 import { sendAccountEmail } from "../../lib/server/mail-account";
 import { TERMS_VERSION } from "@/components/guest/quote-confirmation";
 beforeAll(async () => {
- db = await startDatabase();
- vi.stubEnv("DATABASE_URL", `postgres://postgres:test-only@127.0.0.1:${db.pool.options.port}/postgres`);
  vi.stubEnv("MAIL_SECRET_KEY", "stripe convergence isolated test secret");
  vi.stubEnv("PERMIT_LINK_SECRET", "stripe convergence permit secret");
  vi.stubEnv("STRIPE_API_BASE", "http://127.0.0.1:4321/v1");
  useTestProperty(1);
 });
-afterAll(async () => { await db.stop(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterAll(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { sql.close(); db.stop(); });
 beforeEach(async () => {
- await db.ownerPool.query("DELETE FROM notifications; DELETE FROM refunds; DELETE FROM orders; DELETE FROM permits; DELETE FROM stripe_accounts");
+ db = startDatabase();
+ sql = openSql(db.file);
  webhookFails=false; listed=[]; vi.stubEnv("SMTP_KEY", undefined); vi.mocked(sendAccountEmail).mockClear();
  calls=[]; enabled=true; accountId="acct_convergence"; endpointDisabled=false; replayDeleted=false; creates=0; vi.mocked(reportIncident).mockClear();
  vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://parking.example");
@@ -63,7 +68,7 @@ test("saving deletes this property's orphaned endpoints and nothing else",async(
 test("the scheduled check also deletes orphans left next to a working endpoint",async()=>{
  await save(); calls=[];
  listed=[{id:"we_current",url:site},{id:"we_orphan",url:site}];
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-25200) WHERE property_id=1");
  await runStripeAccountJob(Infinity);
  expect(deleted()).toEqual(["we_orphan"]);
 });
@@ -97,7 +102,7 @@ test("scheduled readiness and URL converge and the next minute makes no Stripe r
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:false,detailsReason:"requirements.past_due"});
  expect(calls.some(c=>c.body.get("url")==="https://new.example/api/stripe/webhook/sense28")).toBe(true);
  calls=[]; await runStripeAccountJob(Infinity); expect(calls).toEqual([]);
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-25200) WHERE property_id=1");
  enabled=true; await runStripeAccountJob(Infinity);
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true,detailsReason:null});
 });
@@ -105,7 +110,7 @@ test("a deleted idempotent create is replaced before persistence",async()=>{
  replayDeleted=true; await save();
  expect(creates).toBe(2);
  expect(calls.filter(c=>c.method==="POST" && c.url.endsWith("/webhook_endpoints"))[1].key).not.toBe(calls.find(c=>c.method==="POST" && c.url.endsWith("/webhook_endpoints"))!.key);
- expect((await query<{webhookEndpointId:string}>("SELECT webhook_endpoint_id FROM stripe_accounts"))[0].webhookEndpointId).toBe("we_current");
+ expect((await query<{webhook_endpoint_id:string}>("SELECT webhook_endpoint_id FROM stripe_accounts"))[0].webhook_endpoint_id).toBe("we_current");
  await ensureStripeWebhookEndpoint();
 });
 
@@ -115,13 +120,13 @@ test("webhook failure pauses payments until the minute job repairs the connectio
  expect(await save()).toMatchObject({chargesEnabled:false,detailsReason:"Webhook not registered yet"});
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:false,detailsReason:"Webhook not registered yet"});
  webhookFails=false;
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '5 minutes 1 second'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-301) WHERE property_id=1");
  await runStripeAccountJob(Infinity);
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true,detailsReason:null});
 });
 
 test("changed keys notify every property staff member and email failure cannot block saving",async()=>{
- await db.ownerPool.query("INSERT INTO staff(user_id,email,name,property_id) VALUES ('00000000-0000-0000-0000-000000000001','changer@example.com','Key Changer',1),('00000000-0000-0000-0000-000000000002','other@example.com','Other',1),('00000000-0000-0000-0000-000000000003','foreign@example.com','Foreign',101) ON CONFLICT(user_id) DO UPDATE SET property_id=excluded.property_id,email=excluded.email,name=excluded.name");
+ await sql.query("INSERT INTO main.staff(user_id,email,name,property_id) VALUES ('00000000-0000-0000-0000-000000000001','changer@example.com','Key Changer',1),('00000000-0000-0000-0000-000000000002','other@example.com','Other',1),('00000000-0000-0000-0000-000000000003','foreign@example.com','Foreign',101) ON CONFLICT(user_id) DO UPDATE SET property_id=excluded.property_id,email=excluded.email,name=excluded.name");
  vi.stubEnv("SMTP_LOGIN", "mail"); vi.stubEnv("SMTP_KEY", "test-key"); vi.stubEnv("MAIL_FROM", "sender@example.com");
  vi.mocked(sendAccountEmail).mockRejectedValueOnce(new Error("mail unavailable"));
  expect(await save()).toMatchObject({chargesEnabled:true});
@@ -146,28 +151,28 @@ test("an older restricted account event cannot close a working lot",async()=>{
 });
 
 test("a Stripe account cannot be connected to two properties, even with direct SQL",async()=>{
- await db.ownerPool.query("INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id) VALUES(101,'unused',false,'acct_foreign')");
+ await sql.query("INSERT INTO main.stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id,updated_at) VALUES(101,'unused',0,'acct_foreign',at(0))");
  accountId="acct_foreign";
  await expect(save()).rejects.toMatchObject({code:"invalid_input",message:"This Stripe account is already connected to Other 101. Each property needs its own Stripe account."});
  expect(await getStripeAccount()).toBeNull();
  expect(reportIncident).not.toHaveBeenCalled();
- await expect(db.ownerPool.query("INSERT INTO stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id) VALUES(1,'unused',false,'acct_foreign')")).rejects.toMatchObject({code:"23505"});
+ expect(() => sql.query("INSERT INTO main.stripe_accounts(property_id,secret_key_ciphertext,livemode,stripe_account_id,updated_at) VALUES(1,'unused',0,'acct_foreign',at(0))")).toThrow(expect.objectContaining({code:"SQLITE_CONSTRAINT_UNIQUE"}));
 });
 
 test("any Stripe order permanently blocks an account switch but permits key rotation",async()=>{
  await save();
- await query("SELECT * FROM reserve_permit('101','SWITCH1','Ford','Blue','switch@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2026-12-21')");
+ transaction(tx => reserveGuestPermit(tx, {plate:"LOCK1",make:"Ford",email:"lock@example.com",mode:"hourly",quantity:60,unitRateCents:300,amountCents:300,startsAt:tx.now,endsAt:new Date(Date.parse(tx.now)+3600000).toISOString(),holdUntil:new Date(Date.parse(tx.now)+2160000).toISOString(),termsVersion:TERMS_VERSION}));
  accountId="acct_new";
  await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"This property already takes payments through another Stripe account. Contact support to switch."});
  expect(await getStripeAccount()).toMatchObject({stripeAccountId:"acct_convergence"});
  accountId="acct_convergence";
  await expect(saveStripeAccount({secretKey:"sk_test_rotated"},"00000000-0000-0000-0000-000000000001")).resolves.toMatchObject({chargesEnabled:true});
- await query("UPDATE orders SET status='void',stripe_session_closed_at=now() WHERE status='pending'");
+ await query("UPDATE main.orders SET status='void',stripe_session_closed_at=at(0) WHERE status='pending' AND property_id=1");
 });
 
 test("a paused lot rechecks readiness and repairs a disabled endpoint after five minutes",async()=>{
  enabled=false; await save();
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '5 minutes 1 second'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-301) WHERE property_id=1");
  enabled=true; endpointDisabled=true; calls=[];
  await runStripeAccountJob(Infinity);
  expect(await getStripeAccount()).toMatchObject({chargesEnabled:true});
@@ -177,11 +182,11 @@ test("a paused lot rechecks readiness and repairs a disabled endpoint after five
 
 test.each(["pending", "paid", "void", "refund_due"])("a %s Stripe order permanently locks the account",async status=>{
  await save();
- await query("SELECT * FROM reserve_permit('101','LOCK1','Ford','Blue','lock@example.com','hourly',1,300,300,now(),now()+interval '1 hour',now()+interval '36 minutes','2026-12-21')");
- await query("UPDATE orders SET status=$1,stripe_session_closed_at=now()",[status]);
+ transaction(tx => reserveGuestPermit(tx, {plate:"LOCK1",make:"Ford",email:"lock@example.com",mode:"hourly",quantity:60,unitRateCents:300,amountCents:300,startsAt:tx.now,endsAt:new Date(Date.parse(tx.now)+3600000).toISOString(),holdUntil:new Date(Date.parse(tx.now)+2160000).toISOString(),termsVersion:TERMS_VERSION}));
+ await query("UPDATE main.orders SET status=$1,stripe_session_closed_at=at(0) WHERE property_id=1",[status]);
  accountId="acct_new";
  await expect(saveStripeAccount({secretKey:"sk_test_new"},"00000000-0000-0000-0000-000000000001")).rejects.toMatchObject({code:"invalid_input",message:"This property already takes payments through another Stripe account. Contact support to switch."});
- await expect(query("UPDATE stripe_accounts SET stripe_account_id=NULL")).rejects.toThrow("stripe_account_locked");
+ await expect(query("UPDATE main.stripe_accounts SET stripe_account_id=NULL WHERE property_id=1")).rejects.toThrow("stripe_account_locked");
 });
 
 test("accounts may change before the first Stripe order",async()=>{
@@ -201,7 +206,7 @@ test("two readiness fetches resolving in reverse order keep the newer result",as
   if(String(url).endsWith("/account") && first){first=false;started();return pending;}
   return original(url,init);
  }));
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-25200) WHERE property_id=1");
  const older=runStripeAccountJob(Infinity);
  await waiting;
  await new Promise(resolve=>setTimeout(resolve,10));
@@ -214,7 +219,7 @@ test("two readiness fetches resolving in reverse order keep the newer result",as
 
 test("a failed readiness check waits five minutes before retrying",async()=>{
  enabled=false; await save();
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '6 minutes'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-360) WHERE property_id=1");
  const original=globalThis.fetch;
  vi.stubGlobal("fetch",vi.fn<typeof fetch>(async(url,init)=>{
   if(String(url).endsWith("/account")) return Response.json({error:{type:"api_error",message:"Unavailable"}},{status:503});
@@ -225,7 +230,7 @@ test("a failed readiness check waits five minutes before retrying",async()=>{
  calls=[];
  await runStripeAccountJob(Infinity);
  expect(calls).toEqual([]);
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '5 minutes 1 second'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-301) WHERE property_id=1");
  await expect(runStripeAccountJob(Infinity)).rejects.toThrow();
 });
 
@@ -234,13 +239,13 @@ test("first guest checkout uses the account kept when its order commits",async()
  await save();
  const before=Promise.withResolvers<void>(), reserveNow=Promise.withResolvers<void>();
  const committed=Promise.withResolvers<void>(), openNow=Promise.withResolvers<void>();
- const realQuery=database.query;
- const spy=vi.spyOn(database,"query").mockImplementation(async(sql,params)=>{
-  if(!sql.includes("FROM reserve_guest_permit")) return realQuery(sql,params);
-  before.resolve(); await reserveNow.promise;
-  const rows=await realQuery(sql,params);
-  committed.resolve(); await openNow.promise;
-  return rows;
+ const realAccount = stripeAccounts.getStripeAccount;
+ let reads = 0;
+ const spy = vi.spyOn(stripeAccounts, "getStripeAccount").mockImplementation(async () => {
+  if (++reads === 1) { before.resolve(); await reserveNow.promise; }
+  const account = await realAccount();
+  if (reads === 2) { committed.resolve(); await openNow.promise; }
+  return account;
  });
  const checkout=startCheckout({plate:"RACE1",make:"Ford",email:"race@example.com",mode:"hourly",quantity:60}, TERMS_VERSION);
  try {
@@ -263,7 +268,7 @@ test("same-account key rotation keeps payments open with readiness and account e
  await saveStripeAccount({secretKey:"sk_test_rotation_original"},"00000000-0000-0000-0000-000000000001");
  const webhook=()=>query("SELECT webhook_endpoint_id,webhook_secret_ciphertext,webhook_url FROM stripe_accounts");
  const endpoint=await webhook();
- await query("UPDATE stripe_accounts SET readiness_checked_at=now()-interval '7 hours'");
+ await query("UPDATE main.stripe_accounts SET readiness_checked_at=at(-25200) WHERE property_id=1");
  const original=globalThis.fetch;
  const jobStarted=Promise.withResolvers<void>(), jobResponse=Promise.withResolvers<Response>();
  const eventStarted=Promise.withResolvers<void>(), eventResponse=Promise.withResolvers<Response>();

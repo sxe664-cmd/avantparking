@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { useTestProperty as setProperty } from '../../lib/db';
-import { transaction, transactionAcrossProperties } from '../../lib/sqlite';
+import { transaction, transactionAcrossProperties, type SqlValue } from '../../lib/sqlite';
 import { addProperty, createLot, finishSetup, joinProperty, removeStaff, saveSettings, saveStripeAccount, saveStripeWebhook, recordStripeReadiness, recordStripeReadinessFailure } from '../../lib/server/property-records';
 import { reserveGuestPermit } from '../../lib/server/booking';
 import { startDatabase } from './harness';
 let db: ReturnType<typeof startDatabase>;
 beforeEach(() => { db = startDatabase(); setProperty(1); });
 afterEach(() => { setProperty(undefined); db.stop(); });
-const sql = <T>(s: string, p: unknown[] = []) => transaction(tx => tx.query<T>(s, p));
+const sql = <T>(s: string, p: SqlValue[] = []) => transaction(tx => tx.query<T>(s, p));
 const settings = { capacity: 25, hourlyRateCents: 400, nightlyRateCents: 2500, hourlyEnabled: true, overnightEnabled: true, hourlyMaxHours: 12, overnightDurations: [1, 2], timezone: 'America/Chicago', reminderMinutes: 30, notifyExpiring: true, notifyExpired: true };
 const key = (overrides: Partial<Parameters<typeof saveStripeAccount>[1]> = {}) => transaction(tx => saveStripeAccount(tx, { ciphertext: 'key', livemode: false, stripeAccountId: 'acct_one', checkedAt: tx.now, chargesEnabled: true, disabledReason: null, staffId: 'user_staff', ...overrides }));
 const webhook = () => transaction(tx => saveStripeWebhook(tx, { ciphertext: 'key', webhookEndpointId: 'we_one', webhookSecretCiphertext: 'secret', webhookUrl: 'https://example.com/hook' }));

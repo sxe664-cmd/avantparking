@@ -1,15 +1,20 @@
 // Test doubles only: every listener binds to loopback and this script is never imported by the app.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import Stripe from 'stripe';
-import { startDatabase } from '../tests/db/harness';
+import { withProperty } from '../lib/db';
+import { accountEncryptionKey, encryptAccountSecret } from '../lib/server/account-cipher';
+import { saveStripeAccount } from '../lib/server/property-records';
+import { closeDatabase, openDatabase, transaction, transactionAcrossProperties } from '../lib/sqlite';
+import { seedOtherProperties } from '../tests/sqlite/harness';
 import { assertPortsAvailable, fakeMail, fakeStripe, ports, recoveryStaffEmail, urls } from '../tests/e2e/local-stack';
-import { seedStripeAccount } from './setup-supabase';
+import { verifyStripeAccount } from './setup-supabase';
 
 // Build and runtime share the same port-derived public values, including LOCAL_* overrides.
 const publicEnv = {
@@ -81,7 +86,7 @@ export function createFakeAuthServer(signupHook?: (email: string) => Promise<Sig
       if (url.pathname === '/auth/v1/signup' && req.method === 'POST') {
         const { email, password, data } = JSON.parse(await body(req));
         if (typeof email !== 'string' || typeof password !== 'string') return json(res, {}, 400);
-        if (!signupHook) throw new Error('Fake signup requires the database signup hook');
+        if (!signupHook) throw new Error('Fake signup requires the signup hook');
         const { error } = await signupHook(email);
         if (error) return json(res, { message: error.message }, error.http_code);
         if (userId(email)) return json(res, { code: 'user_already_exists', message: 'User already registered' }, 422);
@@ -355,22 +360,12 @@ async function runLocalStack() {
   await assertPortsAvailable(Object.values(ports));
   const site = urls.app;
   const webhookSecret = 'whsec_local_fake_only';
-  const db = await startDatabase();
-  await db.ownerPool.query("UPDATE signup_policy SET email_domain='avantstay.com'");
-  // The real Sense28 logo, so screenshots show what guests and staff see. Other test properties keep the AvantStay fallback.
-  await db.ownerPool.query("UPDATE properties SET logo=$1, logo_type='image/webp' WHERE slug='sense28'", [await readFile('assets/properties/sense28.webp')]);
-  const auth = createFakeAuthServer(async email => {
-    const { rows } = await db.ownerPool.query<{ result: SignupHookResult }>(
-      'SELECT public.hook_staff_signup($1::jsonb) AS result', [{ user: { email } }],
-    );
-    return rows[0].result;
-  });
+  const databaseDirectory = resolve('artifacts', `local-db-${process.pid}`);
+  const databaseFile = join(databaseDirectory, 'app.sqlite');
+  const auth = createFakeAuthServer(async email => email.toLowerCase().endsWith('@avantstay.com')
+    ? {}
+    : { error: { http_code: 403, message: 'Use your @avantstay.com work email.' } });
   await mkdir('artifacts', { recursive: true });
-  const port = db.pool.options.port;
-  const databaseUrl = `postgresql://postgres:test-only@127.0.0.1:${port}/postgres`;
-  await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [staffId, 'staff@avantstay.com']);
-  await db.pool.query('INSERT INTO staff(user_id,email) VALUES($1,$2)', [recoveryStaffId, recoveryStaffEmail]);
-  await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseUrl, site }));
   const emails: unknown[] = [];
   // One write at a time, so two emails arriving together never interleave in the file. Readers retry a half-written file.
   let emailsSaved = Promise.resolve();
@@ -403,6 +398,7 @@ async function runLocalStack() {
   let app: ChildProcess | undefined = undefined;
   const containerName = `avantparking-e2e-${process.pid}`;
   let stopping = false;
+  let databaseDirectoryCreated = false;
   async function stop() {
     if (stopping) return;
     stopping = true;
@@ -417,28 +413,60 @@ async function runLocalStack() {
     }
     for (const server of [auth, stripe]) server.closeAllConnections();
     await Promise.all([auth, stripe, smtp].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
-    await db.stop();
+    if (databaseDirectoryCreated) await rm(databaseDirectory, { recursive: true, force: true });
   }
   try {
-    for (const [server, listenPort] of [[auth,ports.auth],[stripe,ports.stripe],[smtp,ports.smtp]] as const) {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(listenPort, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+    await mkdir(databaseDirectory);
+    databaseDirectoryCreated = true;
+    await chmod(databaseDirectory, 0o777);
+    // The real Sense28 logo, so screenshots show what guests and staff see. Other test properties keep the AvantStay fallback.
+    const logo = await readFile('assets/properties/sense28.webp');
+    openDatabase(databaseFile);
+    try {
+      transactionAcrossProperties(tx => {
+        tx.query(`INSERT INTO main.properties(id,slug,name,timezone,created_at,setup_completed_at,logo,logo_type)
+          VALUES (1,'sense28','Sense28','America/New_York',$1,$1,$2,'image/webp')`, [tx.now, logo]);
+        tx.query(`INSERT INTO main.settings(id,property_id,capacity,hourly_rate_cents,nightly_rate_cents,hourly_max_hours,
+          overnight_durations,timezone,reminder_minutes,notify_expiring,notify_expired)
+          VALUES (1,1,20,300,2000,12,'[1,2,3,4,5,7]','America/New_York',30,1,1)`);
+        tx.query('INSERT INTO main.staff(user_id,email,property_id) VALUES($1,$2,1),($3,$4,1)',
+          [staffId, 'staff@avantstay.com', recoveryStaffId, recoveryStaffEmail]);
+        seedOtherProperties(tx);
       });
+      for (const [server, listenPort] of [[auth,ports.auth],[stripe,ports.stripe],[smtp,ports.smtp]] as const) {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(listenPort, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+        });
+      }
+      const secretKey = fakeStripe.keys[1];
+      const verified = await verifyStripeAccount(secretKey, { STRIPE_API_BASE: urls.stripe });
+      const ciphertext = encryptAccountSecret(secretKey, 'stripe:1:secret-key', accountEncryptionKey(fakeStripe.accountSecret));
+      await withProperty(1, async () => transaction(tx => {
+        const chargesEnabled = verified.charges_enabled === true;
+        const disabledReason = verified.requirements?.disabled_reason ?? null;
+        saveStripeAccount(tx, { ciphertext, livemode: false, stripeAccountId: verified.id, checkedAt: tx.now,
+          chargesEnabled, disabledReason, staffId: 'system' });
+        // The local bootstrap matches the old seed, which allowed checkout before webhook registration.
+        tx.query('UPDATE main.stripe_accounts SET charges_enabled=$1,details_reason=$2,updated_by=NULL WHERE property_id=current_property()',
+          [chargesEnabled, disabledReason]);
+      }));
+    } finally {
+      closeDatabase();
     }
-    const seeding = await db.ownerPool.connect();
-    try { await seedStripeAccount(seeding, { STRIPE_SECRET_KEY: fakeStripe.keys[1], MAIL_SECRET_KEY: fakeStripe.accountSecret, STRIPE_API_BASE: urls.stripe }); } finally { seeding.release(); }
+    if (server === 'docker') await chmod(databaseFile, 0o666);
+    await writeFile('artifacts/local-stack.json', JSON.stringify({ databaseFile, site }));
   } catch (error) {
     console.error('FAKE LOCAL STACK failed to start:', error);
     await stop();
     process.exit(1);
   }
-  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_URL: databaseUrl, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, ...mailEnv, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
+  const appEnv = { ...(process.env.__NEXT_TEST_MODE ? { __NEXT_TEST_MODE: process.env.__NEXT_TEST_MODE } : {}), DATABASE_FILE: server === 'docker' ? '/data/app.sqlite' : databaseFile, ...publicEnv, STAFF_EMAIL_DOMAIN: 'avantstay.com', STRIPE_SECRET_KEY: fakeStripe.keys[1], STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_API_BASE: urls.stripe, ...mailEnv, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(ports.smtp), MAIL_SECRET_KEY: fakeStripe.accountSecret, PERMIT_LINK_SECRET: 'local-fake-permit-secret-only', CRON_SECRET: 'local-fake-cron-secret', PORT: String(ports.app), HOSTNAME: '127.0.0.1' };
   const args = server === 'dev'
     ? ['node_modules/next/dist/bin/next', 'dev', '--port', String(ports.app)]
     : server === 'standalone'
       ? ['.next/standalone/server.js']
-      : ['run', '--rm', '--network', 'host', '--name', containerName,
+      : ['run', '--rm', '--network', 'host', '--name', containerName, '-v', `${databaseDirectory}:/data`,
           ...Object.entries(appEnv).filter(([, value]) => value !== undefined).flatMap(([key, value]) => ['-e', `${key}=${value}`]), process.env.APP_IMAGE!];
   app = spawn(server === 'docker' ? 'docker' : process.execPath, args, {
     stdio: 'inherit', windowsHide: true, env: { ...process.env, ...appEnv },

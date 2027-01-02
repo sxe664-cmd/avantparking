@@ -1,16 +1,18 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET } from "@/app/(guest)/[property]/logo/route";
 import StaffLayout from "@/app/staff/(app)/layout";
 import SignagePage from "@/app/staff/(app)/signage/page";
 import { GuestShell } from "@/components/guest/shell";
+import { useTestProperty as setProperty } from "@/lib/db";
+import { startDatabase } from "../sqlite/harness";
+import { openSql } from "../sqlite/sql";
 
-const { read, brand, qr } = vi.hoisted(() => ({
-  read: vi.fn(), brand: { slug: "hotel", name: "Hotel & Spa", hasLogo: true },
+const { brand, qr } = vi.hoisted(() => ({
+  brand: { slug: "hotel", name: "Hotel & Spa", hasLogo: true },
   qr: vi.fn(async (slug: string) => ({ url: `https://parking.example/${slug}`, png: "data:image/png;base64,AA==" })),
 }));
-vi.mock("@/lib/db", () => ({ unscopedQuery: read, query: async () => [brand] }));
 vi.mock("@/lib/server/auth", () => ({ withStaff: (fn: () => Promise<unknown>) => fn() }));
 vi.mock("@/components/staff/settings/qr-code", () => ({ getGuestQrCode: qr }));
 vi.mock("@/components/staff/auth-forms", () => ({ SignOutButton: () => null }));
@@ -21,10 +23,18 @@ vi.mock("next/image", () => ({ default: ({ src, alt, width, height }: { src: str
   // eslint-disable-next-line @next/next/no-img-element
   <img src={typeof src === "string" ? src : src.src} alt={alt} width={width} height={height} /> }));
 
-beforeEach(() => { read.mockReset(); brand.hasLogo = true; });
+let db: ReturnType<typeof startDatabase>;
+let sql: ReturnType<typeof openSql>;
+beforeEach(() => {
+  db = startDatabase();
+  sql = openSql(db.file);
+  sql.query("UPDATE main.properties SET slug=$1,name=$2,logo=$3,logo_type='image/webp' WHERE id=1", [brand.slug, brand.name, Buffer.from([1, 2, 3])]);
+  sql.query("UPDATE main.properties SET slug='no-logo' WHERE id=101");
+  setProperty(1);
+});
+afterEach(() => { setProperty(undefined); sql.close(); db.stop(); });
 const logo = (property: string) => GET(new Request(`https://parking.example/${property}/logo`), { params: Promise.resolve({ property }) });
 it("serves the public logo bytes with MIME, nosniff and a one-minute cache", async () => {
-  read.mockResolvedValue([{ bytes: Buffer.from([1, 2, 3]), type: "image/webp" }]);
   const response = await logo("hotel");
   expect(response.status).toBe(200);
   expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([1, 2, 3]);
@@ -33,7 +43,6 @@ it("serves the public logo bytes with MIME, nosniff and a one-minute cache", asy
   expect(response.headers.get("Cache-Control")).toBe("public, max-age=60, must-revalidate");
 });
 it.each(["staff", "api", "Bad_slug", "", "unknown", "no-logo"])("returns 404 for %s", async (slug) => {
-  read.mockResolvedValue([]);
   const response = await logo(slug);
   expect(response.status).toBe(404);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -66,7 +75,7 @@ it("links the guest header to its property and keeps the fallback accessible", (
 });
 
 it("keeps the property name on staff screens when using the AvantStay fallback", async () => {
-  brand.hasLogo = false;
+  sql.query("UPDATE main.properties SET logo=NULL,logo_type=NULL WHERE id=1");
   for (const markup of [renderToStaticMarkup(await StaffLayout({ children: null })), renderToStaticMarkup(await SignagePage())]) {
     expect(markup).toMatch(/>Hotel &amp; Spa<\/(span|p)>/);
     expect(markup).not.toContain('src="/hotel/logo"');

@@ -9,5 +9,5 @@ export default defineConfig({
   reporter: [["list"], ["html", { outputFolder: "artifacts/playwright-report", open: "never" }]],
   use: { baseURL: urls.app, trace: "retain-on-failure" },
   outputDir: "artifacts/test-results",
-  webServer: { command: "node --require ./scripts/local-runtime.cjs --import tsx scripts/local-stack.ts", env: { __NEXT_TEST_MODE: "true" }, url: urls.app, reuseExistingServer: false, timeout: 120_000 },
+  webServer: { command: "node --require ./scripts/local-runtime.cjs --conditions=react-server --import tsx scripts/local-stack.ts", env: { __NEXT_TEST_MODE: "true" }, url: urls.app, reuseExistingServer: false, timeout: 120_000 },
 });

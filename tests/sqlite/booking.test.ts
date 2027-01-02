@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { useTestProperty } from '../../lib/db';
 import { bookingRefusals, occupiedCount, reserveExtension, reserveGuestPermit, settleOrder, voidOrder } from '../../lib/server/booking';
 import { expectedReservationErrors } from '../../lib/server/checkout';
-import { transaction } from '../../lib/sqlite';
+import { transaction, type SqlValue } from '../../lib/sqlite';
 import { startDatabase } from './harness';
 
 let db: ReturnType<typeof startDatabase>;
@@ -11,7 +11,7 @@ beforeEach(() => { db = startDatabase(); useTestProperty(1); });
 afterEach(() => { vi.useRealTimers(); useTestProperty(undefined); db?.stop(); });
 
 const shift = (time: string, ms: number) => new Date(Date.parse(time) + ms).toISOString();
-const sql = <T>(statement: string, params?: unknown[]) => transaction(tx => tx.query<T>(statement, params));
+const sql = <T>(statement: string, params?: SqlValue[]) => transaction(tx => tx.query<T>(statement, params));
 const capacity = (n: number) => sql('UPDATE main.settings SET capacity=$1 WHERE property_id=current_property()', [n]);
 const endOf = (id: string) => sql<{ endsAt: string }>('SELECT ends_at FROM permits WHERE id=$1', [id])[0].endsAt;
 const permitStatus = (id: string) => sql<{ status: string }>('SELECT status FROM permits WHERE id=$1', [id])[0].status;

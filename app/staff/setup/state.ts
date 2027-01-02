@@ -1,15 +1,16 @@
 import "server-only";
-import { query, withProperty } from "@/lib/db";
+import { withProperty } from "@/lib/db";
+import { transaction } from "@/lib/sqlite";
 import { resumeSetupStep } from "./steps";
 
 export async function setupDestination(propertyId?: number): Promise<string> {
   if (propertyId === undefined) return resumeSetupStep(false, false);
   return withProperty(propertyId, async () => {
-    const [state] = await query<{ lotSaved: boolean; completed: boolean; stripeSaved: boolean }>(`
-      SELECT EXISTS(SELECT 1 FROM settings WHERE property_id=current_property_id()) AS lot_saved,
+    const [state] = transaction(tx => tx.query<{ lotSaved: number; completed: number; stripeSaved: number }>(`
+      SELECT EXISTS(SELECT 1 FROM settings) AS lot_saved,
         setup_completed_at IS NOT NULL AS completed,
-        EXISTS(SELECT 1 FROM stripe_accounts WHERE property_id=current_property_id()) AS stripe_saved
-      FROM properties WHERE id=current_property_id()`);
-    return resumeSetupStep(true, state.lotSaved, state.completed, state.stripeSaved);
+        EXISTS(SELECT 1 FROM stripe_accounts) AS stripe_saved
+      FROM properties`));
+    return resumeSetupStep(true, Boolean(state.lotSaved), Boolean(state.completed), Boolean(state.stripeSaved));
   });
 }

@@ -127,14 +127,14 @@ export default defineConfig([
       message: "Use createSupabaseServerClient from lib/supabase/client.ts. A second client signs staff out when sign-in has a bad moment.",
     }, {
       group: ["@/lib/db", "**/db"],
-      importNames: ["unscopedQuery", "useTestProperty"],
-      message: "Queries run under the request's property. Find a property with lib/server/property-scope.ts and use query() inside withProperty.",
+      importNames: ["useTestProperty"],
+      message: "Transactions run under the request's property. Find a property with lib/server/property-scope.ts and use withProperty.",
     }, {
       group: ["@/lib/sqlite", "**/sqlite"],
       importNames: ["transactionAcrossProperties", "openDatabase"],
-      message: "Use transaction() inside withProperty; initialize the database only in the server startup path.",
+      message: "Use transaction() inside withProperty. The first transaction opens the database.",
     }, {
-      group: ["better-sqlite3", "drizzle-orm", "drizzle-orm/*"],
+      group: ["better-sqlite3", "drizzle-orm", "drizzle-orm/*", "pg"],
       message: "Use transaction() from lib/sqlite.ts. Another connection would skip the property guards and the write lock.",
     }] }] },
   },

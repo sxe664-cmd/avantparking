@@ -5,7 +5,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 // A test file that starts a database gets the database project's longer timeouts, found by its harness import.
 const databaseTests = globSync("{app,components,lib,scripts,tests}/**/*.test.{ts,tsx}")
   .map(file => file.replaceAll("\\", "/"))
-  .filter(file => /from ['"][./]*(db\/)?harness['"]/.test(readFileSync(file, "utf8")));
+  .filter(file => /from ['"][./]*(db\/|sqlite\/)?harness['"]/.test(readFileSync(file, "utf8")));
 
 export default defineConfig({
   resolve: {

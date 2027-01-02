@@ -5,7 +5,8 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { camelRows, currentPropertyId } from './db';
 import { AppError } from './server/errors';
 
-export type Tx = { now: string; query<T>(sql: string, params?: unknown[]): T[] };
+export type SqlValue = string | number | boolean | null | Buffer;
+export type Tx = { now: string; query<T>(sql: string, params?: SqlValue[]): T[] };
 let db: Database.Database | undefined;
 let scope: number | 'across' | undefined;
 const decoders: Record<string, (value: unknown) => unknown> = {
@@ -82,16 +83,23 @@ export function transactionAcrossProperties<T>(fn: (tx: Tx) => T extends Promise
   return run('across', fn);
 }
 
+// Opened by the first transaction, so a build never touches the file.
+function openConfigured(): void {
+  const file = process.env.DATABASE_FILE;
+  if (!file) throw new AppError('configuration_error', 'DATABASE_FILE is required.');
+  openDatabase(file);
+}
+
 function run<T>(property: number | 'across', fn: (tx: Tx) => T): T {
-  if (!db) throw new Error('The database is not open.');
+  if (!db) openConfigured();
   if (scope !== undefined) throw new Error('Nested transactions are refused.');
-  const connection = db;
+  const connection = db!;
   return connection.transaction(() => {
     scope = property;
     let active = true;
     const tx: Tx = {
       now: new Date().toISOString(),
-      query<T>(sql: string, params: unknown[] = []): T[] {
+      query<T>(sql: string, params: SqlValue[] = []): T[] {
         if (!active || !connection.inTransaction) throw new Error('The transaction has ended.');
         try { return execute<T>(connection, sql, params); }
         catch (error) { active = false; throw error; }
