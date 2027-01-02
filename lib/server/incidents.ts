@@ -76,7 +76,8 @@ const SQLSTATE_CLASSES = new Set(["08", "22", "23", "25", "28", "40", "42", "53"
 export const APP_ERROR_CODES = new Set(["checkout_pending", "checkout_replaced", "checkout_unavailable", "configuration_error",
   "conflict", "invalid_extension", "invalid_input", "invalid_quote", "invalid_registration", "invalid_settings",
   "mail_not_configured", "mail_password_required", "mail_send_failed", "not_extendable", "not_found", "payment_unavailable",
-  "payment_unpaid", "property_not_found", "refund_failed", "refund_pending"]);
+  "payment_unpaid", "property_not_found", "refund_failed", "refund_pending", "settlement_mismatch", "over_refund",
+  "pay_link_rate_limited", "stripe_account_locked", "stripe_account_taken"]);
 const SMTP_COMMANDS =new Set(["CONN", "EHLO", "HELO", "AUTH PLAIN", "AUTH LOGIN", "MAIL FROM", "RCPT TO", "DATA", "API"]);
 const JOBS = new Set<string>(["checkout", "refund", "notification", "recent_refund", "stripe_account"]);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
