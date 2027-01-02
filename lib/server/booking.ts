@@ -16,7 +16,7 @@ function capacity(tx: Tx): number {
 }
 
 // The one occupancy rule: $1 is now and p is the permit.
-const occupies = `(
+export const occupies = `(
   (p.status='active' AND p.ends_at>$1) OR EXISTS (
     SELECT 1 FROM orders o WHERE o.permit_id=p.id AND o.status='pending' AND o.hold_expires_at>$1
       AND (p.status='pending' OR o.kind='extension')
@@ -148,3 +148,4 @@ export function voidOrder(tx: Tx, orderId: string): void {
     tx.query("UPDATE main.permits SET status='void' WHERE id=$1 AND status='pending'", [order.permitId]);
   }
 }
+
